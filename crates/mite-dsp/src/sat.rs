@@ -310,7 +310,11 @@ pub fn recipe(db: &[f32; HARMONICS]) -> Recipe {
     });
     let c = |i: usize| {
         let k = i + 2;
-        if k % 2 == 0 { 0.0 } else { -(k as f64) * ((k as f64) * std::f64::consts::FRAC_PI_2).sin() }
+        if k % 2 == 0 {
+            0.0
+        } else {
+            -(k as f64) * ((k as f64) * std::f64::consts::FRAC_PI_2).sin()
+        }
     };
     let mut sum: f64 = (0..HARMONICS).map(|i| c(i) * r[i]).sum();
     if sum > 0.75 {
@@ -454,7 +458,9 @@ pub fn env_coefficients(rate: f64) -> (f32, f32) {
 /// at 0.
 #[inline]
 fn static_lane(model: Model, u0: f32, bias: f32, a: &Recipe) -> f32 {
-    (curve_with(model, u0 + operating_point(model, bias, u0), a) - curve_with(model, bias_point(bias), a)) / CALIBRATION
+    (curve_with(model, u0 + operating_point(model, bias, u0), a)
+        - curve_with(model, bias_point(bias), a))
+        / CALIBRATION
 }
 
 /// The band's static transfer at input `x`: `x + a·(F(x) − x)` with `a` = [`engagement`] (before
@@ -604,7 +610,10 @@ impl StereoMode {
 
     /// Whether the curves see mid and side (else left and right).
     pub fn mid_side(self) -> bool {
-        matches!(self, StereoMode::Mid | StereoMode::Side | StereoMode::MidSide)
+        matches!(
+            self,
+            StereoMode::Mid | StereoMode::Side | StereoMode::MidSide
+        )
     }
 
     /// Which of the two signals (L/R, or mid/side) go through the curve.
@@ -688,7 +697,8 @@ impl Default for BandSat {
 }
 
 /// Harmonic's recipe until one is drawn: a warm one, the even ones first and falling away.
-pub const DEFAULT_HARMONICS_DB: [f32; HARMONICS] = [-18.0, -26.0, -32.0, -40.0, -72.0, -72.0, -72.0, -72.0];
+pub const DEFAULT_HARMONICS_DB: [f32; HARMONICS] =
+    [-18.0, -26.0, -32.0, -40.0, -72.0, -72.0, -72.0, -72.0];
 /// Punch and Body: their range, dB, and the detector's transient time, ms.
 pub const PUSH_MAX_DB: f32 = 24.0;
 const PUSH_TRANSIENT_MS: f64 = 30.0;
@@ -953,7 +963,9 @@ impl Magnet {
             self.set_rest(p, point);
         }
         let rest = self.rest + self.rest_slope * (point - self.rest_at);
-        let m = self.core.step(p, p.h_in * (v + operating_point(Self::model(w), bias, v)));
+        let m = self
+            .core
+            .step(p, p.h_in * (v + operating_point(Self::model(w), bias, v)));
         em.1.process(&mut self.post, self.unity * (m - rest))
     }
 }
@@ -1094,7 +1106,8 @@ pub fn probe_harmonics(p: &Probe) -> Harmonics {
         let mut cycle = vec![0.0f32; n];
         for c in 0..PROBE_CYCLES {
             for (i, y) in cycle.iter_mut().enumerate() {
-                *y = magnet.process(w, &em, g * sine(i), p.bias, k) / CALIBRATION * out_scale(p.drive_db);
+                *y = magnet.process(w, &em, g * sine(i), p.bias, k) / CALIBRATION
+                    * out_scale(p.drive_db);
             }
             let swing = cycle.iter().fold(0.0f32, |m, v| m.max(v.abs()));
             let moved = cycle
@@ -1947,7 +1960,11 @@ impl Saturator {
                 f64::from(t.dyn_amount.clamp(-1.0, 1.0)),
                 self.glide,
             );
-            ease(&mut e.feedback, f64::from(t.feedback.clamp(0.0, 1.0)), self.glide);
+            ease(
+                &mut e.feedback,
+                f64::from(t.feedback.clamp(0.0, 1.0)),
+                self.glide,
+            );
             ease(
                 &mut e.feedback_ln,
                 f64::from(t.feedback_hz.clamp(FEEDBACK_HZ.0, FEEDBACK_HZ.1)).ln(),
@@ -1968,14 +1985,23 @@ impl Saturator {
                 let widen = 1.0 + (e.bias.abs() * f64::from(BIAS_TRACK));
                 // Measured again only when the recipe has moved.
                 if self.slope_of[b].0 != self.recipe_now[b] {
-                    self.slope_of[b] = (self.recipe_now[b], harmonic_max_slope(&self.recipe_now[b]));
+                    self.slope_of[b] =
+                        (self.recipe_now[b], harmonic_max_slope(&self.recipe_now[b]));
                 }
                 (f64::from(self.slope_of[b].1) * widen).max(1.0)
             } else {
                 1.0
             };
-            ease(&mut e.punch, f64::from(t.punch_db.clamp(-PUSH_MAX_DB, PUSH_MAX_DB)), self.glide);
-            ease(&mut e.body, f64::from(t.body_db.clamp(-PUSH_MAX_DB, PUSH_MAX_DB)), self.glide);
+            ease(
+                &mut e.punch,
+                f64::from(t.punch_db.clamp(-PUSH_MAX_DB, PUSH_MAX_DB)),
+                self.glide,
+            );
+            ease(
+                &mut e.body,
+                f64::from(t.body_db.clamp(-PUSH_MAX_DB, PUSH_MAX_DB)),
+                self.glide,
+            );
             // Punch and Body: the detector's weights now, as a push into the curve (taken back
             // off after it, so it moves the knee and not the level).
             self.push[b] = if e.punch == 0.0 && e.body == 0.0 {
@@ -2139,7 +2165,14 @@ impl Saturator {
             if let Some(d) = drest.first_mut() {
                 dr[1] = &mut d[start..start + n];
             }
-            self.chunk(&mut ch[..n_ch], &mut dr, n, s, &mut telemetry, bands.map(|b| (b, start)));
+            self.chunk(
+                &mut ch[..n_ch],
+                &mut dr,
+                n,
+                s,
+                &mut telemetry,
+                bands.map(|b| (b, start)),
+            );
             start += n;
         }
         telemetry
@@ -2368,7 +2401,11 @@ impl Saturator {
                     };
                     for k in 0..m {
                         let i = k / f;
-                        let (g, bias, level) = (self.lanes.gain[b][i], self.lanes.bias[b][i], self.lanes.level[b][i]);
+                        let (g, bias, level) = (
+                            self.lanes.gain[b][i],
+                            self.lanes.bias[b][i],
+                            self.lanes.level[b][i],
+                        );
                         // Punch and Body: further into the curve, and back off after it.
                         let push = self.lanes.push[b][i];
                         for c in 0..n_ch {
@@ -2398,8 +2435,16 @@ impl Saturator {
                             } else {
                                 lane(heard, c, u0, bias)
                             };
-                            fb_last[c] = if loop_gain > 0.0 { y * CALIBRATION } else { 0.0 };
-                            self.hi[at] = if push == 1.0 { level * y } else { level * y / push };
+                            fb_last[c] = if loop_gain > 0.0 {
+                                y * CALIBRATION
+                            } else {
+                                0.0
+                            };
+                            self.hi[at] = if push == 1.0 {
+                                level * y
+                            } else {
+                                level * y / push
+                            };
                         }
                     }
                     band.fb = fb;
@@ -2480,8 +2525,16 @@ impl Saturator {
                 // sense): only its own side's balance acts; the other glides to neutral.
                 let in_ms = s.bands[b].stereo.mid_side();
                 let bal_to = [
-                    if in_ms { 0.0 } else { s.bands[b].lr.clamp(-1.0, 1.0) },
-                    if in_ms { s.bands[b].ms.clamp(-1.0, 1.0) } else { 0.0 },
+                    if in_ms {
+                        0.0
+                    } else {
+                        s.bands[b].lr.clamp(-1.0, 1.0)
+                    },
+                    if in_ms {
+                        s.bands[b].ms.clamp(-1.0, 1.0)
+                    } else {
+                        0.0
+                    },
                 ];
                 let bal_k = (1.0 - (-1.0 / (BALANCE_GLIDE_S * self.fs)).exp()) as f32;
                 for i in 0..n {
@@ -2502,7 +2555,11 @@ impl Saturator {
                         for c in 0..n_ch {
                             // A channel left out (Left, Right) passes as the band's dry part
                             // would, untouched by the curve's gains.
-                            ys[c] = if driven[c] { (xds[c][i] + diff[c][i]) * post } else { xds[c][i] * fader };
+                            ys[c] = if driven[c] {
+                                (xds[c][i] + diff[c][i]) * post
+                            } else {
+                                xds[c][i] * fader
+                            };
                         }
                     }
                     // The output balance: the band's output toward the left or the right (L/R), then
@@ -2543,8 +2600,7 @@ impl Saturator {
                     let level_k = self.level_k.max(first);
                     band.level += level_k * (power[i] - band.level);
                     for w in 0..2 {
-                        band.level_emph[w] +=
-                            level_k * (power_emph[w][i] - band.level_emph[w]);
+                        band.level_emph[w] += level_k * (power_emph[w][i] - band.level_emph[w]);
                     }
                     let trim_k = self.trim_k.max(first);
                     band.trim_in += trim_k * (power[i] - band.trim_in);
@@ -2891,11 +2947,21 @@ mod tests {
         let s = band(Model::Tube, 18.0);
         let (a0, b0, _, _) = run_stereo(&s, &l, &r);
         let peak = |x: &[f32]| x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
-        let mid = |x: &[f32], y: &[f32]| -> Vec<f32> { x.iter().zip(y).map(|(p, q)| 0.5 * (p + q)).collect() };
-        let side = |x: &[f32], y: &[f32]| -> Vec<f32> { x.iter().zip(y).map(|(p, q)| 0.5 * (p - q)).collect() };
+        let mid = |x: &[f32], y: &[f32]| -> Vec<f32> {
+            x.iter().zip(y).map(|(p, q)| 0.5 * (p + q)).collect()
+        };
+        let side = |x: &[f32], y: &[f32]| -> Vec<f32> {
+            x.iter().zip(y).map(|(p, q)| 0.5 * (p - q)).collect()
+        };
         // Past the glide (a 20 ms time constant lands within 1e-4 after ~9 of them).
         let k = 12_000;
-        for (lr, ms) in [(-1.0f32, 0.0f32), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0), (0.0, 0.0)] {
+        for (lr, ms) in [
+            (-1.0f32, 0.0f32),
+            (1.0, 0.0),
+            (0.0, -1.0),
+            (0.0, 1.0),
+            (0.0, 0.0),
+        ] {
             let mut s = band(Model::Tube, 18.0);
             s.bands[0].lr = lr;
             s.bands[0].ms = ms;
@@ -2904,11 +2970,27 @@ mod tests {
             }
             let (a, b, _, _) = run_stereo(&s, &l, &r);
             match (lr as i32, ms as i32) {
-                (-1, 0) => assert!(peak(&b[k..]) < 1e-5 && (peak(&a[k..]) - peak(&a0[k..])).abs() < 1e-5, "left only"),
-                (1, 0) => assert!(peak(&a[k..]) < 1e-5 && (peak(&b[k..]) - peak(&b0[k..])).abs() < 1e-5, "right only"),
-                (0, -1) => assert!(peak(&side(&a, &b)[k..]) < 1e-5 && peak(&mid(&a, &b)[k..]) > 0.05, "mid only (mono)"),
-                (0, 1) => assert!(peak(&mid(&a, &b)[k..]) < 1e-5 && peak(&side(&a, &b)[k..]) > 0.05, "side only"),
-                _ => assert_eq!((a, b), (a0.clone(), b0.clone()), "centred: as without them, bit for bit"),
+                (-1, 0) => assert!(
+                    peak(&b[k..]) < 1e-5 && (peak(&a[k..]) - peak(&a0[k..])).abs() < 1e-5,
+                    "left only"
+                ),
+                (1, 0) => assert!(
+                    peak(&a[k..]) < 1e-5 && (peak(&b[k..]) - peak(&b0[k..])).abs() < 1e-5,
+                    "right only"
+                ),
+                (0, -1) => assert!(
+                    peak(&side(&a, &b)[k..]) < 1e-5 && peak(&mid(&a, &b)[k..]) > 0.05,
+                    "mid only (mono)"
+                ),
+                (0, 1) => assert!(
+                    peak(&mid(&a, &b)[k..]) < 1e-5 && peak(&side(&a, &b)[k..]) > 0.05,
+                    "side only"
+                ),
+                _ => assert_eq!(
+                    (a, b),
+                    (a0.clone(), b0.clone()),
+                    "centred: as without them, bit for bit"
+                ),
             }
         }
     }
@@ -2926,7 +3008,10 @@ mod tests {
             } else {
                 s.bands[0].lr = -1.0;
             }
-            assert!(run_stereo(&s, &l, &r) == plain, "{mode:?}: the other side's balance moved it");
+            assert!(
+                run_stereo(&s, &l, &r) == plain,
+                "{mode:?}: the other side's balance moved it"
+            );
         }
     }
 
@@ -2939,11 +3024,24 @@ mod tests {
                 s.auto_gain = auto_gain;
                 s.bands[0].stereo = mode;
                 let (a, b, da, db) = run_stereo(&s, &l, &r);
-                let (clean, clean_dry, driven, driven_dry) = if clean_left { (&a, &da, &b, &db) } else { (&b, &db, &a, &da) };
-                let worst = clean.iter().zip(clean_dry.iter()).fold(0.0f32, |m, (x, y)| m.max((x - y).abs()));
+                let (clean, clean_dry, driven, driven_dry) = if clean_left {
+                    (&a, &da, &b, &db)
+                } else {
+                    (&b, &db, &a, &da)
+                };
+                let worst = clean
+                    .iter()
+                    .zip(clean_dry.iter())
+                    .fold(0.0f32, |m, (x, y)| m.max((x - y).abs()));
                 assert!(worst < 2e-6, "{mode:?}: the clean side moved by {worst}");
-                let moved = driven.iter().zip(driven_dry.iter()).fold(0.0f32, |m, (x, y)| m.max((x - y).abs()));
-                assert!(moved > 0.01, "{mode:?}: the driven side did not change: {moved}");
+                let moved = driven
+                    .iter()
+                    .zip(driven_dry.iter())
+                    .fold(0.0f32, |m, (x, y)| m.max((x - y).abs()));
+                assert!(
+                    moved > 0.01,
+                    "{mode:?}: the driven side did not change: {moved}"
+                );
             }
         }
     }
@@ -3088,24 +3186,42 @@ mod tests {
         // the curves a kick would be heard through; at 6 dB it is gently coloured, every harmonic
         // under −40 dB (the old law had no such range: 3 dB already gave 6 % THD+N).
         let amp = 10f32.powf(-18.0 / 20.0);
-        for m in [Model::Tube, Model::Soft, Model::Hard, Model::Diode, Model::Tape, Model::Transformer] {
-            let at = |drive_db: f32| probe_harmonics(&Probe {
-                model: m,
-                amp,
-                drive_db,
-                bias: 0.0,
-                freq: 1000.0,
-                tone_db: 0.0,
-                pivot: TONE_PIVOT,
-                mix: 1.0,
-                fs: FS,
-                recipe: [0.0; HARMONICS],
-            });
+        for m in [
+            Model::Tube,
+            Model::Soft,
+            Model::Hard,
+            Model::Diode,
+            Model::Tape,
+            Model::Transformer,
+        ] {
+            let at = |drive_db: f32| {
+                probe_harmonics(&Probe {
+                    model: m,
+                    amp,
+                    drive_db,
+                    bias: 0.0,
+                    freq: 1000.0,
+                    tone_db: 0.0,
+                    pivot: TONE_PIVOT,
+                    mix: 1.0,
+                    fs: FS,
+                    recipe: [0.0; HARMONICS],
+                })
+            };
             let gentle = at(6.0);
             for k in 1..6 {
                 // Tube leads with its second harmonic (its asymmetry): a little more there.
-                let bound = if m == Model::Tube && k == 1 { -38.0 } else { -40.0 };
-                assert!(gentle.db(k) < bound, "{m:?} at 6 dB: H{} {:.1} dB", k + 1, gentle.db(k));
+                let bound = if m == Model::Tube && k == 1 {
+                    -38.0
+                } else {
+                    -40.0
+                };
+                assert!(
+                    gentle.db(k) < bound,
+                    "{m:?} at 6 dB: H{} {:.1} dB",
+                    k + 1,
+                    gentle.db(k)
+                );
             }
             if matches!(m, Model::Tape | Model::Transformer) {
                 continue;
@@ -3122,7 +3238,12 @@ mod tests {
                 fs: FS,
                 recipe: [0.0; HARMONICS],
             });
-            assert!(h.db(1).max(h.db(2)) > -30.0, "{m:?}: H2 {:.1}, H3 {:.1} dB", h.db(1), h.db(2));
+            assert!(
+                h.db(1).max(h.db(2)) > -30.0,
+                "{m:?}: H2 {:.1}, H3 {:.1} dB",
+                h.db(1),
+                h.db(2)
+            );
         }
     }
 
@@ -3209,9 +3330,15 @@ mod tests {
         (lo..hi)
             .map(|k| {
                 let w = std::f64::consts::TAU * k as f64 / n as f64;
-                let (re, im) = tail.iter().enumerate().fold((0.0, 0.0), |(re, im), (i, &v)| {
-                    (re + f64::from(v) * (w * i as f64).cos(), im + f64::from(v) * (w * i as f64).sin())
-                });
+                let (re, im) = tail
+                    .iter()
+                    .enumerate()
+                    .fold((0.0, 0.0), |(re, im), (i, &v)| {
+                        (
+                            re + f64::from(v) * (w * i as f64).cos(),
+                            im + f64::from(v) * (w * i as f64).sin(),
+                        )
+                    });
                 re * re + im * im
             })
             .sum()
@@ -3221,13 +3348,26 @@ mod tests {
     fn a_drawn_recipe_is_what_a_full_scale_sine_makes() {
         // The curve alone, a sine reaching ±1: each harmonic within 0.5 dB of its target against
         // the fundamental, the ones left off under −90 dB.
-        for db in [DEFAULT_HARMONICS_DB, [-6.0, -12.0, -72.0, -20.0, -72.0, -30.0, -72.0, -40.0], [-72.0, -10.0, -72.0, -16.0, -72.0, -22.0, -72.0, -28.0]] {
+        for db in [
+            DEFAULT_HARMONICS_DB,
+            [-6.0, -12.0, -72.0, -20.0, -72.0, -30.0, -72.0, -40.0],
+            [-72.0, -10.0, -72.0, -16.0, -72.0, -22.0, -72.0, -28.0],
+        ] {
             let a = recipe(&db);
             let n = 4096;
-            let y: Vec<f64> = (0..n).map(|i| f64::from(super::harmonic((std::f64::consts::TAU * i as f64 / n as f64).sin() as f32, &a))).collect();
+            let y: Vec<f64> = (0..n)
+                .map(|i| {
+                    f64::from(super::harmonic(
+                        (std::f64::consts::TAU * i as f64 / n as f64).sin() as f32,
+                        &a,
+                    ))
+                })
+                .collect();
             let amp = |k: usize| {
                 let w = std::f64::consts::TAU * k as f64 / n as f64;
-                let (re, im) = y.iter().enumerate().fold((0.0, 0.0), |(re, im), (i, v)| (re + v * (w * i as f64).cos(), im + v * (w * i as f64).sin()));
+                let (re, im) = y.iter().enumerate().fold((0.0, 0.0), |(re, im), (i, v)| {
+                    (re + v * (w * i as f64).cos(), im + v * (w * i as f64).sin())
+                });
                 2.0 * re.hypot(im) / n as f64
             };
             let f = amp(1);
@@ -3236,7 +3376,11 @@ mod tests {
                 if want <= HARMONIC_FLOOR_DB {
                     assert!(got < -90.0, "{db:?}: H{} {got:.1} dB, should be off", i + 2);
                 } else {
-                    assert!((got - f64::from(want)).abs() < 0.5, "{db:?}: H{} {got:.1} dB, wanted {want}", i + 2);
+                    assert!(
+                        (got - f64::from(want)).abs() < 0.5,
+                        "{db:?}: H{} {got:.1} dB, wanted {want}",
+                        i + 2
+                    );
                 }
             }
             // Slope 1 at 0: quiet audio passes as it is.
@@ -3251,10 +3395,12 @@ mod tests {
         // of each hit, Body after it; both at 0 is the band bit for bit.
         let fs = FS as usize;
         let n = 2 * fs;
-        let x: Vec<f32> = (0..n).map(|i| {
-            let t = (i % (fs / 2)) as f64 / f64::from(FS);
-            (0.4 * (-t / 0.08).exp() * (std::f64::consts::TAU * 60.0 * t).sin()) as f32
-        }).collect();
+        let x: Vec<f32> = (0..n)
+            .map(|i| {
+                let t = (i % (fs / 2)) as f64 / f64::from(FS);
+                (0.4 * (-t / 0.08).exp() * (std::f64::consts::TAU * 60.0 * t).sin()) as f32
+            })
+            .collect();
         let play = |punch: f32, body: f32| {
             let mut s = band(Model::Soft, 30.0);
             s.bands[0].punch_db = punch;
@@ -3263,17 +3409,31 @@ mod tests {
             run(&mut sat, &x, &s, 256).0
         };
         let plain = play(0.0, 0.0);
-        let (head, tail) = (|i: usize| i % (fs / 2) < fs / 50, |i: usize| { let k = i % (fs / 2); k > fs / 25 && k < fs / 5 });
+        let (head, tail) = (
+            |i: usize| i % (fs / 2) < fs / 50,
+            |i: usize| {
+                let k = i % (fs / 2);
+                k > fs / 25 && k < fs / 5
+            },
+        );
         let moved = |y: &[f32], part: &dyn Fn(usize) -> bool| {
             let (mut d, mut e) = (0.0f64, 0.0f64);
             for i in fs..n {
-                if part(i) { d += f64::from(y[i] - plain[i]).powi(2); e += f64::from(plain[i]).powi(2); }
+                if part(i) {
+                    d += f64::from(y[i] - plain[i]).powi(2);
+                    e += f64::from(plain[i]).powi(2);
+                }
             }
             10.0 * (d / e).log10()
         };
         let punch = play(12.0, 0.0);
         let body = play(0.0, 12.0);
-        let (ph, pt, bh, bt) = (moved(&punch, &head), moved(&punch, &tail), moved(&body, &head), moved(&body, &tail));
+        let (ph, pt, bh, bt) = (
+            moved(&punch, &head),
+            moved(&punch, &tail),
+            moved(&body, &head),
+            moved(&body, &tail),
+        );
         assert!(ph > pt + 6.0, "punch: hits {ph:.1} dB, tails {pt:.1} dB");
         assert!(bt > bh + 6.0, "body: tails {bt:.1} dB, hits {bh:.1} dB");
         assert_eq!(play(0.0, 0.0), plain);
@@ -3295,7 +3455,10 @@ mod tests {
         let lift = |f: f64| 10.0 * (band_power(&wet, f) / band_power(&dry, f)).log10();
         let (at, away) = (lift(1000.0), lift(4000.0));
         assert!(at > 6.0, "1 kHz lifted {at:.1} dB");
-        assert!(away.abs() < 3.0 && at > away + 6.0, "4 kHz {away:.1} dB against 1 kHz {at:.1} dB");
+        assert!(
+            away.abs() < 3.0 && at > away + 6.0,
+            "4 kHz {away:.1} dB against 1 kHz {at:.1} dB"
+        );
     }
 
     #[test]
@@ -3317,8 +3480,13 @@ mod tests {
                         s.bands[0].feedback_hz = hz;
                         let mut sat = Saturator::new(FS, 2, &s);
                         let (y, _) = run(&mut sat, &x, &s, 512);
-                        let tail = y[n - FS as usize / 4..].iter().fold(0.0f32, |p, v| p.max(v.abs()));
-                        assert!(tail.is_finite() && tail < 1e-3, "{m:?} bias {bias} drive {drive} at {hz} Hz: {tail} after 1.65 s of silence");
+                        let tail = y[n - FS as usize / 4..]
+                            .iter()
+                            .fold(0.0f32, |p, v| p.max(v.abs()));
+                        assert!(
+                            tail.is_finite() && tail < 1e-3,
+                            "{m:?} bias {bias} drive {drive} at {hz} Hz: {tail} after 1.65 s of silence"
+                        );
                     }
                 }
             }
@@ -3543,7 +3711,16 @@ mod tests {
         // amplitude, which muted quiet audio after loud passages (user chose static, 2026-11-24).
         // Diode's halves differ in shape, so it keeps them at any drive.
         let mut cases: Vec<(Model, f32)> = vec![(Model::Tube, 0.0), (Model::Diode, 0.0)];
-        cases.extend([Model::Tape, Model::Transformer, Model::Diode, Model::Soft, Model::Hard].map(|m| (m, 0.3)));
+        cases.extend(
+            [
+                Model::Tape,
+                Model::Transformer,
+                Model::Diode,
+                Model::Soft,
+                Model::Hard,
+            ]
+            .map(|m| (m, 0.3)),
+        );
         cases.push((Model::Tube, -0.3));
         for (m, bias) in cases {
             // At 36 dB (well driven; at 24 a gentle Soft makes too little of anything to judge).

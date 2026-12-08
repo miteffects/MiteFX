@@ -70,7 +70,7 @@ pub struct Note {
     /// The slow part of the drift (smoothed over about a vibrato cycle: slides, sags, the
     /// approach), one per frame; the rest (`drift − slow`) is the modulation (vibrato, wobble).
     pub slow: Vec<f64>,
-        /// Its RMS, dBFS.
+    /// Its RMS, dBFS.
     pub db: f64,
     /// The unpitched sound it carries: just before it (a leading consonant, "s" of "sing") and
     /// just after it (a phrase's final consonant), samples. It moves with the note, unstretched.
@@ -92,7 +92,7 @@ pub struct Analysis {
     pub frames: Vec<Frame>,
     pub notes: Vec<Note>,
     /// Pitch marks: one sample per period through every voiced stretch, sorted.
-        pub marks: Vec<usize>,
+    pub marks: Vec<usize>,
     /// The level that counts as sound (the voicing gate), dBFS.
     pub gate_db: f64,
     /// Readings moved by hand (Melodyne's note assignment: the tracker took another harmonic for
@@ -108,7 +108,9 @@ impl Analysis {
     /// [`READING_MOVES`]): its frames, pitch marks and centre follow, the sound as sung stays.
     /// Returns false if there is no such note or the move is not one of them.
     pub fn move_reading(&mut self, x: &[f32], i: usize, cents: f64) -> bool {
-        let Some(n) = self.notes.get(i) else { return false };
+        let Some(n) = self.notes.get(i) else {
+            return false;
+        };
         if cents == 0.0 {
             return true;
         }
@@ -159,7 +161,14 @@ impl Analysis {
         let (f0, f1) = (s / self.hop, e.div_ceil(self.hop).min(frames));
         for f in f0..f1 {
             let t = f * self.hop;
-            let moved: f64 = self.fixes.iter().filter(|fx| t >= fx.0 / self.hop * self.hop && t < fx.1.div_ceil(self.hop) * self.hop).map(|fx| fx.2).sum();
+            let moved: f64 = self
+                .fixes
+                .iter()
+                .filter(|fx| {
+                    t >= fx.0 / self.hop * self.hop && t < fx.1.div_ceil(self.hop) * self.hop
+                })
+                .map(|fx| fx.2)
+                .sum();
             self.frames[f].cents = self.read[f].map(|c| c + moved);
         }
         let (mut a, mut b) = (f0, f1);
@@ -292,12 +301,19 @@ pub fn analyse(x: &[f32], fs: f64) -> Analysis {
 
 /// Where a note's reading can be moved by hand, cents: the harmonics a tracker takes for the
 /// pitch (a fifth either way between the 2nd and 3rd, an octave, an octave and a fifth, two).
-pub const READING_MOVES: [f64; 8] = [-2400.0, -1902.0, -1200.0, -702.0, 702.0, 1200.0, 1902.0, 2400.0];
+pub const READING_MOVES: [f64; 8] = [
+    -2400.0, -1902.0, -1200.0, -702.0, 702.0, 1200.0, 1902.0, 2400.0,
+];
 
 /// What the tracker mistakes a voice's pitch for besides octaves (±250 cents): the 3rd harmonic
 /// (an octave and a fifth, 1902 cents) and the fifth between the 2nd and 3rd (702), cents and
 /// tolerance (on a rough voice the reading wandered over harmonics 2, 3 and 6 within one note).
-const HARMONIC_SLIPS: [(f64, f64); 4] = [(1902.0, 120.0), (-1902.0, 120.0), (702.0, 120.0), (-702.0, 120.0)];
+const HARMONIC_SLIPS: [(f64, f64); 4] = [
+    (1902.0, 120.0),
+    (-1902.0, 120.0),
+    (702.0, 120.0),
+    (-702.0, 120.0),
+];
 
 /// Folds each note's frames that sit a whole number of octaves (±250 cents) or a
 /// [`HARMONIC_SLIPS`] interval off the note's majority onto it. Whether any moved.
@@ -305,7 +321,10 @@ fn one_octave_per_note(frames: &mut [Frame], notes: &[Note], hop: usize) -> bool
     let mut moved = false;
     for n in notes {
         let range = n.start / hop..(n.end / hop).min(frames.len());
-        let mut c: Vec<f64> = frames[range.clone()].iter().filter_map(|f| f.cents).collect();
+        let mut c: Vec<f64> = frames[range.clone()]
+            .iter()
+            .filter_map(|f| f.cents)
+            .collect();
         if c.len() < 3 {
             continue;
         }
@@ -317,7 +336,10 @@ fn one_octave_per_note(frames: &mut [Frame], notes: &[Note], hop: usize) -> bool
                 if k != 0.0 && (v + k * 1200.0 - median).abs() < 250.0 {
                     f.cents = Some(v + k * 1200.0);
                     moved = true;
-                } else if let Some(&(d, _)) = HARMONIC_SLIPS.iter().find(|&&(d, tol)| (v + d - median).abs() < tol) {
+                } else if let Some(&(d, _)) = HARMONIC_SLIPS
+                    .iter()
+                    .find(|&&(d, tol)| (v + d - median).abs() < tol)
+                {
                     f.cents = Some(v + d);
                     moved = true;
                 }
@@ -351,7 +373,10 @@ fn clean_pitch(frames: &mut [Frame]) {
         }
         // The slipped stretch: frames near `c`, then back near `before` (or the run's end).
         let mut j = i;
-        while j < n && j - i < MAX_SLIP_FRAMES && frames[j].cents.is_some_and(|v| (v - c).abs() < 400.0) {
+        while j < n
+            && j - i < MAX_SLIP_FRAMES
+            && frames[j].cents.is_some_and(|v| (v - c).abs() < 400.0)
+        {
             j += 1;
         }
         let back = j < n && frames[j].cents.is_none_or(|v| (v - before).abs() < 400.0);
@@ -469,7 +494,10 @@ fn find_notes(frames: &[Frame], hop: usize, x: &[f32], fs: f64) -> Vec<Note> {
             cuts_all.push((w[0], w[1]));
         }
     }
-    cuts_all.into_iter().map(|(a, b)| make_note(frames, hop, x, fs, a, b)).collect()
+    cuts_all
+        .into_iter()
+        .map(|(a, b)| make_note(frames, hop, x, fs, a, b))
+        .collect()
 }
 
 /// The note over frames `a..b`: its centre, drift (and its slow part), level.
@@ -502,15 +530,30 @@ fn make_note(frames: &[Frame], hop: usize, x: &[f32], fs: f64, a: usize, b: usiz
             .map(|i| {
                 let (lo, hi) = (i.saturating_sub(w / 2), (i + w / 2 + 1).min(len));
                 let k: Vec<f64> = (lo..hi).filter(|&k| voiced(k)).map(|k| v[k]).collect();
-                if k.is_empty() { v[i] } else { k.iter().sum::<f64>() / k.len() as f64 }
+                if k.is_empty() {
+                    v[i]
+                } else {
+                    k.iter().sum::<f64>() / k.len() as f64
+                }
             })
             .collect()
     };
     let once = average(&drift, &|k| c[k].is_some());
     let slow = average(&once, &|_| true);
     let (s0, s1) = (a * hop, (b * hop).min(x.len()));
-    let rms = (x[s0..s1].iter().map(|v| f64::from(*v).powi(2)).sum::<f64>() / (s1 - s0).max(1) as f64).sqrt();
-    Note { start: s0, end: s1, cents: centre, drift, slow, db: 20.0 * rms.max(1e-12).log10(), lead: 0, tail: 0 }
+    let rms = (x[s0..s1].iter().map(|v| f64::from(*v).powi(2)).sum::<f64>()
+        / (s1 - s0).max(1) as f64)
+        .sqrt();
+    Note {
+        start: s0,
+        end: s1,
+        cents: centre,
+        drift,
+        slow,
+        db: 20.0 * rms.max(1e-12).log10(),
+        lead: 0,
+        tail: 0,
+    }
 }
 
 /// The longest leading and final consonants a note carries, s.
@@ -522,10 +565,18 @@ pub const TAIL_MAX_S: f64 = 0.25;
 /// the next note's lead begins.
 fn attach_consonants(notes: &mut [Note], frames: &[Frame], hop: usize, fs: f64, gate: f64) {
     let per_s = fs / hop as f64;
-    let sound = |k: usize| frames.get(k).is_some_and(|f| f.cents.is_none() && f.db > gate);
+    let sound = |k: usize| {
+        frames
+            .get(k)
+            .is_some_and(|f| f.cents.is_none() && f.db > gate)
+    };
     let (lead_max, tail_max) = ((LEAD_MAX_S * per_s) as usize, (TAIL_MAX_S * per_s) as usize);
     for i in 0..notes.len() {
-        let floor = if i == 0 { 0 } else { notes[i - 1].end.div_ceil(hop) };
+        let floor = if i == 0 {
+            0
+        } else {
+            notes[i - 1].end.div_ceil(hop)
+        };
         let mut k = notes[i].start / hop;
         let mut n = 0;
         while k > floor && n < lead_max && sound(k - 1) {
@@ -535,7 +586,9 @@ fn attach_consonants(notes: &mut [Note], frames: &[Frame], hop: usize, fs: f64, 
         notes[i].lead = n * hop;
     }
     for i in 0..notes.len() {
-        let ceil = notes.get(i + 1).map_or(frames.len(), |m| m.start.saturating_sub(m.lead) / hop);
+        let ceil = notes
+            .get(i + 1)
+            .map_or(frames.len(), |m| m.start.saturating_sub(m.lead) / hop);
         let mut k = notes[i].end.div_ceil(hop);
         let mut n = 0;
         while k < ceil && n < tail_max && sound(k) {
@@ -562,12 +615,27 @@ impl Analysis {
     /// take `x` this analysed. Returns false (and changes nothing) for bounds that do not fit.
     pub fn set_bounds(&mut self, x: &[f32], bounds: &[(usize, usize)]) -> bool {
         let n = self.frames.len();
-        let ok = bounds.iter().all(|&(s, e)| s < e && e / self.hop <= n && s % self.hop == 0) && bounds.windows(2).all(|w| w[0].1 <= w[1].0);
+        let ok = bounds
+            .iter()
+            .all(|&(s, e)| s < e && e / self.hop <= n && s % self.hop == 0)
+            && bounds.windows(2).all(|w| w[0].1 <= w[1].0);
         if !ok {
             return false;
         }
         let fs = self.fs;
-                self.notes = bounds.iter().map(|&(s, e)| make_note(&self.frames, self.hop, x, fs, s / self.hop, e.div_ceil(self.hop).min(n))).collect();
+        self.notes = bounds
+            .iter()
+            .map(|&(s, e)| {
+                make_note(
+                    &self.frames,
+                    self.hop,
+                    x,
+                    fs,
+                    s / self.hop,
+                    e.div_ceil(self.hop).min(n),
+                )
+            })
+            .collect();
         attach_consonants(&mut self.notes, &self.frames, self.hop, fs, self.gate_db);
         true
     }
@@ -575,7 +643,9 @@ impl Analysis {
     /// Splits note `i` at sample `at` (to the nearest frame) into two. Returns false if either
     /// part would be shorter than [`MIN_SPLIT_S`].
     pub fn split(&mut self, x: &[f32], i: usize, at: usize) -> bool {
-        let Some(n) = self.notes.get(i) else { return false };
+        let Some(n) = self.notes.get(i) else {
+            return false;
+        };
         let k = ((at as f64 / self.hop as f64).round() as usize) * self.hop;
         let min = (MIN_SPLIT_S * self.fs) as usize;
         if k < n.start + min || k + min > n.end {
@@ -603,8 +673,12 @@ impl Analysis {
 /// The key the notes suggest: its tonic (0 = C) and whether minor, by correlating the notes'
 /// pitch classes (weighted by length) with the Krumhansl–Kessler profiles.
 pub fn detect_key(notes: &[Note]) -> (usize, bool) {
-    const MAJOR: [f64; 12] = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88];
-    const MINOR: [f64; 12] = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17];
+    const MAJOR: [f64; 12] = [
+        6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88,
+    ];
+    const MINOR: [f64; 12] = [
+        6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17,
+    ];
     let mut h = [0.0f64; 12];
     for n in notes {
         h[((n.cents / 100.0).round() as i64).rem_euclid(12) as usize] += (n.end - n.start) as f64;
@@ -643,12 +717,25 @@ fn find_marks(x: &[f32], fs: f64, hop: usize, frames: &[Frame]) -> Vec<usize> {
 /// The marks of the voiced stretches starting in `from..to` (samples; `from` on a frame
 /// boundary). Each stretch's marks start from its own first frame, never from where the stretch
 /// before ended, so a stretch can be marked again alone and come out as a whole take's pass would.
-fn marks_between(x: &[f32], fs: f64, hop: usize, frames: &[Frame], from: usize, to: usize) -> Vec<usize> {
+fn marks_between(
+    x: &[f32],
+    fs: f64,
+    hop: usize,
+    frames: &[Frame],
+    from: usize,
+    to: usize,
+) -> Vec<usize> {
     let hz_at = |t: usize| {
         let f = (t / hop).min(frames.len() - 1);
         frames[f].cents.map(cents_to_hz)
     };
-    let at = |k: isize| if k >= 0 && (k as usize) < x.len() { f64::from(x[k as usize]) } else { 0.0 };
+    let at = |k: isize| {
+        if k >= 0 && (k as usize) < x.len() {
+            f64::from(x[k as usize])
+        } else {
+            0.0
+        }
+    };
     let mut marks = Vec::new();
     let mut t = from;
     while t < to.min(x.len()) {
@@ -657,7 +744,9 @@ fn marks_between(x: &[f32], fs: f64, hop: usize, frames: &[Frame], from: usize, 
             continue;
         };
         let p = (fs / hz) as usize;
-        let first = (t..(t + p).min(x.len())).max_by(|&a, &b| x[a].total_cmp(&x[b])).unwrap_or(t);
+        let first = (t..(t + p).min(x.len()))
+            .max_by(|&a, &b| x[a].total_cmp(&x[b]))
+            .unwrap_or(t);
         marks.push(first);
         let mut m = first;
         while let Some(hz) = hz_at(m) {
@@ -708,7 +797,7 @@ pub struct NoteEdit {
     /// Formants moved by this, semitones.
     pub formant_semitones: f64,
     pub gain_db: f64,
-        /// How much of the modulation (vibrato, wobble) stays: 1 as sung, 0 none.
+    /// How much of the modulation (vibrato, wobble) stays: 1 as sung, 0 none.
     pub modulation: f64,
     /// The glide in from the note before (when they are legato, [`LEGATO_S`]): over this long
     /// from the note's start, its shift eases (S-curve) from the note before's shift to its own,
@@ -754,7 +843,9 @@ pub const TRANSITION_MAX_MS: f64 = 500.0;
 
 /// Whether note `i` follows the note before it closely enough to glide in from it.
 pub fn legato(a: &Analysis, i: usize) -> bool {
-    i > 0 && i < a.notes.len() && (a.notes[i].start as f64 - a.notes[i - 1].end as f64) < LEGATO_S * a.fs
+    i > 0
+        && i < a.notes.len()
+        && (a.notes[i].start as f64 - a.notes[i - 1].end as f64) < LEGATO_S * a.fs
 }
 
 /// How far note `i`'s pitch moves at input sample `t_in` (in it), cents: its shift (eased in from
@@ -763,8 +854,16 @@ pub fn legato(a: &Analysis, i: usize) -> bool {
 pub fn pitch_offset(a: &Analysis, edits: &[NoteEdit], i: usize, t_in: f64) -> f64 {
     let (n, e) = (&a.notes[i], edits[i]);
     let f = ((t_in - n.start as f64) / a.hop as f64).max(0.0) as usize;
-    let d = n.drift.get(f.min(n.drift.len().saturating_sub(1))).copied().unwrap_or(0.0);
-    let sl = n.slow.get(f.min(n.slow.len().saturating_sub(1))).copied().unwrap_or(0.0);
+    let d = n
+        .drift
+        .get(f.min(n.drift.len().saturating_sub(1)))
+        .copied()
+        .unwrap_or(0.0);
+    let sl = n
+        .slow
+        .get(f.min(n.slow.len().saturating_sub(1)))
+        .copied()
+        .unwrap_or(0.0);
     let mut shift = e.shift_cents;
     if e.transition_ms > 0.0 && legato(a, i) {
         let u = (t_in - n.start as f64) / (e.transition_ms * 1e-3 * a.fs);
@@ -780,7 +879,7 @@ pub fn pitch_offset(a: &Analysis, edits: &[NoteEdit], i: usize, t_in: f64) -> f6
 impl Default for NoteEdit {
     fn default() -> Self {
         Self {
-                        modulation: 1.0,
+            modulation: 1.0,
             transition_ms: 0.0,
             attack: 0.0,
             shift_cents: 0.0,
@@ -813,7 +912,7 @@ pub struct TimeMap {
 impl TimeMap {
     pub fn new(notes: &[Note], edits: &[NoteEdit], len: usize) -> Self {
         let mut anchors = vec![(0.0, 0.0)];
-                for (n, e) in notes.iter().zip(edits) {
+        for (n, e) in notes.iter().zip(edits) {
             let (s, t) = (n.start as f64, n.end as f64);
             let (lead, tail) = (n.lead as f64, n.tail as f64);
             let last = anchors.last().copied().unwrap_or((0.0, 0.0));
@@ -875,12 +974,12 @@ pub fn affected(a: &Analysis, i: usize, len: usize) -> std::ops::Range<usize> {
     let lo = i
         .checked_sub(1)
         .and_then(|j| a.notes.get(j))
-                .map_or(0, |n| n.span().0)
+        .map_or(0, |n| n.span().0)
         .saturating_sub(margin);
     let hi = a
         .notes
         .get(i + 1)
-                .map_or(len, |n| n.span().1)
+        .map_or(len, |n| n.span().1)
         .saturating_add(margin)
         .min(len);
     lo..hi
@@ -935,7 +1034,7 @@ pub fn render_range(
     let mut acc = vec![0.0f64; span + 1];
     let mut wsum = vec![0.0f64; span + 1];
     // Which note (if any) an input sample belongs to (the notes are sorted and apart).
-        // Which note (its consonants included) an input sample belongs to (the notes are sorted
+    // Which note (its consonants included) an input sample belongs to (the notes are sorted
     // and apart).
     let note_of_in = |t: f64| {
         let i = a.notes.partition_point(|n| (n.span().0 as f64) <= t);
@@ -945,8 +1044,12 @@ pub fn render_range(
     let gap_of = |t: f64| -> Option<(usize, usize, f64)> {
         let next = a.notes.partition_point(|n| (n.span().0 as f64) <= t);
         let prev = next.checked_sub(1)?;
-        let (from, to) = (a.notes[prev].span().1 as f64, a.notes.get(next)?.span().0 as f64);
-        (t >= from && t < to && to - from < GAP_JOIN_S * fs).then(|| (prev, next, (t - from) / (to - from).max(1.0)))
+        let (from, to) = (
+            a.notes[prev].span().1 as f64,
+            a.notes.get(next)?.span().0 as f64,
+        );
+        (t >= from && t < to && to - from < GAP_JOIN_S * fs)
+            .then(|| (prev, next, (t - from) / (to - from).max(1.0)))
     };
     let noise_len = ((NOISE_GRAIN_S * fs) as usize).max(8);
     let lay = |acc: &mut [f64], wsum: &mut [f64], o: f64, w: f64, v: f64| {
@@ -988,21 +1091,35 @@ pub fn render_range(
             // In a short gap: the level and formant of the notes either side, blended.
             let (ep, eq) = (edits[p], edits[q]);
             e.gain_db = ep.gain_db + (eq.gain_db - ep.gain_db) * u;
-            e.formant_semitones = ep.formant_semitones + (eq.formant_semitones - ep.formant_semitones) * u;
+            e.formant_semitones =
+                ep.formant_semitones + (eq.formant_semitones - ep.formant_semitones) * u;
         }
-        let attack = note.map_or(1.0, |i| attack_gain(e.attack, (t_in - a.notes[i].span().0 as f64) / fs));
+        let attack = note.map_or(1.0, |i| {
+            attack_gain(e.attack, (t_in - a.notes[i].span().0 as f64) / fs)
+        });
         let gain = 10f64.powf(e.gain_db / 20.0) * attack;
         let mk = a.marks.partition_point(|&m| (m as f64) < t_in);
         let nearest = [mk.checked_sub(1), (mk < a.marks.len()).then_some(mk)]
             .into_iter()
             .flatten()
-            .min_by(|&i, &j| ((a.marks[i] as f64) - t_in).abs().total_cmp(&((a.marks[j] as f64) - t_in).abs()));
+            .min_by(|&i, &j| {
+                ((a.marks[i] as f64) - t_in)
+                    .abs()
+                    .total_cmp(&((a.marks[j] as f64) - t_in).abs())
+            });
         if let (true, Some(mi)) = (voiced, nearest) {
             let m = a.marks[mi] as f64;
             let fallback = fs / a.hz_at(t_in).unwrap_or(200.0);
             // The periods either side of the mark (the grain's halves).
-            let left = mi.checked_sub(1).map(|j| m - a.marks[j] as f64).filter(|&d| d < max_p);
-            let right = a.marks.get(mi + 1).map(|&r| r as f64 - m).filter(|&d| d < max_p);
+            let left = mi
+                .checked_sub(1)
+                .map(|j| m - a.marks[j] as f64)
+                .filter(|&d| d < max_p);
+            let right = a
+                .marks
+                .get(mi + 1)
+                .map(|&r| r as f64 - m)
+                .filter(|&d| d < max_p);
             let (hl, hr) = match (left, right) {
                 (Some(l), Some(r)) => (l, r),
                 (Some(l), None) => (l, l),
@@ -1032,12 +1149,22 @@ pub fn render_range(
             let shrink = ratio.max(1.0);
             let (ol, or) = (hl / fr / shrink, hr / fr / shrink);
             for k in (-ol.ceil() as isize)..=(or.ceil() as isize) {
-                let (u, src) = if k < 0 { (k as f64 / ol, m + k as f64 * fr) } else { (k as f64 / or, m + k as f64 * fr) };
+                let (u, src) = if k < 0 {
+                    (k as f64 / ol, m + k as f64 * fr)
+                } else {
+                    (k as f64 / or, m + k as f64 * fr)
+                };
                 if u.abs() >= 1.0 {
                     continue;
                 }
                 let w = 0.5 + 0.5 * (std::f64::consts::PI * u).cos();
-                lay(&mut acc, &mut wsum, t_out + k as f64, w, sample(x, src) * gain);
+                lay(
+                    &mut acc,
+                    &mut wsum,
+                    t_out + k as f64,
+                    w,
+                    sample(x, src) * gain,
+                );
             }
             // The next output period: the input's (towards the next mark) over the ratio.
             t_out += hr / ratio;
@@ -1050,7 +1177,13 @@ pub fn render_range(
                     continue;
                 }
                 let w = 0.5 + 0.5 * (std::f64::consts::PI * u).cos();
-                lay(&mut acc, &mut wsum, t_out + k as f64, w, sample(x, t_in + k as f64) * gain);
+                lay(
+                    &mut acc,
+                    &mut wsum,
+                    t_out + k as f64,
+                    w,
+                    sample(x, t_in + k as f64) * gain,
+                );
             }
             t_out += half;
             anchor = true;
@@ -1071,7 +1204,12 @@ pub fn render_range(
         .iter()
         .zip(&a.notes)
         .filter(|(e, _)| e.moves_time())
-                .map(|(_, n)| (n.span().0 as f64 - fade as f64, n.span().1 as f64 + fade as f64))
+        .map(|(_, n)| {
+            (
+                n.span().0 as f64 - fade as f64,
+                n.span().1 as f64 + fade as f64,
+            )
+        })
         .collect();
     let neutral: Vec<bool> = (lo..hi)
         .map(|o| {
@@ -1083,7 +1221,11 @@ pub fn render_range(
                 Some(i) => edits[i].is_neutral(),
                 None => match gap_of(t) {
                     // A short gap is edited when either note beside it is.
-                    Some((p, q, _)) => edits[p].is_neutral() && edits[q].is_neutral() && !time_moved.iter().any(|&(s, e)| t >= s && t < e),
+                    Some((p, q, _)) => {
+                        edits[p].is_neutral()
+                            && edits[q].is_neutral()
+                            && !time_moved.iter().any(|&(s, e)| t >= s && t < e)
+                    }
                     None => !time_moved.iter().any(|&(s, e)| t >= s && t < e),
                 },
             }
@@ -1377,13 +1519,31 @@ mod tests {
         let a = analyse(&x, FS);
         let mut b = a.clone();
         assert!(b.move_reading(&x, 2, 1200.0));
-        assert!((b.notes[2].cents - a.notes[2].cents - 1200.0).abs() < 1.0, "{} → {}", a.notes[2].cents, b.notes[2].cents);
+        assert!(
+            (b.notes[2].cents - a.notes[2].cents - 1200.0).abs() < 1.0,
+            "{} → {}",
+            a.notes[2].cents,
+            b.notes[2].cents
+        );
         assert_eq!(b.notes[1].cents, a.notes[1].cents, "the other notes stay");
         // The marks follow the reading: twice as many through the note.
-        let count = |an: &Analysis| an.marks.iter().filter(|&&m| m >= an.notes[2].start + 2000 && m < an.notes[2].end - 2000).count() as f64;
-        assert!((count(&b) / count(&a) - 2.0).abs() < 0.1, "{} → {} marks", count(&a), count(&b));
+        let count = |an: &Analysis| {
+            an.marks
+                .iter()
+                .filter(|&&m| m >= an.notes[2].start + 2000 && m < an.notes[2].end - 2000)
+                .count() as f64
+        };
+        assert!(
+            (count(&b) / count(&a) - 2.0).abs() < 0.1,
+            "{} → {} marks",
+            count(&a),
+            count(&b)
+        );
         assert_eq!(b.fixes, vec![(a.notes[2].start, a.notes[2].end, 1200.0)]);
-        assert!(!b.move_reading(&x, 2, 300.0), "only to a harmonic the tracker mistakes");
+        assert!(
+            !b.move_reading(&x, 2, 300.0),
+            "only to a harmonic the tracker mistakes"
+        );
         // Down again: as analysed, and the fix gone.
         assert!(b.move_reading(&x, 2, -1200.0));
         assert_eq!(b, a);
@@ -1405,28 +1565,59 @@ mod tests {
         let a = analyse(&x, FS);
         let n = &a.notes[2];
         let begin = n.span().0;
-        let rms = |y: &[f32], from: usize, to: usize| (y[from..to].iter().map(|v| f64::from(*v).powi(2)).sum::<f64>() / (to - from) as f64).sqrt();
+        let rms = |y: &[f32], from: usize, to: usize| {
+            (y[from..to]
+                .iter()
+                .map(|v| f64::from(*v).powi(2))
+                .sum::<f64>()
+                / (to - from) as f64)
+                .sqrt()
+        };
         let onset = |y: &[f32]| rms(y, begin, begin + (0.03 * FS) as usize);
-        let later = |y: &[f32]| rms(y, n.start + (0.35 * FS) as usize, n.end - (0.05 * FS) as usize);
+        let later = |y: &[f32]| {
+            rms(
+                y,
+                n.start + (0.35 * FS) as usize,
+                n.end - (0.05 * FS) as usize,
+            )
+        };
         let with = |attack: f64| {
             let mut edits = vec![NoteEdit::default(); a.notes.len()];
             edits[2].attack = attack;
             render(&x, &a, &edits)
         };
         let (soft, sharp) = (with(-1.0), with(1.0));
-        assert!(onset(&soft) < 0.2 * onset(&x), "soft: {} of {}", onset(&soft), onset(&x));
-        assert!(onset(&sharp) > 1.6 * onset(&x), "sharp: {} of {}", onset(&sharp), onset(&x));
+        assert!(
+            onset(&soft) < 0.2 * onset(&x),
+            "soft: {} of {}",
+            onset(&soft),
+            onset(&x)
+        );
+        assert!(
+            onset(&sharp) > 1.6 * onset(&x),
+            "sharp: {} of {}",
+            onset(&sharp),
+            onset(&x)
+        );
         for (y, what) in [(&soft, "soft"), (&sharp, "sharp")] {
             let d = 20.0 * (later(y) / later(&x)).log10();
             assert!(d.abs() < 0.5, "{what}: past its start {d:+.2} dB");
         }
         assert_eq!(attack_gain(0.0, 0.0), 1.0);
-        assert_eq!(attack_gain(-0.5, 0.15), 1.0, "a fade over 150 ms is done by then");
+        assert_eq!(
+            attack_gain(-0.5, 0.15),
+            1.0,
+            "a fade over 150 ms is done by then"
+        );
     }
 
     #[test]
     fn short_octave_slips_fold_back_and_a_held_leap_stays() {
-        let f = |c: f64| Frame { cents: Some(c), clarity: 0.95, db: -20.0 };
+        let f = |c: f64| Frame {
+            cents: Some(c),
+            clarity: 0.95,
+            db: -20.0,
+        };
         // 6000 cents, three frames read an octave up (+ a little), back; then two frames an
         // octave down; then a real leap up an octave that holds.
         let mut seq: Vec<f64> = vec![6000.0; 10];
@@ -1441,7 +1632,11 @@ mod tests {
         for (k, v) in got[..35].iter().enumerate() {
             assert!((v - 6000.0).abs() < 30.0, "frame {k}: {v}");
         }
-        assert!(got[35..].iter().all(|v| (v - 7200.0).abs() < 1.0), "the held leap moved: {:?}", &got[35..]);
+        assert!(
+            got[35..].iter().all(|v| (v - 7200.0).abs() < 1.0),
+            "the held leap moved: {:?}",
+            &got[35..]
+        );
     }
 
     #[test]
@@ -1454,22 +1649,34 @@ mod tests {
             let mut edits = vec![NoteEdit::default(); a.notes.len()];
             edits[0].modulation = amount;
             let (_, sd) = spread(&render(&x, &a, &edits), s, e);
-            assert!((lo..hi).contains(&sd), "modulation {amount}: spread {sd:.1} (sung {sung:.1})");
+            assert!(
+                (lo..hi).contains(&sd),
+                "modulation {amount}: spread {sd:.1} (sung {sung:.1})"
+            );
         }
         // The line sings no slides: without its slow drift the vibrato stays.
         let mut edits = vec![NoteEdit::default(); a.notes.len()];
         edits[0].drift = 0.0;
         let (_, sd) = spread(&render(&x, &a, &edits), s, e);
-        assert!((0.8 * sung..1.2 * sung).contains(&sd), "drift 0: spread {sd:.1} (sung {sung:.1})");
+        assert!(
+            (0.8 * sung..1.2 * sung).contains(&sd),
+            "drift 0: spread {sd:.1} (sung {sung:.1})"
+        );
     }
 
-        #[test]
+    #[test]
     fn a_transition_glides_from_the_note_before() {
         // Two notes sung legato (no gap), the second moved up a tone.
-        let n = |cents: f64, seconds: f64| Sung { cents, seconds, vibrato_cents: 0.0, vibrato_hz: 5.5, db: -12.0 };
+        let n = |cents: f64, seconds: f64| Sung {
+            cents,
+            seconds,
+            vibrato_cents: 0.0,
+            vibrato_hz: 5.5,
+            db: -12.0,
+        };
         let (x, _) = sing(&[n(5700.0, 0.5), n(5700.0, 0.5)], 0.0, FS);
         let mut a = analyse(&x, FS);
-                // Two notes (or one, split in the middle as the user would).
+        // Two notes (or one, split in the middle as the user would).
         if a.notes.len() == 1 {
             let mid = (a.notes[0].start + a.notes[0].end) / 2;
             assert!(a.split(&x, 0, mid));
@@ -1489,15 +1696,25 @@ mod tests {
         // It plays: the pitch 25 ms into the note is under the target, at 150 ms on it.
         let y = render(&x, &a, &edits);
         let b = analyse(&y, FS);
-        let c = |ms: f64| b.frames[((s1 + ms * 1e-3 * FS) / b.hop as f64) as usize].cents.unwrap_or(0.0);
-        assert!(c(25.0) < 5700.0 + 120.0 && c(25.0) > 5700.0 + 5.0, "{}", c(25.0));
+        let c = |ms: f64| {
+            b.frames[((s1 + ms * 1e-3 * FS) / b.hop as f64) as usize]
+                .cents
+                .unwrap_or(0.0)
+        };
+        assert!(
+            c(25.0) < 5700.0 + 120.0 && c(25.0) > 5700.0 + 5.0,
+            "{}",
+            c(25.0)
+        );
         assert!((c(150.0) - 5900.0).abs() < 10.0, "{}", c(150.0));
         // No more than a step's worth of change from one frame to the next through the glide.
-        let jumps = (0..30).map(|k| (c(k as f64 * 5.0 + 5.0) - c(k as f64 * 5.0)).abs()).fold(0.0, f64::max);
+        let jumps = (0..30)
+            .map(|k| (c(k as f64 * 5.0 + 5.0) - c(k as f64 * 5.0)).abs())
+            .fold(0.0, f64::max);
         assert!(jumps < 60.0, "{jumps}");
     }
 
-        #[test]
+    #[test]
     fn consonants_belong_to_the_note_after_them_and_move_with_it() {
         let (x, _) = line();
         let a = analyse(&x, FS);
@@ -1515,7 +1732,7 @@ mod tests {
         // The burst's middle (energy-weighted time) inside the lead, before and after.
         let centre = |v: &[f32], from: usize, to: usize| {
             let (mut num, mut den) = (0.0, 0.0);
-                        for (k, s) in v.iter().enumerate().take(to).skip(from) {
+            for (k, s) in v.iter().enumerate().take(to).skip(from) {
                 let e = f64::from(*s).powi(2);
                 num += k as f64 * e;
                 den += e;
@@ -1525,9 +1742,23 @@ mod tests {
         let shift = (0.06 * FS) as usize;
         let was = centre(&x, n.start - n.lead, n.start);
         let now = centre(&y, n.start - n.lead + shift, n.start + shift);
-        assert!((now - was - shift as f64).abs() < 0.004 * FS, "moved {:.1} ms", (now - was) / FS * 1000.0);
-        let level = |v: &[f32], from: usize, to: usize| (v[from..to].iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() / (to - from) as f64).sqrt();
-        let (a0, a1) = (level(&x, n.start - n.lead, n.start), level(&y, n.start - n.lead + shift, n.start + shift));
+        assert!(
+            (now - was - shift as f64).abs() < 0.004 * FS,
+            "moved {:.1} ms",
+            (now - was) / FS * 1000.0
+        );
+        let level = |v: &[f32], from: usize, to: usize| {
+            (v[from..to]
+                .iter()
+                .map(|s| f64::from(*s).powi(2))
+                .sum::<f64>()
+                / (to - from) as f64)
+                .sqrt()
+        };
+        let (a0, a1) = (
+            level(&x, n.start - n.lead, n.start),
+            level(&y, n.start - n.lead + shift, n.start + shift),
+        );
         assert!((a1 / a0 - 1.0).abs() < 0.15, "consonant level {a0} → {a1}");
     }
 
@@ -1542,7 +1773,9 @@ mod tests {
         assert_eq!(a.notes.len(), before.len() + 1);
         assert_eq!((a.notes[2].start, a.notes[3].end), (n.start, n.end));
         // Both halves sing the same note.
-        assert!((a.notes[2].cents - n.cents).abs() < 15.0 && (a.notes[3].cents - n.cents).abs() < 15.0);
+        assert!(
+            (a.notes[2].cents - n.cents).abs() < 15.0 && (a.notes[3].cents - n.cents).abs() < 15.0
+        );
         // Too near an end: refused.
         assert!(!a.split(&x, 2, a.notes[2].start + 10));
         assert!(a.merge(&x, 2));
@@ -1558,15 +1791,36 @@ mod tests {
     #[test]
     fn the_key_is_found() {
         // A C major scale up and down, the tonic held longest.
-        let n = |cents: f64, seconds: f64| Sung { cents, seconds, vibrato_cents: 10.0, vibrato_hz: 5.5, db: -12.0 };
-        let steps = [0.0, 200.0, 400.0, 500.0, 700.0, 900.0, 1100.0, 1200.0, 700.0, 400.0, 0.0];
-        let line: Vec<Sung> = steps.iter().map(|&c| n(6000.0 + c, if c == 0.0 || c == 1200.0 { 0.6 } else { 0.25 })).collect();
+        let n = |cents: f64, seconds: f64| Sung {
+            cents,
+            seconds,
+            vibrato_cents: 10.0,
+            vibrato_hz: 5.5,
+            db: -12.0,
+        };
+        let steps = [
+            0.0, 200.0, 400.0, 500.0, 700.0, 900.0, 1100.0, 1200.0, 700.0, 400.0, 0.0,
+        ];
+        let line: Vec<Sung> = steps
+            .iter()
+            .map(|&c| n(6000.0 + c, if c == 0.0 || c == 1200.0 { 0.6 } else { 0.25 }))
+            .collect();
         let (x, _) = sing(&line, 0.06, FS);
         let a = analyse(&x, FS);
         assert_eq!(detect_key(&a.notes), (0, false));
         // A minor: the same notes, A held.
-        let steps = [900.0, 1100.0, 1200.0, 1400.0, 1600.0, 1700.0, 1900.0, 2100.0, 1600.0, 900.0];
-        let line: Vec<Sung> = steps.iter().map(|&c| n(5700.0 + c - 900.0, if c == 900.0 || c == 2100.0 { 0.6 } else { 0.25 })).collect();
+        let steps = [
+            900.0, 1100.0, 1200.0, 1400.0, 1600.0, 1700.0, 1900.0, 2100.0, 1600.0, 900.0,
+        ];
+        let line: Vec<Sung> = steps
+            .iter()
+            .map(|&c| {
+                n(
+                    5700.0 + c - 900.0,
+                    if c == 900.0 || c == 2100.0 { 0.6 } else { 0.25 },
+                )
+            })
+            .collect();
         let (x, _) = sing(&line, 0.06, FS);
         assert_eq!(detect_key(&analyse(&x, FS).notes), (9, true));
     }

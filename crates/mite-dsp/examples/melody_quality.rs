@@ -4,7 +4,7 @@
 //!
 //!     cargo run --release -p mite-dsp --example melody_quality -- take.wav [seconds]
 
-use mite_dsp::melody::{analyse, hz_to_cents, render, NoteEdit};
+use mite_dsp::melody::{NoteEdit, analyse, hz_to_cents, render};
 use mite_dsp::pitch::PitchDetector;
 
 fn read_wav(path: &str) -> Result<(Vec<f32>, f64), String> {
@@ -50,7 +50,6 @@ fn read_wav(path: &str) -> Result<(Vec<f32>, f64), String> {
     }
     Err("no data chunk".into())
 }
-
 
 struct Stats {
     clarity: f64,
@@ -110,7 +109,22 @@ fn measure(x: &[f32], y: &[f32], fs: f64, notes: &[(usize, usize)], shift: f64) 
             c += hop;
         }
     }
-    (Stats { clarity_lo: pct(ci.clone(), 5), clarity: median(ci), jitter: median(ji), error: 0.0, error_hi: 0.0 }, Stats { clarity_lo: pct(co.clone(), 5), clarity: median(co), jitter: median(jo), error_hi: pct(err.clone(), 95), error: median(err) })
+    (
+        Stats {
+            clarity_lo: pct(ci.clone(), 5),
+            clarity: median(ci),
+            jitter: median(ji),
+            error: 0.0,
+            error_hi: 0.0,
+        },
+        Stats {
+            clarity_lo: pct(co.clone(), 5),
+            clarity: median(co),
+            jitter: median(jo),
+            error_hi: pct(err.clone(), 95),
+            error: median(err),
+        },
+    )
 }
 
 fn main() -> Result<(), String> {
@@ -122,14 +136,36 @@ fn main() -> Result<(), String> {
     let a = analyse(&x, fs);
     let notes: Vec<(usize, usize)> = a.notes.iter().map(|n| (n.start, n.end)).collect();
     println!("{:.1} s, {} notes", x.len() as f64 / fs, notes.len());
-    println!("{:>8} {:>10} {:>10} {:>10} {:>10} {:>10} {:>10} {:>10} {:>10}", "shift", "clar in", "clar out", "5% in", "5% out", "jit in", "jit out", "err", "err 95%");
+    println!(
+        "{:>8} {:>10} {:>10} {:>10} {:>10} {:>10} {:>10} {:>10} {:>10}",
+        "shift", "clar in", "clar out", "5% in", "5% out", "jit in", "jit out", "err", "err 95%"
+    );
     for shift in [0.0, 50.0, -50.0, 200.0, -200.0, 500.0, -500.0] {
-        let edits = vec![NoteEdit { shift_cents: shift, ..NoteEdit::default() }; notes.len()];
+        let edits = vec![
+            NoteEdit {
+                shift_cents: shift,
+                ..NoteEdit::default()
+            };
+            notes.len()
+        ];
         // A tiny edit so even 0 goes through the resynthesis.
-        let edits: Vec<NoteEdit> = edits.into_iter().map(|e| NoteEdit { gain_db: 1e-6, ..e }).collect();
+        let edits: Vec<NoteEdit> = edits
+            .into_iter()
+            .map(|e| NoteEdit { gain_db: 1e-6, ..e })
+            .collect();
         let y = render(&x, &a, &edits);
         let (i, o) = measure(&x, &y, fs, &notes, shift);
-        println!("{shift:>8.0} {:>10.4} {:>10.4} {:>10.4} {:>10.4} {:>10.2} {:>10.2} {:>10.2} {:>10.2}", i.clarity, o.clarity, i.clarity_lo, o.clarity_lo, i.jitter, o.jitter, o.error, o.error_hi);
+        println!(
+            "{shift:>8.0} {:>10.4} {:>10.4} {:>10.4} {:>10.4} {:>10.2} {:>10.2} {:>10.2} {:>10.2}",
+            i.clarity,
+            o.clarity,
+            i.clarity_lo,
+            o.clarity_lo,
+            i.jitter,
+            o.jitter,
+            o.error,
+            o.error_hi
+        );
         if shift == 0.0 {
             // At no shift a resynthesis should give back the input: its error, voiced notes only.
             let (mut sig, mut res) = (0.0f64, 0.0f64);
@@ -139,7 +175,10 @@ fn main() -> Result<(), String> {
                     res += f64::from(y[k] - x[k]).powi(2);
                 }
             }
-            println!("         resynthesis at no shift: {:.1} dB under the take", 10.0 * (sig / res.max(1e-30)).log10());
+            println!(
+                "         resynthesis at no shift: {:.1} dB under the take",
+                10.0 * (sig / res.max(1e-30)).log10()
+            );
         }
     }
     // Formants: the spectral centroid (200 Hz–4 kHz) over the notes, moved.
@@ -166,8 +205,22 @@ fn main() -> Result<(), String> {
     };
     let was = centroid(&x);
     for f in [-6.0, -3.0, 3.0, 6.0] {
-        let y = render(&x, &a, &vec![NoteEdit { formant_semitones: f, ..NoteEdit::default() }; notes.len()]);
-        println!("formant {f:+}: centroid {was:.0} → {:.0} Hz ({:+.1} %)", centroid(&y), (centroid(&y) / was - 1.0) * 100.0);
+        let y = render(
+            &x,
+            &a,
+            &vec![
+                NoteEdit {
+                    formant_semitones: f,
+                    ..NoteEdit::default()
+                };
+                notes.len()
+            ],
+        );
+        println!(
+            "formant {f:+}: centroid {was:.0} → {:.0} Hz ({:+.1} %)",
+            centroid(&y),
+            (centroid(&y) / was - 1.0) * 100.0
+        );
     }
     Ok(())
 }

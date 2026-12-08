@@ -479,7 +479,12 @@ impl Limiter {
     /// rather than found from the peaks: the same ramp, release and links, so the output never
     /// exceeds `need × input` of the sample it carries. The detector is not used.
     #[inline]
-    pub fn process_needs(&mut self, x: [f32; 2], mut need: [f32; 2], stereo: bool) -> ([f32; 2], [f32; 2]) {
+    pub fn process_needs(
+        &mut self,
+        x: [f32; 2],
+        mut need: [f32; 2],
+        stereo: bool,
+    ) -> ([f32; 2], [f32; 2]) {
         if stereo && self.settings.link_transients > 0.0 {
             let low = need[0].min(need[1]);
             for g in &mut need {
@@ -620,8 +625,15 @@ impl Protect {
         let lim = Limiter::new(rate, max_lookahead, 1);
         Self {
             split: Default::default(),
-            layout: crate::crossover::Layout::new(&[Some(PROTECT_SPLITS[0]), Some(PROTECT_SPLITS[1])]),
-            sections: [cross(PROTECT_SPLITS[0]), cross(PROTECT_SPLITS[1]), cross(PROTECT_SPLITS[1])],
+            layout: crate::crossover::Layout::new(&[
+                Some(PROTECT_SPLITS[0]),
+                Some(PROTECT_SPLITS[1]),
+            ]),
+            sections: [
+                cross(PROTECT_SPLITS[0]),
+                cross(PROTECT_SPLITS[1]),
+                cross(PROTECT_SPLITS[1]),
+            ],
             bands: [lim.clone(), lim.clone(), lim],
         }
     }
@@ -682,7 +694,11 @@ impl Protect {
         for &k in &order {
             if c[k] > t {
                 let full = (t / c[k]) as f32;
-                g[k] = if amount >= 1.0 { full } else { full.max(1e-6).powf(amount) };
+                g[k] = if amount >= 1.0 {
+                    full
+                } else {
+                    full.max(1e-6).powf(amount)
+                };
             }
         }
         g
@@ -695,12 +711,17 @@ impl Protect {
         let mut b = [[0.0f64; 3]; 2];
         let mut need = [[1.0f32; 3]; 2];
         for c in 0..chans {
-            self.split.process(c, f64::from(x[c]), &self.layout, &self.sections, &mut b[c]);
+            self.split
+                .process(c, f64::from(x[c]), &self.layout, &self.sections, &mut b[c]);
             need[c] = Self::needs(&b[c], b[c].iter().sum(), amount);
         }
         let mut out = [0.0f32; 2];
         for (k, band) in self.bands.iter_mut().enumerate() {
-            let (y, _) = band.process_needs([b[0][k] as f32, b[1][k] as f32], [need[0][k], need[1][k]], stereo);
+            let (y, _) = band.process_needs(
+                [b[0][k] as f32, b[1][k] as f32],
+                [need[0][k], need[1][k]],
+                stereo,
+            );
             out[0] += y[0];
             out[1] += y[1];
         }
@@ -1035,8 +1056,14 @@ mod tests {
                     assert!(y >= last - 1e-6, "{curve:?} {level}: falls at {x}");
                     assert_eq!(clip(-x, level, curve), -y, "odd");
                     let slope = (y - last) / 1e-4;
-                    if k > 1 && curve != ClipCurve::Hard && !(curve == ClipCurve::Round && level == 1.0) {
-                        assert!((slope - last_slope).abs() < 0.02, "{curve:?} {level}: a corner at {x}");
+                    if k > 1
+                        && curve != ClipCurve::Hard
+                        && !(curve == ClipCurve::Round && level == 1.0)
+                    {
+                        assert!(
+                            (slope - last_slope).abs() < 0.02,
+                            "{curve:?} {level}: a corner at {x}"
+                        );
                     }
                     (last, last_slope) = (y, slope);
                 }
@@ -1060,7 +1087,10 @@ mod tests {
         assert_eq!(Protect::needs(&[1.6, 0.2, 0.0], 1.8, 0.0), [1.0; 3]);
         // Two big ones share once the first is down to the second.
         let g = Protect::needs(&[1.0, 0.9, 0.0], 1.9, 1.0);
-        assert!((g[0] - 0.5).abs() < 1e-6 && (g[1] - 0.5 / 0.9).abs() < 1e-6, "{g:?}");
+        assert!(
+            (g[0] - 0.5).abs() < 1e-6 && (g[1] - 0.5 / 0.9).abs() < 1e-6,
+            "{g:?}"
+        );
         let half = Protect::needs(&[1.6, 0.2, 0.0], 1.8, 0.5);
         assert!(half[0] > g[0] && half[0] < 1.0);
     }
@@ -1078,34 +1108,62 @@ mod tests {
             })
             .collect();
         let look = 96;
-        let s = Settings { release_ms: 80.0, ..Settings::default() };
+        let s = Settings {
+            release_ms: 80.0,
+            ..Settings::default()
+        };
         let hats = |y: &[f32]| {
             // The hat's level while the kick sounds: the output high-passed at 3 kHz (LR4).
             let c = crate::crossover::Cross::new(3000.0, f64::from(rate));
-            let (mut a, mut b) = (crate::filter::Tdf2::default(), crate::filter::Tdf2::default());
-            let hp: Vec<f64> = y.iter().map(|&v| b.process(&c.hp, a.process(&c.hp, f64::from(v)))).collect();
-            let during: Vec<f64> = (0..2).flat_map(|k| hp[k * 24000 + 2000..k * 24000 + 8000].to_vec()).collect();
+            let (mut a, mut b) = (
+                crate::filter::Tdf2::default(),
+                crate::filter::Tdf2::default(),
+            );
+            let hp: Vec<f64> = y
+                .iter()
+                .map(|&v| b.process(&c.hp, a.process(&c.hp, f64::from(v))))
+                .collect();
+            let during: Vec<f64> = (0..2)
+                .flat_map(|k| hp[k * 24000 + 2000..k * 24000 + 8000].to_vec())
+                .collect();
             (during.iter().map(|v| v * v).sum::<f64>() / during.len() as f64).sqrt()
         };
         let mut plain = Limiter::new(rate, 256, 1);
         plain.configure(look, false, s);
-        let y0: Vec<f32> = x.iter().map(|&v| plain.process([v, v], false).0[0]).collect();
+        let y0: Vec<f32> = x
+            .iter()
+            .map(|&v| plain.process([v, v], false).0[0])
+            .collect();
         let mut protect = Protect::new(rate, 256);
         protect.configure(look, s);
         let mut after = Limiter::new(rate, 256, 1);
         after.configure(look, false, s);
-        let y1: Vec<f32> = x.iter().map(|&v| after.process(protect.process([v, v], false, 1.0), false).0[0]).collect();
-        assert!(y0.iter().chain(&y1).all(|v| v.abs() <= 1.0 + 1e-6), "the ceiling holds");
+        let y1: Vec<f32> = x
+            .iter()
+            .map(|&v| after.process(protect.process([v, v], false, 1.0), false).0[0])
+            .collect();
+        assert!(
+            y0.iter().chain(&y1).all(|v| v.abs() <= 1.0 + 1e-6),
+            "the ceiling holds"
+        );
         let (h0, h1) = (hats(&y0), hats(&y1));
         // Under the ceiling it is an allpass of the input: a steady tone keeps its level.
         let mut quiet = Protect::new(rate, 256);
         quiet.configure(look, s);
         let tone: Vec<f32> = (0..n).map(|i| 0.5 * (i as f32 * 0.031).sin()).collect();
-        let y: Vec<f32> = tone.iter().map(|&v| quiet.process([v, v], false, 1.0)[0]).collect();
-        let rms = |v: &[f32]| (v.iter().map(|a| f64::from(*a).powi(2)).sum::<f64>() / v.len() as f64).sqrt();
+        let y: Vec<f32> = tone
+            .iter()
+            .map(|&v| quiet.process([v, v], false, 1.0)[0])
+            .collect();
+        let rms = |v: &[f32]| {
+            (v.iter().map(|a| f64::from(*a).powi(2)).sum::<f64>() / v.len() as f64).sqrt()
+        };
         assert!((rms(&y[8000..]) / rms(&tone[8000..]) - 1.0).abs() < 1e-3);
         let open = 0.2 / 2f64.sqrt();
         // Measured 2026-11-09: broadband ducks the hat to 0.50 of its level, protected 0.97.
-        assert!(h1 > 1.6 * h0 && h1 > 0.7 * open, "hats: broadband {h0:.4}, protected {h1:.4} (open {open:.4})");
+        assert!(
+            h1 > 1.6 * h0 && h1 > 0.7 * open,
+            "hats: broadband {h0:.4}, protected {h1:.4} (open {open:.4})"
+        );
     }
 }

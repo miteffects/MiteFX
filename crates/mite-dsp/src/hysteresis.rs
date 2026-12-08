@@ -288,7 +288,11 @@ mod tests {
             assert!(g_hot < 0.7 * g_mid, "{p:?}: {g_mid} → {g_hot}");
             assert!(h3 > -30.0, "{p:?}: H3 {h3:.1} dB");
         }
-        println!("lag at 0.3: tape {:.2}°, transformer {:.2}°", sine(&TAPE, 0.3).1, sine(&TRANSFORMER, 0.3).1);
+        println!(
+            "lag at 0.3: tape {:.2}°, transformer {:.2}°",
+            sine(&TAPE, 0.3).1,
+            sine(&TRANSFORMER, 0.3).1
+        );
         // The transformer keeps more of its loop: unbiased, it lags the more.
         assert!(sine(&TRANSFORMER, 0.3).1 < sine(&TAPE, 0.3).1);
     }

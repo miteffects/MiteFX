@@ -547,7 +547,9 @@ impl Doubler {
             let (l, r) = pan_gains(s.voice[i].pan);
             v.gl.v = l;
             v.gr.v = r;
-            v.gain = Glide2::at(crate::db_to_gain(s.voice[i].level_db + note.gain_db + doubles_trim_db(s)));
+            v.gain = Glide2::at(crate::db_to_gain(
+                s.voice[i].level_db + note.gain_db + doubles_trim_db(s),
+            ));
             v.tilt.v = s.tone_db + note.tilt_db;
             v.free_left = 0;
         }
@@ -667,7 +669,8 @@ impl Doubler {
                     let len = (self.ms(SWITCH_MAX_MS) as u32).max(self.switch_len);
                     let old = self.base.v;
                     for i in 0..MAX_VOICES {
-                        let from = self.note_delay(old, &self.voices[i].note) + self.voices[i].drift;
+                        let from =
+                            self.note_delay(old, &self.voices[i].note) + self.voices[i].drift;
                         let v = &mut self.voices[i];
                         v.from = from;
                         v.fade_left = len;

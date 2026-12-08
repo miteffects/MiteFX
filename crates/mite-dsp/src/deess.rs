@@ -885,7 +885,10 @@ mod tests {
     fn the_band_stays_ordered_and_finite_at_very_low_sample_rates() {
         for fs in [1000.0f32, 2000.0, 4000.0, 8000.0] {
             let (lo, hi) = DeEssSettings::default().band(fs);
-            assert!(lo.is_finite() && hi.is_finite() && 0.0 < lo && lo < hi && hi < 0.5 * fs, "{fs} Hz: {lo}..{hi}");
+            assert!(
+                lo.is_finite() && hi.is_finite() && 0.0 < lo && lo < hi && hi < 0.5 * fs,
+                "{fs} Hz: {lo}..{hi}"
+            );
         }
     }
 }

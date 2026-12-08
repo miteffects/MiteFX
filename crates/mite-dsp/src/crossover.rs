@@ -65,7 +65,14 @@ impl Cross {
             a2,
         };
         let glide = 1.0 - (-1000.0 / (GLIDE_MS * fs)).exp();
-        Self { g: k, glide, tune: Tune::at(k), lp, hp, ap }
+        Self {
+            g: k,
+            glide,
+            tune: Tune::at(k),
+            lp,
+            hp,
+            ap,
+        }
     }
 }
 
@@ -349,8 +356,16 @@ const LP_GRID: usize = 4;
 /// to a delay of `len / 2` exactly: the top band is that delay less the others, so the window's
 /// smoothing of the lower bands moves into it instead of into the sum. Slots the layout does not
 /// use get all-zero kernels.
-pub fn linear_phase_kernels<const B: usize>(layout: &Layout<B>, crossovers: &[Option<f32>], fs: f64, len: usize) -> [Vec<f64>; B] {
-    assert!(len.is_power_of_two() && len >= 8, "kernel length must be a power of two");
+pub fn linear_phase_kernels<const B: usize>(
+    layout: &Layout<B>,
+    crossovers: &[Option<f32>],
+    fs: f64,
+    len: usize,
+) -> [Vec<f64>; B] {
+    assert!(
+        len.is_power_of_two() && len >= 8,
+        "kernel length must be a power of two"
+    );
     let mut out: [Vec<f64>; B] = std::array::from_fn(|_| vec![0.0; len]);
     let half = len / 2;
     let fine = LP_GRID * len;
@@ -361,14 +376,21 @@ pub fn linear_phase_kernels<const B: usize>(layout: &Layout<B>, crossovers: &[Op
         // m = 0 … half − 1 from the centre; flat, then a cosine to zero at the ends.
         let t = m as f64 / half as f64;
         let edge = 1.0 - LP_TAPER;
-        if t <= edge { 1.0 } else { 0.5 + 0.5 * (PI * (t - edge) / LP_TAPER).cos() }
+        if t <= edge {
+            1.0
+        } else {
+            0.5 + 0.5 * (PI * (t - edge) / LP_TAPER).cos()
+        }
     };
     let top = layout.owners[layout.n];
     for p in 0..layout.n {
         let slot = layout.owners[p];
         for (k, v) in spectrum.iter_mut().enumerate() {
             let f = k as f64 * fs / fine as f64;
-            *v = realfft::num_complex::Complex::new(layout.weights(crossovers, f)[slot] / fine as f64, 0.0);
+            *v = realfft::num_complex::Complex::new(
+                layout.weights(crossovers, f)[slot] / fine as f64,
+                0.0,
+            );
         }
         if ifft.process(&mut spectrum, &mut h).is_err() {
             continue;
@@ -447,8 +469,16 @@ mod tests {
         let jump = (0.4 * fs) as usize + 37;
         let w = (0.1 * fs) as usize;
         let glide = 1.0 - (-16.0 * 1000.0 / (20.0 * fs)).exp();
-        let edge = |y: &[f64], r: std::ops::Range<usize>| r.map(|i| (y[i] - 2.0 * y[i - 1] + y[i - 2]).abs()).fold(0.0, f64::max);
-        for (from, to) in [(20_000.0f64, 20.0f64), (20.0, 20_000.0), (2000.0, 60.0), (60.0, 2000.0)] {
+        let edge = |y: &[f64], r: std::ops::Range<usize>| {
+            r.map(|i| (y[i] - 2.0 * y[i - 1] + y[i - 2]).abs())
+                .fold(0.0, f64::max)
+        };
+        for (from, to) in [
+            (20_000.0f64, 20.0f64),
+            (20.0, 20_000.0),
+            (2000.0, 60.0),
+            (60.0, 2000.0),
+        ] {
             let layout = Layout::<3>::new(&[Some(1000.0), None]);
             let mut split = Split::<3>::default();
             let mut lf = from.ln();
@@ -489,7 +519,12 @@ mod tests {
     /// A kernel's magnitude at `f` Hz, its delay taken out.
     fn kernel_gain(kernel: &[f64], f: f64, fs: f64) -> f64 {
         let w = 2.0 * PI * f / fs;
-        let (re, im) = kernel.iter().enumerate().fold((0.0, 0.0), |(re, im), (i, &v)| (re + v * (w * i as f64).cos(), im - v * (w * i as f64).sin()));
+        let (re, im) = kernel
+            .iter()
+            .enumerate()
+            .fold((0.0, 0.0), |(re, im), (i, &v)| {
+                (re + v * (w * i as f64).cos(), im - v * (w * i as f64).sin())
+            });
         (re * re + im * im).sqrt()
     }
 
@@ -507,9 +542,14 @@ mod tests {
             assert!((sum - want).abs() < 1e-12, "sum at {i}: {sum}");
         }
         // The unused slot is silent.
-        assert!(k[3].iter().all(|&v| v == 0.0), "crossover slot 2 is off: band slot 3 is unused");
+        assert!(
+            k[3].iter().all(|&v| v == 0.0),
+            "crossover slot 2 is off: band slot 3 is unused"
+        );
         // Each band is the minimum-phase split's magnitude, within 0.3 dB where it is over −30 dB.
-        for f in [30.0, 80.0, 160.0, 500.0, 1500.0, 4000.0, 9000.0, 12_000.0, 18_000.0] {
+        for f in [
+            30.0, 80.0, 160.0, 500.0, 1500.0, 4000.0, 9000.0, 12_000.0, 18_000.0,
+        ] {
             let want = layout.weights(&x, f);
             for slot in layout.bands() {
                 let got = kernel_gain(&k[*slot], f, fs);

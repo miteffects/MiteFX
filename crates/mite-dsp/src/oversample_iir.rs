@@ -135,7 +135,10 @@ mod tests {
         let mut h = Vec::with_capacity(n);
         for i in 0..n {
             // Feed (x0, x1) pairs of an impulse at high-rate sample 1, read the output stream.
-            let pair = [if 2 * i == 1 { 1.0 } else { 0.0 }, if 2 * i + 1 == 1 { 1.0 } else { 0.0 }];
+            let pair = [
+                if 2 * i == 1 { 1.0 } else { 0.0 },
+                if 2 * i + 1 == 1 { 1.0 } else { 0.0 },
+            ];
             h.push(f64::from(st.decimate(pair)));
         }
         // The decimator's output is H's even samples after the pair: its spectrum at the high
@@ -149,7 +152,12 @@ mod tests {
             full.push(f64::from(b));
         }
         let w = std::f64::consts::TAU * f;
-        let (re, im) = full.iter().enumerate().fold((0.0, 0.0), |(re, im), (k, v)| (re + v * (w * k as f64).cos(), im - v * (w * k as f64).sin()));
+        let (re, im) = full
+            .iter()
+            .enumerate()
+            .fold((0.0, 0.0), |(re, im), (k, v)| {
+                (re + v * (w * k as f64).cos(), im - v * (w * k as f64).sin())
+            });
         // The interpolator's gain is 2 (it fills the zeros); halve to the half-band's.
         20.0 * (0.5 * (re * re + im * im).sqrt()).log10()
     }

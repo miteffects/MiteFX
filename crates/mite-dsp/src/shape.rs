@@ -354,7 +354,11 @@ impl Eased {
             out_db: f64::from(b.out_db),
             length_ms: f64::from(b.length_ms),
             audible: if audible { 1.0 } else { 0.0 },
-            goal: [f64::from(b.mix), 10f64.powf(f64::from(b.out_db) / 20.0), if audible { 1.0 } else { 0.0 }],
+            goal: [
+                f64::from(b.mix),
+                10f64.powf(f64::from(b.out_db) / 20.0),
+                if audible { 1.0 } else { 0.0 },
+            ],
             ramp: [0.0; 3],
             times,
         }
@@ -781,7 +785,11 @@ impl Shaper {
                     }
                 }
                 for c in 0..n_ch {
-                    let cross = if fading.is_some() && ci == self.active { &self.old_cross } else { &self.cross };
+                    let cross = if fading.is_some() && ci == self.active {
+                        &self.old_cross
+                    } else {
+                        &self.cross
+                    };
                     if bands.is_none() {
                         core.split.process(c, input[c], &layout, cross, &mut sig[c]);
                     }
@@ -836,7 +844,11 @@ impl Shaper {
                         // the last moments from here (unwritten, they were stale, and the sound
                         // jumped back in a lookahead after the latency dip: the §10 ramp test).
                         core.rings[r.start + w] = sig[c][p] as f32;
-                        let delayed = if delay == 0 { sig[c][p] } else { f64::from(core.rings[r.start + read]) };
+                        let delayed = if delay == 0 {
+                            sig[c][p]
+                        } else {
+                            f64::from(core.rings[r.start + read])
+                        };
                         let g = band.gain[c];
                         y[c] += delayed * ((1.0 - e.mix) + e.mix * g) * e.out * e.audible;
                         d_sum[c] += delayed;
@@ -848,7 +860,11 @@ impl Shaper {
                         y[c] = if layout.n == 0 {
                             let r = ring(core.ring_len, BANDS, c);
                             core.rings[r.start + w] = listen[c] as f32;
-                            if delay == 0 { listen[c] } else { f64::from(core.rings[r.start + read]) }
+                            if delay == 0 {
+                                listen[c]
+                            } else {
+                                f64::from(core.rings[r.start + read])
+                            }
                         } else {
                             // Several bands: the bands as they are heard, unshaped.
                             let mut v = 0.0;

@@ -95,7 +95,17 @@ pub struct DenoiseSettings {
 
 impl Default for DenoiseSettings {
     fn default() -> Self {
-        Self { threshold_db: 6.0, reduction_db: 12.0, attack_ms: 10.0, release_ms: 150.0, smoothing: 0.4, emphasis_db: 0.0, adaptive: true, listen: false, bypass: false }
+        Self {
+            threshold_db: 6.0,
+            reduction_db: 12.0,
+            attack_ms: 10.0,
+            release_ms: 150.0,
+            smoothing: 0.4,
+            emphasis_db: 0.0,
+            adaptive: true,
+            listen: false,
+            bypass: false,
+        }
     }
 }
 
@@ -116,10 +126,18 @@ fn point_maps(n: usize, bins: usize, bin_hz: f64) -> Vec<PointMap> {
             let (lo, hi) = (f / ratio / bin_hz, f * ratio / bin_hz);
             if hi - lo >= 1.0 {
                 let k0 = (lo.ceil() as usize).min(bins - 1);
-                PointMap { k0, k1: (hi.floor() as usize + 1).clamp(k0 + 1, bins), frac: 0.0 }
+                PointMap {
+                    k0,
+                    k1: (hi.floor() as usize + 1).clamp(k0 + 1, bins),
+                    frac: 0.0,
+                }
             } else {
                 let x = (f / bin_hz).min((bins - 2) as f64);
-                PointMap { k0: x.floor() as usize, k1: 0, frac: x.fract() }
+                PointMap {
+                    k0: x.floor() as usize,
+                    k1: 0,
+                    frac: x.fract(),
+                }
             }
         })
         .collect()
@@ -195,7 +213,12 @@ impl Core {
     }
 
     /// `v` averaged over ±width bins, into `out`.
-    fn smooth(prefix: &mut [f64], v: &[f64], out: &mut [f64], width: impl Fn(usize) -> usize + Copy) {
+    fn smooth(
+        prefix: &mut [f64],
+        v: &[f64],
+        out: &mut [f64],
+        width: impl Fn(usize) -> usize + Copy,
+    ) {
         let n = v.len();
         prefix[0] = 0.0;
         for k in 0..n {
@@ -208,10 +231,20 @@ impl Core {
         }
     }
 
-    fn frame(&mut self, left: &mut [Complex<f64>], right: &mut [Complex<f64>], s: &DenoiseSettings, mono: bool) {
+    fn frame(
+        &mut self,
+        left: &mut [Complex<f64>],
+        right: &mut [Complex<f64>],
+        s: &DenoiseSettings,
+        mono: bool,
+    ) {
         let bins = left.len();
         for k in 0..bins {
-            let p = if mono { left[k].norm_sqr() } else { 0.5 * (left[k].norm_sqr() + right[k].norm_sqr()) };
+            let p = if mono {
+                left[k].norm_sqr()
+            } else {
+                0.5 * (left[k].norm_sqr() + right[k].norm_sqr())
+            };
             self.power[k] = p * self.scale;
         }
         // Digital silence (an edit's gap, the STFT filling) says nothing about the noise: the
@@ -237,8 +270,16 @@ impl Core {
         // The adaptive floor runs always, so switching to it finds it ready.
         for k in 0..bins {
             let p = self.power[k];
-            let a = if p > self.smoothed[k] { ADAPT_SMOOTH.0 } else { ADAPT_SMOOTH.1 };
-            self.smoothed[k] = if self.frames == 1 { p } else { a * self.smoothed[k] + (1.0 - a) * p };
+            let a = if p > self.smoothed[k] {
+                ADAPT_SMOOTH.0
+            } else {
+                ADAPT_SMOOTH.1
+            };
+            self.smoothed[k] = if self.frames == 1 {
+                p
+            } else {
+                a * self.smoothed[k] + (1.0 - a) * p
+            };
             self.sub_min[k] = self.sub_min[k].min(self.smoothed[k]);
         }
         self.sub_frames += 1;
@@ -251,20 +292,43 @@ impl Core {
             self.sub_frames = 0;
         }
         // A running average until the memory is full, so it settles as fast as it can.
-        let mean_c = (self.hop as f64 / (ADAPT_S * self.sample_rate)).max(1.0 / self.frames as f64).min(1.0);
+        let mean_c = (self.hop as f64 / (ADAPT_S * self.sample_rate))
+            .max(1.0 / self.frames as f64)
+            .min(1.0);
         for k in 0..bins {
-            self.mean[k] = if self.frames == 1 { self.power[k] } else { self.mean[k] + (self.power[k] - self.mean[k]) * mean_c };
-            let held = self.ring[k * ADAPT_SUBS..(k + 1) * ADAPT_SUBS].iter().fold(self.sub_min[k], |m, &v| m.min(v));
-            self.tracked[k] = if held.is_finite() && held > 0.0 { held * (self.mean[k] / held).clamp(1.0, ADAPT_BIAS) } else { 0.0 };
+            self.mean[k] = if self.frames == 1 {
+                self.power[k]
+            } else {
+                self.mean[k] + (self.power[k] - self.mean[k]) * mean_c
+            };
+            let held = self.ring[k * ADAPT_SUBS..(k + 1) * ADAPT_SUBS]
+                .iter()
+                .fold(self.sub_min[k], |m, &v| m.min(v));
+            self.tracked[k] = if held.is_finite() && held > 0.0 {
+                held * (self.mean[k] / held).clamp(1.0, ADAPT_BIAS)
+            } else {
+                0.0
+            };
         }
     }
 
     /// The gains from the floor, applied, and the display.
-    fn finish(&mut self, left: &mut [Complex<f64>], right: &mut [Complex<f64>], s: &DenoiseSettings) {
+    fn finish(
+        &mut self,
+        left: &mut [Complex<f64>],
+        right: &mut [Complex<f64>],
+        s: &DenoiseSettings,
+    ) {
         let bins = left.len();
         let have_floor = s.adaptive || self.has_learned;
         for k in 0..bins {
-            self.floor[k] = if s.adaptive { self.tracked[k] } else if self.has_learned { self.learned[k] } else { 0.0 };
+            self.floor[k] = if s.adaptive {
+                self.tracked[k]
+            } else if self.has_learned {
+                self.learned[k]
+            } else {
+                0.0
+            };
         }
         // The threshold: the floor, the offset, the tilt about 1 kHz.
         let tilt = f64::from(s.emphasis_db);
@@ -298,7 +362,9 @@ impl Core {
         self.out_power = target;
         self.prefix = prefix;
         // In time: open at the attack, close at the release.
-        let coef = |ms: f32| 1.0 - (-(self.hop as f64) / (0.001 * f64::from(ms.max(0.1)) * self.sample_rate)).exp();
+        let coef = |ms: f32| {
+            1.0 - (-(self.hop as f64) / (0.001 * f64::from(ms.max(0.1)) * self.sample_rate)).exp()
+        };
         let (up, down) = (coef(s.attack_ms), coef(s.release_ms));
         for (g, &to) in self.gain_db.iter_mut().zip(&work) {
             *g += (to - *g) * if to > *g { up } else { down };
@@ -323,7 +389,11 @@ impl Core {
             d.input[i] = db(read_point(map, &self.power)) as f32;
             d.output[i] = db(read_point(map, &self.out_power)) as f32;
             let floor = read_point(map, &self.floor);
-            d.noise[i] = if floor > 0.0 { db(floor) as f32 } else { SILENT_DB };
+            d.noise[i] = if floor > 0.0 {
+                db(floor) as f32
+            } else {
+                SILENT_DB
+            };
             let th = read_point(map, &self.thresh);
             d.threshold[i] = if th > 0.0 { db(th) as f32 } else { SILENT_DB };
             d.gain[i] = read_point(map, &self.gain_db) as f32;
@@ -348,7 +418,9 @@ impl Denoiser {
         let hop = stft.hop();
         let bin_hz = sample_rate / size as f64;
         let full = stft.full_scale();
-        let sub_len = ((ADAPT_S * sample_rate / hop as f64) / ADAPT_SUBS as f64).round().max(1.0) as usize;
+        let sub_len = ((ADAPT_S * sample_rate / hop as f64) / ADAPT_SUBS as f64)
+            .round()
+            .max(1.0) as usize;
         let zeros = || vec![0.0; bins];
         let core = Core {
             sample_rate,
@@ -378,10 +450,20 @@ impl Denoiser {
             floor: zeros(),
             thresh: zeros(),
             display_maps: point_maps(DISPLAY_POINTS, bins, bin_hz),
-            display: Display { input: vec![SILENT_DB; DISPLAY_POINTS], output: vec![SILENT_DB; DISPLAY_POINTS], noise: vec![SILENT_DB; DISPLAY_POINTS], threshold: vec![SILENT_DB; DISPLAY_POINTS], gain: vec![0.0; DISPLAY_POINTS] },
+            display: Display {
+                input: vec![SILENT_DB; DISPLAY_POINTS],
+                output: vec![SILENT_DB; DISPLAY_POINTS],
+                noise: vec![SILENT_DB; DISPLAY_POINTS],
+                threshold: vec![SILENT_DB; DISPLAY_POINTS],
+                gain: vec![0.0; DISPLAY_POINTS],
+            },
             fresh: false,
         };
-        Self { stft, core, spare: vec![0.0; 1024] }
+        Self {
+            stft,
+            core,
+            spare: vec![0.0; 1024],
+        }
     }
 
     pub fn sample_rate(&self) -> f64 {
@@ -398,7 +480,13 @@ impl Denoiser {
     pub fn reset(&mut self) {
         self.stft.reset();
         let c = &mut self.core;
-        for v in [&mut c.smoothed, &mut c.tracked, &mut c.mean, &mut c.det, &mut c.gain_db] {
+        for v in [
+            &mut c.smoothed,
+            &mut c.tracked,
+            &mut c.mean,
+            &mut c.det,
+            &mut c.gain_db,
+        ] {
             v.fill(0.0);
         }
         c.sub_min.fill(f64::INFINITY);
@@ -463,7 +551,11 @@ impl Denoiser {
             } else {
                 c.learned[k] * (1.0 - t) + c.learned[k + 1] * t
             };
-            *o = if p > 0.0 { db(p / c.bin_hz) as f32 } else { SILENT_DB };
+            *o = if p > 0.0 {
+                db(p / c.bin_hz) as f32
+            } else {
+                SILENT_DB
+            };
         }
     }
 
@@ -481,7 +573,10 @@ impl Denoiser {
         for (k, l) in c.learned.iter_mut().enumerate() {
             let f = (k as f64 * c.bin_hz).clamp(PROFILE_HZ.0, PROFILE_HZ.1);
             let x = (f / PROFILE_HZ.0).ln() / span * (n - 1) as f64;
-            let (i, t) = ((x.floor() as usize).min(n - 2), x - x.floor().min((n - 2) as f64));
+            let (i, t) = (
+                (x.floor() as usize).min(n - 2),
+                x - x.floor().min((n - 2) as f64),
+            );
             let d = f64::from(points[i]) * (1.0 - t) + f64::from(points[i + 1]) * t;
             *l = 10f64.powf(d / 10.0) * c.bin_hz;
         }
@@ -557,20 +652,34 @@ mod tests {
 
     #[test]
     fn with_nothing_to_reduce_it_is_the_input_delayed() {
-        for s in [DenoiseSettings { bypass: true, ..DenoiseSettings::default() }, DenoiseSettings { adaptive: false, ..DenoiseSettings::default() }] {
+        for s in [
+            DenoiseSettings {
+                bypass: true,
+                ..DenoiseSettings::default()
+            },
+            DenoiseSettings {
+                adaptive: false,
+                ..DenoiseSettings::default()
+            },
+        ] {
             let mut d = Denoiser::new(FS);
             let x = noise(30_000, 3, 0.1);
             let (mut l, mut r) = (x.clone(), x.clone());
             run(&mut d, &mut l, &mut r, &s);
             let lat = d.latency();
-            let worst = (2 * lat..x.len()).map(|i| (l[i] - x[i - lat]).abs()).fold(0.0f32, f32::max);
+            let worst = (2 * lat..x.len())
+                .map(|i| (l[i] - x[i - lat]).abs())
+                .fold(0.0f32, f32::max);
             assert!(worst < 1e-6, "{s:?}: {worst}");
         }
     }
 
     #[test]
     fn a_learned_floor_takes_the_noise_down_by_the_reduction() {
-        let s = DenoiseSettings { adaptive: false, ..DenoiseSettings::default() };
+        let s = DenoiseSettings {
+            adaptive: false,
+            ..DenoiseSettings::default()
+        };
         let mut d = Denoiser::new(FS);
         // Learn a second of noise.
         let x = noise(FS as usize * 4, 7, 0.05);
@@ -588,21 +697,30 @@ mod tests {
 
     #[test]
     fn a_tone_over_the_noise_stays_and_the_noise_around_it_goes() {
-        let s = DenoiseSettings { adaptive: false, ..DenoiseSettings::default() };
+        let s = DenoiseSettings {
+            adaptive: false,
+            ..DenoiseSettings::default()
+        };
         let mut d = Denoiser::new(FS);
         let n = noise(FS as usize * 5, 11, 0.02);
         d.set_learning(true);
         let (mut l, mut r) = (n[..48_000].to_vec(), n[..48_000].to_vec());
         run(&mut d, &mut l, &mut r, &s);
         d.set_learning(false);
-        let tone: Vec<f32> = (0..n.len() - 48_000).map(|i| 0.3 * (std::f64::consts::TAU * 1000.0 * i as f64 / FS).sin() as f32).collect();
+        let tone: Vec<f32> = (0..n.len() - 48_000)
+            .map(|i| 0.3 * (std::f64::consts::TAU * 1000.0 * i as f64 / FS).sin() as f32)
+            .collect();
         let x: Vec<f32> = tone.iter().zip(&n[48_000..]).map(|(a, b)| a + b).collect();
         let (mut l, mut r) = (x.clone(), x.clone());
         run(&mut d, &mut l, &mut r, &s);
         let lat = d.latency();
         let body = &l[48_000..];
         let level = tone_level(body, 1000.0);
-        assert!((20.0 * (level / 0.3).log10()).abs() < 0.5, "tone {:.2} dB", 20.0 * (level / 0.3).log10());
+        assert!(
+            (20.0 * (level / 0.3).log10()).abs() < 0.5,
+            "tone {:.2} dB",
+            20.0 * (level / 0.3).log10()
+        );
         // The rest: the output less the tone, against the noise in.
         let resid: Vec<f32> = (48_000..l.len()).map(|i| l[i] - tone[i - lat]).collect();
         let down = 20.0 * (rms(&resid) / rms(&n[96_000..])).log10();
@@ -623,30 +741,63 @@ mod tests {
         let mut e = Denoiser::new(FS);
         e.set_learning(true);
         let (mut l, mut r) = (x.clone(), x.clone());
-        run(&mut e, &mut l, &mut r, &DenoiseSettings { adaptive: false, ..s });
+        run(
+            &mut e,
+            &mut l,
+            &mut r,
+            &DenoiseSettings {
+                adaptive: false,
+                ..s
+            },
+        );
         e.set_learning(false);
         let (shown, _) = d.display();
         let tracked: f32 = shown.noise[40..220].iter().sum::<f32>() / 180.0;
         let mut l2 = x[..48_000].to_vec();
         let mut r2 = l2.clone();
-        run(&mut e, &mut l2, &mut r2, &DenoiseSettings { adaptive: false, ..s });
+        run(
+            &mut e,
+            &mut l2,
+            &mut r2,
+            &DenoiseSettings {
+                adaptive: false,
+                ..s
+            },
+        );
         let (shown, _) = e.display();
         let learned: f32 = shown.noise[40..220].iter().sum::<f32>() / 180.0;
         // Measured 2026-11-09: 0.2 dB apart.
-        assert!((tracked - learned).abs() < 1.0, "tracked {tracked:.1} dB, learned {learned:.1} dB");
+        assert!(
+            (tracked - learned).abs() < 1.0,
+            "tracked {tracked:.1} dB, learned {learned:.1} dB"
+        );
     }
 
     #[test]
     fn listen_is_what_was_taken() {
         let mut a = Denoiser::new(FS);
         let mut b = Denoiser::new(FS);
-        let x: Vec<f32> = noise(48_000 * 3, 9, 0.05).iter().enumerate().map(|(i, v)| v + 0.2 * (i as f32 * 0.07).sin()).collect();
+        let x: Vec<f32> = noise(48_000 * 3, 9, 0.05)
+            .iter()
+            .enumerate()
+            .map(|(i, v)| v + 0.2 * (i as f32 * 0.07).sin())
+            .collect();
         let (mut l1, mut r1) = (x.clone(), x.clone());
         run(&mut a, &mut l1, &mut r1, &DenoiseSettings::default());
         let (mut l2, mut r2) = (x.clone(), x.clone());
-        run(&mut b, &mut l2, &mut r2, &DenoiseSettings { listen: true, ..DenoiseSettings::default() });
+        run(
+            &mut b,
+            &mut l2,
+            &mut r2,
+            &DenoiseSettings {
+                listen: true,
+                ..DenoiseSettings::default()
+            },
+        );
         let lat = a.latency();
-        let worst = (2 * lat..x.len()).map(|i| (l1[i] + l2[i] - x[i - lat]).abs()).fold(0.0f32, f32::max);
+        let worst = (2 * lat..x.len())
+            .map(|i| (l1[i] + l2[i] - x[i - lat]).abs())
+            .fold(0.0f32, f32::max);
         assert!(worst < 1e-5, "{worst}");
     }
 
@@ -656,7 +807,15 @@ mod tests {
         let x = noise(48_000 * 2, 13, 0.05);
         d.set_learning(true);
         let (mut l, mut r) = (x.clone(), x.clone());
-        run(&mut d, &mut l, &mut r, &DenoiseSettings { adaptive: false, ..DenoiseSettings::default() });
+        run(
+            &mut d,
+            &mut l,
+            &mut r,
+            &DenoiseSettings {
+                adaptive: false,
+                ..DenoiseSettings::default()
+            },
+        );
         d.set_learning(false);
         let mut points = vec![0.0f32; PROFILE_POINTS];
         d.profile(&mut points);
@@ -665,7 +824,13 @@ mod tests {
         e.set_profile(&points);
         let mut back = vec![0.0f32; PROFILE_POINTS];
         e.profile(&mut back);
-        let worst = points.iter().zip(&back).skip(20).take(450).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        let worst = points
+            .iter()
+            .zip(&back)
+            .skip(20)
+            .take(450)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
         assert!(worst < 1.0, "{worst} dB");
         // Mono runs too.
         let mut m = x.clone();
@@ -684,7 +849,15 @@ mod tests {
             .enumerate()
             .map(|(i, v)| {
                 let t = i as f64 / FS;
-                let voice = if (t * 1.3).fract() < 0.7 { (1..8).map(|h| (std::f64::consts::TAU * 180.0 * h as f64 * t).sin() * 0.15 / h as f64).sum::<f64>() } else { 0.0 };
+                let voice = if (t * 1.3).fract() < 0.7 {
+                    (1..8)
+                        .map(|h| {
+                            (std::f64::consts::TAU * 180.0 * h as f64 * t).sin() * 0.15 / h as f64
+                        })
+                        .sum::<f64>()
+                } else {
+                    0.0
+                };
                 v + voice as f32
             })
             .collect();
@@ -693,12 +866,16 @@ mod tests {
         let (shown, _) = d.display();
         // The floor at the third harmonic (540 Hz) against the floor an octave off it.
         let at = |hz: f64| {
-            let i = ((hz / 20.0).ln() / 1000f64.ln() * (DISPLAY_POINTS - 1) as f64).round() as usize;
+            let i =
+                ((hz / 20.0).ln() / 1000f64.ln() * (DISPLAY_POINTS - 1) as f64).round() as usize;
             shown.noise[i]
         };
         let (on, off) = (at(540.0), at(780.0));
         // Measured 2026-11-09: 3.1 dB over (at 0.8 both ways, the floor rode the voice).
-        assert!(on - off < 6.0, "floor at the harmonic {on:.1} dB, beside it {off:.1} dB");
+        assert!(
+            on - off < 6.0,
+            "floor at the harmonic {on:.1} dB, beside it {off:.1} dB"
+        );
     }
 
     #[test]
@@ -706,11 +883,16 @@ mod tests {
         // A 50 Hz hum 30 dB over faint noise: the floor at 50 Hz is the hum's own level.
         let mut d = Denoiser::new(FS);
         let n = noise(FS as usize * 4, 31, 0.001);
-        let x: Vec<f32> = n.iter().enumerate().map(|(i, v)| v + 0.05 * (std::f64::consts::TAU * 50.0 * i as f64 / FS).sin() as f32).collect();
+        let x: Vec<f32> = n
+            .iter()
+            .enumerate()
+            .map(|(i, v)| v + 0.05 * (std::f64::consts::TAU * 50.0 * i as f64 / FS).sin() as f32)
+            .collect();
         let (mut l, mut r) = (x.clone(), x.clone());
         run(&mut d, &mut l, &mut r, &DenoiseSettings::default());
         let (shown, _) = d.display();
-        let i = ((50.0f64 / 20.0).ln() / 1000f64.ln() * (DISPLAY_POINTS - 1) as f64).round() as usize;
+        let i =
+            ((50.0f64 / 20.0).ln() / 1000f64.ln() * (DISPLAY_POINTS - 1) as f64).round() as usize;
         let over = shown.noise[i] - shown.input[i];
         // Measured 2026-11-09: 0.2 dB under (a fixed lift of 13.8 put it 11 dB over).
         assert!(over.abs() < 2.0, "the floor {over:.1} dB off the hum");

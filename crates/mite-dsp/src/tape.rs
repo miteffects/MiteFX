@@ -163,7 +163,11 @@ pub const DRIVE_DB: (f32, f32) = (-12.0, 24.0);
 /// wider) when under-biased, less when over-biased.
 pub fn core_params(bias: f32) -> JaParams {
     let b = bias.clamp(-1.0, 1.0);
-    let reversible = if b >= 0.0 { 0.97 + 0.02 * b } else { 0.97 + 0.12 * b };
+    let reversible = if b >= 0.0 {
+        0.97 + 0.02 * b
+    } else {
+        0.97 + 0.12 * b
+    };
     JaParams {
         coupling: 0.1,
         pinning: 0.3 * (1.0 - 0.4 * b),
@@ -357,7 +361,11 @@ fn inverse1(c: &Coeffs) -> Coeffs {
 /// The bias shelf's gain at the top of the band for `bias`, linear.
 fn bias_gain(bias: f32) -> f32 {
     let b = f64::from(bias.clamp(-1.0, 1.0));
-    let db = if b >= 0.0 { OVER_BIAS_DB * b } else { -UNDER_BIAS_DB * b };
+    let db = if b >= 0.0 {
+        OVER_BIAS_DB * b
+    } else {
+        -UNDER_BIAS_DB * b
+    };
     10f64.powf(db / 20.0) as f32
 }
 
@@ -694,7 +702,12 @@ impl Machine {
         if n_ch == 0 {
             return;
         }
-        let len = channels.iter().map(|c| c.len()).min().unwrap_or(0).min(MAX_BLOCK);
+        let len = channels
+            .iter()
+            .map(|c| c.len())
+            .min()
+            .unwrap_or(0)
+            .min(MAX_BLOCK);
         // A new speed or standard: into the other head, once the last crossfade is done.
         let want = (s.speed, s.standard);
         let a = &self.heads[self.active];
@@ -732,7 +745,11 @@ impl Machine {
             let hiss = self.now[4] as f32;
             let running: &[usize] = if self.fade.is_some() { &[0, 1] } else { &[0] };
             for &which in running {
-                let hi_idx = if which == 0 { self.active } else { 1 - self.active };
+                let hi_idx = if which == 0 {
+                    self.active
+                } else {
+                    1 - self.active
+                };
                 let head = &mut self.heads[hi_idx];
                 let f = head.os.factor();
                 for c in 0..n_ch {
@@ -773,9 +790,9 @@ impl Machine {
                         // The tape's noise is on the tape: it goes through playback.
                         let noise = if hiss > 0.0 {
                             {
-                            let r = &mut self.rng[c];
-                            (r.next() + r.next() + r.next() - 1.5) * 2.0
-                        }
+                                let r = &mut self.rng[c];
+                                (r.next() + r.next() + r.next() - 1.5) * 2.0
+                            }
                         } else {
                             0.0
                         };
@@ -785,7 +802,8 @@ impl Machine {
                         y = st[0].process(&pl.de_bass, y);
                         y = st[1].process(&pl.de_treble, y);
                         y = st[2].process(&pl.de_comp, y);
-                        let shelf = sg0 + (sg1 - sg0) * (into + i + 1) as f32 / CONTROL as f32 - 1.0;
+                        let shelf =
+                            sg0 + (sg1 - sg0) * (into + i + 1) as f32 / CONTROL as f32 - 1.0;
                         y += f64::from(shelf) * st[3].process(&head.bias_hp, y);
                         // The head's loss.
                         let ring = &mut head.fir[c];
@@ -840,7 +858,11 @@ impl Machine {
             let k = fade.map_or(0.0, |f| f as f32);
             for c in 0..n_ch {
                 let a = self.heads_out[0][c][i];
-                let b = if fade.is_some() { self.heads_out[1][c][i] } else { 0.0 };
+                let b = if fade.is_some() {
+                    self.heads_out[1][c][i]
+                } else {
+                    0.0
+                };
                 let x = a * (1.0 - k) + b * k;
                 t.line[c].write(x);
                 channels[c][i] = if t.exact {
@@ -916,7 +938,12 @@ mod tests {
     }
 
     fn quiet() -> MachineSettings {
-        MachineSettings { on: true, wow: 0.0, flutter: 0.0, ..Default::default() }
+        MachineSettings {
+            on: true,
+            wow: 0.0,
+            flutter: 0.0,
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -945,7 +972,10 @@ mod tests {
                 let y = run(&mut m, &sine(f, 0.01, 48_000), &s);
                 let db = 20.0 * (amplitude(&y[24_000..], f64::from(f)) / 0.01).log10();
                 let loss = 20.0 * head_loss(speed, f64::from(f)).log10();
-                assert!((db - loss).abs() < 0.6, "{speed:?} {f} Hz: {db:.2} dB (head {loss:.2})");
+                assert!(
+                    (db - loss).abs() < 0.6,
+                    "{speed:?} {f} Hz: {db:.2} dB (head {loss:.2})"
+                );
             }
         }
     }
@@ -959,7 +989,10 @@ mod tests {
             let mut m = Machine::new(FS, 2, &s);
             let y = run(&mut m, &sine(bf as f32, 0.01, 96_000), &s);
             let db = 20.0 * (amplitude(&y[48_000..], bf) / 0.01).log10();
-            assert!(db > 0.5 * bdb - 1.0 && db < bdb + 0.5, "{speed:?}: {db:.2} dB at {bf} Hz");
+            assert!(
+                db > 0.5 * bdb - 1.0 && db < bdb + 0.5,
+                "{speed:?}: {db:.2} dB at {bf} Hz"
+            );
         }
     }
 
@@ -972,10 +1005,16 @@ mod tests {
             let lo = run(&mut m, &sine(10_000.0, 0.001, 24_000), &s);
             let mut m = Machine::new(FS, 4, &s);
             let hi = run(&mut m, &sine(10_000.0, 0.1, 24_000), &s);
-            20.0 * (amplitude(&hi[12_000..], 10_000.0) / 0.1 / (amplitude(&lo[12_000..], 10_000.0) / 0.001)).log10()
+            20.0 * (amplitude(&hi[12_000..], 10_000.0)
+                / 0.1
+                / (amplitude(&lo[12_000..], 10_000.0) / 0.001))
+                .log10()
         };
         let (slow, fast) = (level(Speed::Ips7_5), level(Speed::Ips30));
-        assert!(slow < fast - 1.0, "7.5 ips {slow:.2} dB, 30 ips {fast:.2} dB");
+        assert!(
+            slow < fast - 1.0,
+            "7.5 ips {slow:.2} dB, 30 ips {fast:.2} dB"
+        );
     }
 
     #[test]
@@ -987,7 +1026,12 @@ mod tests {
             run(&mut m, &sine(f, amp, 48_000), &s)
         };
         let t = |b| thd(&run_b(b, 1000.0, 0.05)[24_000..], 1000.0);
-        assert!(t(-1.0) > 2.0 * t(0.0), "under {:.3} % vs {:.3} %", 100.0 * t(-1.0), 100.0 * t(0.0));
+        assert!(
+            t(-1.0) > 2.0 * t(0.0),
+            "under {:.3} % vs {:.3} %",
+            100.0 * t(-1.0),
+            100.0 * t(0.0)
+        );
         assert!(t(1.0) < t(0.0));
         let hf = |b| amplitude(&run_b(b, 12_000.0, 0.005)[24_000..], 12_000.0);
         assert!(20.0 * (hf(1.0) / hf(0.0)).log10() < -3.0);
@@ -997,13 +1041,25 @@ mod tests {
     #[test]
     fn hiss_is_the_decks_own_level() {
         for speed in Speed::ALL {
-            let s = MachineSettings { speed, hiss: 1.0, ..quiet() };
+            let s = MachineSettings {
+                speed,
+                hiss: 1.0,
+                ..quiet()
+            };
             let mut m = Machine::new(FS, 2, &s);
             let y = run(&mut m, &vec![0.0; 96_000], &s);
-            let rms = (y[48_000..].iter().map(|v| f64::from(*v).powi(2)).sum::<f64>() / 48_000.0).sqrt();
+            let rms = (y[48_000..]
+                .iter()
+                .map(|v| f64::from(*v).powi(2))
+                .sum::<f64>()
+                / 48_000.0)
+                .sqrt();
             let db = 20.0 * rms.log10();
             let want = OPERATING_DBFS + HISS_DB[speed.index()];
-            assert!((db - want).abs() < 1.0, "{speed:?}: {db:.1} dBFS, want {want:.1}");
+            assert!(
+                (db - want).abs() < 1.0,
+                "{speed:?}: {db:.1} dBFS, want {want:.1}"
+            );
         }
         // Hiss 0: silence stays silence.
         let s = quiet();
@@ -1013,15 +1069,26 @@ mod tests {
 
     #[test]
     fn latency_is_where_the_impulse_lands() {
-        let s = MachineSettings { speed: Speed::Ips30, ..quiet() };
+        let s = MachineSettings {
+            speed: Speed::Ips30,
+            ..quiet()
+        };
         for factor in [1, 2, 4, 8, 16] {
             let mut m = Machine::new(FS, factor, &s);
             let mut x = vec![0.0f32; 4800];
             x[1000] = 0.01;
             let y = run(&mut m, &x, &s);
-            let peak = y.iter().enumerate().max_by(|a, b| a.1.abs().total_cmp(&b.1.abs())).unwrap().0;
+            let peak = y
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
+                .unwrap()
+                .0;
             let lat = m.latency();
-            assert!(peak.abs_diff(1000 + lat) <= 1, "{factor}×: peak at {peak}, latency {lat}");
+            assert!(
+                peak.abs_diff(1000 + lat) <= 1,
+                "{factor}×: peak at {peak}, latency {lat}"
+            );
         }
     }
 
@@ -1029,7 +1096,11 @@ mod tests {
     fn wow_bends_the_pitch_and_flutter_ripples_it() {
         // A 1 kHz tone through a deck with wow: its phase wanders against the dry tone by the
         // drift's reach; with none it is a steady delay.
-        let s = MachineSettings { wow: 1.0, flutter: 0.0, ..quiet() };
+        let s = MachineSettings {
+            wow: 1.0,
+            flutter: 0.0,
+            ..quiet()
+        };
         let mut m = Machine::new(FS, 1, &s);
         let x = sine(1000.0, 0.01, 4 * 48_000);
         let y = run(&mut m, &x, &s);
@@ -1039,10 +1110,19 @@ mod tests {
             .map(|i| i as f64 - f64::from(y[i]) / f64::from(y[i] - y[i - 1]))
             .collect();
         let periods: Vec<f64> = crossings.windows(2).map(|w| w[1] - w[0]).collect();
-        let (lo, hi) = periods[100..].iter().fold((f64::MAX, f64::MIN), |(a, b), &p| (a.min(p), b.max(p)));
+        let (lo, hi) = periods[100..]
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(a, b), &p| (a.min(p), b.max(p)));
         let dev = (hi - lo) / 48.0 / 2.0;
-        assert!((0.001..0.012).contains(&dev), "wow 100 %: ±{:.3} %", 100.0 * dev);
-        assert!(m.telemetry().speed_dev != 0.0, "the transport reports its speed");
+        assert!(
+            (0.001..0.012).contains(&dev),
+            "wow 100 %: ±{:.3} %",
+            100.0 * dev
+        );
+        assert!(
+            m.telemetry().speed_dev != 0.0,
+            "the transport reports its speed"
+        );
     }
 
     #[test]
@@ -1051,16 +1131,26 @@ mod tests {
         let mut m = Machine::new(FS, 2, &s);
         let x = sine(220.0, 0.1, 48_000);
         let mut y = run(&mut m, &x[..24_000], &s);
-        let s2 = MachineSettings { speed: Speed::Ips7_5, ..s };
+        let s2 = MachineSettings {
+            speed: Speed::Ips7_5,
+            ..s
+        };
         y.extend(run(&mut m, &x[24_000..], &s2));
-        let jump = y.windows(2).skip(20_000).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+        let jump = y
+            .windows(2)
+            .skip(20_000)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0f32, f32::max);
         let normal = std::f32::consts::TAU * 220.0 / FS * 0.1 * 1.3;
         assert!(jump < normal * 1.2, "largest step {jump} against {normal}");
     }
 
     #[test]
     fn non_finite_input_recovers() {
-        let s = MachineSettings { hiss: 0.5, ..quiet() };
+        let s = MachineSettings {
+            hiss: 0.5,
+            ..quiet()
+        };
         let mut m = Machine::new(FS, 4, &s);
         let mut x = sine(1000.0, 0.1, 48_000);
         x[100] = f32::NAN;

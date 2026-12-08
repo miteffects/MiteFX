@@ -67,7 +67,10 @@ fn report(name: &str, l: &[f32], r: &[f32], fs: f64) {
 
 /// Modes per Hz (the loops' whole delay, s) times a mode's −3 dB width (2.2 / T60).
 fn modal_overlap(s: &ReverbSettings, fs: f32) -> f64 {
-    let total: f64 = (0..LINES).map(|i| f64::from(line_len(i, s.size, fs))).sum::<f64>() / f64::from(fs);
+    let total: f64 = (0..LINES)
+        .map(|i| f64::from(line_len(i, s.size, fs)))
+        .sum::<f64>()
+        / f64::from(fs);
     total * 2.2 / f64::from(s.decay_s)
 }
 
@@ -116,7 +119,12 @@ fn octave_line(l: &[f32], r: &[f32], fs: f64, target: impl Fn(f64) -> f64) -> St
     let mono: Vec<f32> = l.iter().zip(r).map(|(a, b)| a + b).collect();
     OCTAVES
         .iter()
-        .map(|&fc| format!("{fc:.0} Hz {:+.0} %", (t30(&octave(&mono, fc, fs), fs) / target(fc) - 1.0) * 100.0))
+        .map(|&fc| {
+            format!(
+                "{fc:.0} Hz {:+.0} %",
+                (t30(&octave(&mono, fc, fs), fs) / target(fc) - 1.0) * 100.0
+            )
+        })
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -126,8 +134,12 @@ fn octave_line(l: &[f32], r: &[f32], fs: f64, target: impl Fn(f64) -> f64) -> St
 /// no modulation; the input 0.3 into each line, the outputs two sums of lines. Re-implemented
 /// from the published algorithm for measurement; nothing of it is in the plugin.
 fn zita_ir(fs: f32, rt: f32, seconds: f32) -> [Vec<f32>; 2] {
-    const DIFF: [f32; 8] = [0.020346, 0.024421, 0.031604, 0.027333, 0.022904, 0.029291, 0.013458, 0.019123];
-    const DELAY: [f32; 8] = [0.153129, 0.210389, 0.127837, 0.256891, 0.174713, 0.192303, 0.125, 0.219991];
+    const DIFF: [f32; 8] = [
+        0.020346, 0.024421, 0.031604, 0.027333, 0.022904, 0.029291, 0.013458, 0.019123,
+    ];
+    const DELAY: [f32; 8] = [
+        0.153129, 0.210389, 0.127837, 0.256891, 0.174713, 0.192303, 0.125, 0.219991,
+    ];
     struct Line {
         ap: Vec<f32>,
         ai: usize,
@@ -142,7 +154,11 @@ fn zita_ir(fs: f32, rt: f32, seconds: f32) -> [Vec<f32>; 2] {
         shi: f32,
     }
     let fdamp = 0.49 * fs + 1.0; // as Zita's damping at its top: the mid T60 halved at Nyquist
-    let chi = if fdamp > 0.49 * fs { 2.0 } else { 1.0 - (std::f32::consts::TAU * fdamp / fs).cos() };
+    let chi = if fdamp > 0.49 * fs {
+        2.0
+    } else {
+        1.0 - (std::f32::consts::TAU * fdamp / fs).cos()
+    };
     let mut lines: Vec<Line> = (0..8)
         .map(|i| {
             let k1 = (DIFF[i] * fs).round() as usize;
@@ -339,8 +355,14 @@ fn main() {
     report("reference: noise, 1 s", &l, &r, f64::from(fs));
     for rt in [1.0f32, 2.0] {
         let [l, r] = zita_ir(fs, rt, 2.0);
-        report(&format!("reference: Zita-rev1, {rt} s"), &l, &r, f64::from(fs));
-        let total: f32 = 0.153129 + 0.210389 + 0.127837 + 0.256891 + 0.174713 + 0.192303 + 0.125 + 0.219991;
+        report(
+            &format!("reference: Zita-rev1, {rt} s"),
+            &l,
+            &r,
+            f64::from(fs),
+        );
+        let total: f32 =
+            0.153129 + 0.210389 + 0.127837 + 0.256891 + 0.174713 + 0.192303 + 0.125 + 0.219991;
         println!(
             "    modes overlap {:.2}   T30 against {rt} s: {}",
             f64::from(total * 2.2 / rt),

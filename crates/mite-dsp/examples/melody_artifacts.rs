@@ -13,7 +13,7 @@
 //!     cargo run --release -p mite-dsp --example melody_artifacts -- take.wav [seconds] [out_dir]
 
 use mite_dsp::analyzer::Analyzer;
-use mite_dsp::melody::{analyse, render, NoteEdit};
+use mite_dsp::melody::{NoteEdit, analyse, render};
 
 fn read_wav(path: &str) -> Result<(Vec<f32>, f64), String> {
     let b = std::fs::read(path).map_err(|e| e.to_string())?;
@@ -58,8 +58,6 @@ fn read_wav(path: &str) -> Result<(Vec<f32>, f64), String> {
     }
     Err("no data chunk".into())
 }
-
-
 
 fn write_wav(path: &str, x: &[f32], fs: f64) {
     let mut b = Vec::with_capacity(44 + x.len() * 4);
@@ -132,11 +130,16 @@ fn main() -> Result<(), String> {
         let mut acc = vec![0.0f64; bins];
         let mut p = vec![0.0f32; bins];
         for note in &a.notes {
-            let (s, e) = (note.start + (0.03 * fs) as usize, note.end.saturating_sub((0.03 * fs) as usize));
+            let (s, e) = (
+                note.start + (0.03 * fs) as usize,
+                note.end.saturating_sub((0.03 * fs) as usize),
+            );
             let mut k = s;
             while k + n <= e {
                 an.analyze_power(&v[k..k + n], &mut p);
-                acc.iter_mut().zip(&p).for_each(|(a, b)| *a += f64::from(*b));
+                acc.iter_mut()
+                    .zip(&p)
+                    .for_each(|(a, b)| *a += f64::from(*b));
                 k += n / 2;
             }
         }
@@ -148,7 +151,10 @@ fn main() -> Result<(), String> {
             .map(|i| {
                 let f = 200.0 * 30f64.powf(i as f64 / 39.0);
                 let (lo, hi) = (f / 2f64.powf(1.0 / 6.0), f * 2f64.powf(1.0 / 6.0));
-                let (b0, b1) = ((lo * n as f64 / fs) as usize, ((hi * n as f64 / fs) as usize).max((lo * n as f64 / fs) as usize + 1));
+                let (b0, b1) = (
+                    (lo * n as f64 / fs) as usize,
+                    ((hi * n as f64 / fs) as usize).max((lo * n as f64 / fs) as usize + 1),
+                );
                 let e: f64 = p[b0..b1.min(p.len())].iter().sum::<f64>() / (b1 - b0) as f64;
                 10.0 * e.max(1e-30).log10()
             })
@@ -168,7 +174,12 @@ fn main() -> Result<(), String> {
         s
     };
     let inside: Vec<(usize, usize)> = a.notes.iter().map(|n| (n.start, n.end)).collect();
-    let consonants: Vec<(usize, usize)> = a.notes.iter().flat_map(|n| [(n.start - n.lead, n.start), (n.end, n.end + n.tail)]).filter(|r| r.1 > r.0).collect();
+    let consonants: Vec<(usize, usize)> = a
+        .notes
+        .iter()
+        .flat_map(|n| [(n.start - n.lead, n.start), (n.end, n.end + n.tail)])
+        .filter(|r| r.1 > r.0)
+        .collect();
     let seams = |v: &[f32]| -> Vec<f64> {
         let hp = high_pass(v, 3000.0, fs);
         let w = (0.01 * fs) as usize;
@@ -177,12 +188,18 @@ fn main() -> Result<(), String> {
             .flat_map(|n| [n.start, n.end])
             .map(|c| {
                 let (r0, r1) = (c.saturating_sub(w).max(2), (c + w).min(hp.len()));
-                (r0..r1).map(|k| f64::from((hp[k] - 2.0 * hp[k - 1] + hp[k - 2]).abs())).fold(1e-9, f64::max)
+                (r0..r1)
+                    .map(|k| f64::from((hp[k] - 2.0 * hp[k - 1] + hp[k - 2]).abs()))
+                    .fold(1e-9, f64::max)
             })
             .collect()
     };
     let env_in = envelope(&spectrum(&x));
-    let (air_in, cons_in, seams_in) = (band(&x, 4000.0, 12_000.0, &inside), band(&x, 3000.0, 14_000.0, &consonants), seams(&x));
+    let (air_in, cons_in, seams_in) = (
+        band(&x, 4000.0, 12_000.0, &inside),
+        band(&x, 3000.0, 14_000.0, &consonants),
+        seams(&x),
+    );
     let centroid = |v: &[f32]| -> f64 {
         let mut an = Analyzer::new(n);
         let mut p = vec![0.0f32; an.bins()];
@@ -204,29 +221,67 @@ fn main() -> Result<(), String> {
         num / den
     };
     let c_in = centroid(&x);
-    println!("{:>8} {:>12} {:>10} {:>12} {:>12} {:>12} {:>10}", "shift", "envelope dB", "air dB", "consonant dB", "seam med dB", "seam max dB", "centroid");
+    println!(
+        "{:>8} {:>12} {:>10} {:>12} {:>12} {:>12} {:>10}",
+        "shift", "envelope dB", "air dB", "consonant dB", "seam med dB", "seam max dB", "centroid"
+    );
     for shift in [300.0, -300.0, 700.0, -700.0] {
-        let edits = vec![NoteEdit { shift_cents: shift, ..NoteEdit::default() }; a.notes.len()];
+        let edits = vec![
+            NoteEdit {
+                shift_cents: shift,
+                ..NoteEdit::default()
+            };
+            a.notes.len()
+        ];
         let y = render(&x, &a, &edits);
         if let Some(d) = out_dir {
             write_wav(&format!("{d}/shift{shift:+.0}.wav"), &y, fs);
         }
         let env_out = envelope(&spectrum(&y));
-        let env_err = (env_out.iter().zip(&env_in).map(|(o, i)| (o - i).powi(2)).sum::<f64>() / env_in.len() as f64).sqrt();
+        let env_err = (env_out
+            .iter()
+            .zip(&env_in)
+            .map(|(o, i)| (o - i).powi(2))
+            .sum::<f64>()
+            / env_in.len() as f64)
+            .sqrt();
         if std::env::var_os("MELODY_ENVELOPE").is_some() {
-            let row: Vec<String> = env_out.iter().zip(&env_in).enumerate().filter(|(i, _)| i % 3 == 0).map(|(i, (o, x))| format!("{:.0}:{:+.1}", 200.0 * 30f64.powf(i as f64 / 39.0), o - x)).collect();
+            let row: Vec<String> = env_out
+                .iter()
+                .zip(&env_in)
+                .enumerate()
+                .filter(|(i, _)| i % 3 == 0)
+                .map(|(i, (o, x))| {
+                    format!("{:.0}:{:+.1}", 200.0 * 30f64.powf(i as f64 / 39.0), o - x)
+                })
+                .collect();
             println!("  {shift:+.0}: {}", row.join(" "));
         }
         let seams_out = seams(&y);
-        let ratio: Vec<f64> = seams_out.iter().zip(&seams_in).map(|(o, i)| 20.0 * (o / i).log10()).collect();
+        let ratio: Vec<f64> = seams_out
+            .iter()
+            .zip(&seams_in)
+            .map(|(o, i)| 20.0 * (o / i).log10())
+            .collect();
         if std::env::var_os("MELODY_SEAMS").is_some() {
             let mut worst: Vec<(f64, usize)> = ratio.iter().copied().zip(0..).collect();
             worst.sort_by(|p, q| q.0.total_cmp(&p.0));
             for &(r, k) in worst.iter().take(5) {
                 let note = &a.notes[k / 2];
                 let at = if k % 2 == 0 { note.start } else { note.end };
-                let legato_next = k % 2 == 1 && a.notes.get(k / 2 + 1).is_some_and(|m| (m.start as f64 - note.end as f64) < 0.03 * fs);
-                println!("  {shift:+.0}: {r:+.1} dB at {:.3} s, note {} {} (lead {} tail {} ms){}", at as f64 / fs, k / 2, if k % 2 == 0 { "start" } else { "end" }, note.lead * 1000 / fs as usize, note.tail * 1000 / fs as usize, if legato_next { ", legato" } else { "" });
+                let legato_next = k % 2 == 1
+                    && a.notes
+                        .get(k / 2 + 1)
+                        .is_some_and(|m| (m.start as f64 - note.end as f64) < 0.03 * fs);
+                println!(
+                    "  {shift:+.0}: {r:+.1} dB at {:.3} s, note {} {} (lead {} tail {} ms){}",
+                    at as f64 / fs,
+                    k / 2,
+                    if k % 2 == 0 { "start" } else { "end" },
+                    note.lead * 1000 / fs as usize,
+                    note.tail * 1000 / fs as usize,
+                    if legato_next { ", legato" } else { "" }
+                );
             }
         }
         println!(

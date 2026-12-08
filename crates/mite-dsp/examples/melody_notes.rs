@@ -50,8 +50,6 @@ fn read_wav(path: &str) -> Result<(Vec<f32>, f64), String> {
     Err("no data chunk".into())
 }
 
-
-
 fn main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (mut x, fs) = read_wav(args.first().ok_or("a take.wav")?)?;
@@ -65,20 +63,43 @@ fn main() -> Result<(), String> {
         let mut b = a.clone();
         let t1 = std::time::Instant::now();
         b.move_reading(&x, a.notes.len() / 2, 1200.0);
-        println!("# analysis {analysed:.2?}, a reading moved {:.2?}", t1.elapsed());
+        println!(
+            "# analysis {analysed:.2?}, a reading moved {:.2?}",
+            t1.elapsed()
+        );
     }
     for (i, n) in a.notes.iter().enumerate() {
         let f0 = n.start / a.hop;
-        let cents: Vec<Option<f64>> = (f0..n.end / a.hop).map(|f| a.frames.get(f).and_then(|fr| fr.cents)).collect();
-        let jumps = cents.windows(2).filter(|w| matches!(w, [Some(p), Some(q)] if (p - q).abs() > 700.0)).count();
+        let cents: Vec<Option<f64>> = (f0..n.end / a.hop)
+            .map(|f| a.frames.get(f).and_then(|fr| fr.cents))
+            .collect();
+        let jumps = cents
+            .windows(2)
+            .filter(|w| matches!(w, [Some(p), Some(q)] if (p - q).abs() > 700.0))
+            .count();
         if std::env::var_os("MELODY_JUMPS").is_some() {
-            let seq: Vec<String> = cents.iter().map(|c| c.map_or("-".into(), |v| format!("{v:.0}"))).collect();
+            let seq: Vec<String> = cents
+                .iter()
+                .map(|c| c.map_or("-".into(), |v| format!("{v:.0}")))
+                .collect();
             if jumps > 0 {
-                println!("# note {i} at {:.3}: {}", n.start as f64 / fs, seq.join(" "));
+                println!(
+                    "# note {i} at {:.3}: {}",
+                    n.start as f64 / fs,
+                    seq.join(" ")
+                );
             }
         }
-        let spread = (n.drift.iter().map(|d| d * d).sum::<f64>() / n.drift.len().max(1) as f64).sqrt();
-        println!("{i} {:.3} {:.0} {:.0} {:.0} {:.1} {jumps}", n.start as f64 / fs, (n.end - n.start) as f64 / fs * 1000.0, n.cents, spread, n.db);
+        let spread =
+            (n.drift.iter().map(|d| d * d).sum::<f64>() / n.drift.len().max(1) as f64).sqrt();
+        println!(
+            "{i} {:.3} {:.0} {:.0} {:.0} {:.1} {jumps}",
+            n.start as f64 / fs,
+            (n.end - n.start) as f64 / fs * 1000.0,
+            n.cents,
+            spread,
+            n.db
+        );
     }
     Ok(())
 }

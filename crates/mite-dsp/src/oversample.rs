@@ -346,7 +346,12 @@ impl Oversampler {
         o.down(0, &hi, &mut y);
         let phase = |f: f64| {
             let w = std::f64::consts::TAU * f;
-            let (re, im) = y.iter().enumerate().fold((0.0, 0.0), |(re, im), (k, &v)| (re + f64::from(v) * (w * k as f64).cos(), im - f64::from(v) * (w * k as f64).sin()));
+            let (re, im) = y.iter().enumerate().fold((0.0, 0.0), |(re, im), (k, &v)| {
+                (
+                    re + f64::from(v) * (w * k as f64).cos(),
+                    im - f64::from(v) * (w * k as f64).sin(),
+                )
+            });
             im.atan2(re)
         };
         let (f0, df) = (0.01, 0.0005);
@@ -545,11 +550,18 @@ mod tests {
             o.up(0, &x, &mut hi);
             let mut y = vec![0.0f32; n];
             o.down(0, &hi, &mut y);
-            let centroid = |v: &[f32]| v.iter().enumerate().fold((0.0, 0.0), |(a, b), (i, s)| (a + f64::from(*s) * i as f64, b + f64::from(*s)));
+            let centroid = |v: &[f32]| {
+                v.iter().enumerate().fold((0.0, 0.0), |(a, b), (i, s)| {
+                    (a + f64::from(*s) * i as f64, b + f64::from(*s))
+                })
+            };
             let ((a, b), (c, d)) = (centroid(&y), centroid(&x));
             let measured = a / b - c / d;
             let reported = o.latency() as f64;
-            assert!((measured - reported).abs() <= 0.5, "{factor}×: reported {reported}, measured {measured:.2}");
+            assert!(
+                (measured - reported).abs() <= 0.5,
+                "{factor}×: reported {reported}, measured {measured:.2}"
+            );
         }
     }
 
@@ -564,12 +576,16 @@ mod tests {
                 let mut o = Oversampler::new(factor);
                 o.set_filter(Filter::MinimumPhase);
                 let n = 8192;
-                let x: Vec<f32> = (0..n).map(|i| (std::f64::consts::TAU * f * i as f64).sin() as f32).collect();
+                let x: Vec<f32> = (0..n)
+                    .map(|i| (std::f64::consts::TAU * f * i as f64).sin() as f32)
+                    .collect();
                 let mut hi = vec![0.0f32; n * factor];
                 o.up(0, &x, &mut hi);
                 let mut y = vec![0.0f32; n];
                 o.down(0, &hi, &mut y);
-                let rms = |v: &[f32]| (v.iter().map(|a| f64::from(*a).powi(2)).sum::<f64>() / v.len() as f64).sqrt();
+                let rms = |v: &[f32]| {
+                    (v.iter().map(|a| f64::from(*a).powi(2)).sum::<f64>() / v.len() as f64).sqrt()
+                };
                 let db = 20.0 * (rms(&y[n / 2..]) / rms(&x[n / 2..])).log10();
                 assert!(db.abs() < 0.01, "{factor}× at {f}: {db:.4} dB");
             }

@@ -83,7 +83,11 @@ impl LinearSmoother {
                 self.target
             } else {
                 let done = (self.ramp_samples - self.remaining) as f32 / self.ramp_samples as f32;
-                let done = if self.s_curve { done * done * (3.0 - 2.0 * done) } else { done };
+                let done = if self.s_curve {
+                    done * done * (3.0 - 2.0 * done)
+                } else {
+                    done
+                };
                 self.start + (self.target - self.start) * done
             };
         }

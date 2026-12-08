@@ -6,7 +6,7 @@
 
 use mite_dsp::dynamics::{CompSettings, Compressor};
 use mite_dsp::gate::{Gate, GateSettings};
-use mite_dsp::transfer::{average_weight, blend, Transfer, TransferPoint};
+use mite_dsp::transfer::{Transfer, TransferPoint, average_weight, blend};
 
 const FS: f64 = 48_000.0;
 const POINTS: usize = 600;
@@ -40,7 +40,11 @@ fn drums(seconds: f64) -> Vec<f32> {
             let f = 50.0 + 110.0 * (-t / 0.025).exp();
             ph += std::f64::consts::TAU * f / FS;
             let env = (-t / 0.12).exp();
-            let click = if i < 96 { 0.3 * r.next() as f64 * (1.0 - i as f64 / 96.0) } else { 0.0 };
+            let click = if i < 96 {
+                0.3 * r.next() as f64 * (1.0 - i as f64 / 96.0)
+            } else {
+                0.0
+            };
             y[at + i] += (vel as f64 * (0.8 * env * ph.sin() + click)) as f32;
         }
         // Snare bleed on the off beat.
@@ -71,17 +75,32 @@ struct Pair {
 impl Pair {
     fn new(n: usize) -> Self {
         let t = || Transfer::new(n, FS, POINTS, 1.0 / 24.0);
-        Self { all: t(), loud: t(), quiet: t(), mean_db: None }
+        Self {
+            all: t(),
+            loud: t(),
+            quiet: t(),
+            mean_db: None,
+        }
     }
     fn feed(&mut self, r: &[f32], m: &[f32], a: f64) {
         self.all.feed(&[r], &[m], a);
-        let e = 10.0 * (r.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>() / r.len() as f64 + 1e-20).log10();
+        let e = 10.0
+            * (r.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>() / r.len() as f64 + 1e-20)
+                .log10();
         let mean = *self.mean_db.get_or_insert(e);
-        if e >= mean { self.loud.feed(&[r], &[m], a * 2.0) } else { self.quiet.feed(&[r], &[m], a * 2.0) };
+        if e >= mean {
+            self.loud.feed(&[r], &[m], a * 2.0)
+        } else {
+            self.quiet.feed(&[r], &[m], a * 2.0)
+        };
         self.mean_db = Some(mean + (e - mean) * 0.05);
     }
     fn read(&mut self) -> [Vec<TransferPoint>; 3] {
-        let mut o = [vec![TransferPoint::default(); POINTS], vec![TransferPoint::default(); POINTS], vec![TransferPoint::default(); POINTS]];
+        let mut o = [
+            vec![TransferPoint::default(); POINTS],
+            vec![TransferPoint::default(); POINTS],
+            vec![TransferPoint::default(); POINTS],
+        ];
         self.all.read(0.0, &mut o[0]);
         self.loud.read(0.0, &mut o[1]);
         self.quiet.read(0.0, &mut o[2]);
@@ -117,12 +136,32 @@ fn measure(x: &[f32], y: &[f32], delay: usize) -> [Vec<TransferPoint>; 3] {
 
 fn report(name: &str, pts: &[Vec<TransferPoint>; 3]) {
     println!("== {name}");
-    for f in [30.0, 40.0, 50.0, 60.0, 80.0, 100.0, 150.0, 250.0, 500.0, 1000.0, 3000.0, 8000.0] {
-        let i = (0..POINTS).min_by(|&a, &b| (pts[0][a].freq / f).ln().abs().total_cmp(&(pts[0][b].freq / f).ln().abs())).unwrap();
+    for f in [
+        30.0, 40.0, 50.0, 60.0, 80.0, 100.0, 150.0, 250.0, 500.0, 1000.0, 3000.0, 8000.0,
+    ] {
+        let i = (0..POINTS)
+            .min_by(|&a, &b| {
+                (pts[0][a].freq / f)
+                    .ln()
+                    .abs()
+                    .total_cmp(&(pts[0][b].freq / f).ln().abs())
+            })
+            .unwrap();
         let (p, l, q) = (pts[0][i], pts[1][i], pts[2][i]);
-        let h = |p: &TransferPoint| realfft::num_complex::Complex::from_polar(10f64.powf(p.magnitude_db / 20.0), p.phase);
+        let h = |p: &TransferPoint| {
+            realfft::num_complex::Complex::from_polar(10f64.powf(p.magnitude_db / 20.0), p.phase)
+        };
         let spread = (h(&l) - h(&q)).norm() / h(&p).norm().max(1e-9);
-        println!("{:>6.0} Hz  gd {:>7.2} ms  γ² {:.3}  {:>6.1} dB  spread {:.3} (own {:.3})  its noise {:.3}", p.freq, p.group_delay * 1e3, p.coherence, p.magnitude_db, spread, p.level_spread, p.level_noise);
+        println!(
+            "{:>6.0} Hz  gd {:>7.2} ms  γ² {:.3}  {:>6.1} dB  spread {:.3} (own {:.3})  its noise {:.3}",
+            p.freq,
+            p.group_delay * 1e3,
+            p.coherence,
+            p.magnitude_db,
+            spread,
+            p.level_spread,
+            p.level_noise
+        );
     }
 }
 
@@ -132,12 +171,20 @@ fn main() {
 
     let mut y = x.clone();
     let mut g = Gate::new(FS as f32);
-    let gs = GateSettings { threshold_db: -30.0, release_ms: 80.0, hold_ms: 20.0, ..GateSettings::default() };
+    let gs = GateSettings {
+        threshold_db: -30.0,
+        release_ms: 80.0,
+        hold_ms: 20.0,
+        ..GateSettings::default()
+    };
     g.reset(&gs);
     for c in y.chunks_mut(block) {
         g.process(&mut [c], None, &gs);
     }
-    report("gate −30 dB, 80 ms release", &measure(&x, &y, Gate::latency_for(&gs, FS as f32)));
+    report(
+        "gate −30 dB, 80 ms release",
+        &measure(&x, &y, Gate::latency_for(&gs, FS as f32)),
+    );
 
     let mut y = x.clone();
     let mut c = Compressor::new(FS as f32);
@@ -151,16 +198,27 @@ fn main() {
     for b in y.chunks_mut(block) {
         c.process(&mut [b], None, &cs);
     }
-    report("comp −24 dB 6:1, 1/60 ms", &measure(&x, &y, cs.latency(FS as f32)));
+    report(
+        "comp −24 dB 6:1, 1/60 ms",
+        &measure(&x, &y, cs.latency(FS as f32)),
+    );
 
     let mut y = x.clone();
     let mut g = Gate::new(FS as f32);
-    let gs = GateSettings { threshold_db: -18.0, release_ms: 15.0, hold_ms: 0.0, ..GateSettings::default() };
+    let gs = GateSettings {
+        threshold_db: -18.0,
+        release_ms: 15.0,
+        hold_ms: 0.0,
+        ..GateSettings::default()
+    };
     g.reset(&gs);
     for c in y.chunks_mut(block) {
         g.process(&mut [c], None, &gs);
     }
-    report("gate −18 dB, 15 ms release (cuts the tail)", &measure(&x, &y, Gate::latency_for(&gs, FS as f32)));
+    report(
+        "gate −18 dB, 15 ms release (cuts the tail)",
+        &measure(&x, &y, Gate::latency_for(&gs, FS as f32)),
+    );
 
     // A static low shelf-ish filter: a one-pole low-pass mixed in (LTI).
     let mut y = x.clone();
@@ -194,9 +252,15 @@ fn main() {
     report("chorus, 50 % wet", &measure(&x, &y, 0));
     // A brickwall limiter 6 dB into it (1.5 ms lookahead, 50 ms release).
     let mut lim = mite_dsp::limit::Limiter::new(FS as f32, 480, 1);
-    let ls = mite_dsp::limit::Settings { release_ms: 50.0, ..mite_dsp::limit::Settings::default() };
+    let ls = mite_dsp::limit::Settings {
+        release_ms: 50.0,
+        ..mite_dsp::limit::Settings::default()
+    };
     lim.configure(72, false, ls);
-    let y: Vec<f32> = x.iter().map(|v| lim.process([v * 2.0 * 1.4, 0.0], false).0[0] * 0.5).collect();
+    let y: Vec<f32> = x
+        .iter()
+        .map(|v| lim.process([v * 2.0 * 1.4, 0.0], false).0[0] * 0.5)
+        .collect();
     report("limiter, 9 dB into it", &measure(&x, &y, lim.latency()));
     report("nothing (delay 0)", &measure(&x, &x, 0));
 }

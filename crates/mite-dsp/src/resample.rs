@@ -39,7 +39,11 @@ impl SincTable {
                     let x = std::f64::consts::PI * cut * t;
                     let sinc = if x.abs() < 1e-12 { 1.0 } else { x.sin() / x };
                     let r = t / half;
-                    let w = if r.abs() <= 1.0 { i0(beta * (1.0 - r * r).sqrt()) / i0(beta) } else { 0.0 };
+                    let w = if r.abs() <= 1.0 {
+                        i0(beta * (1.0 - r * r).sqrt()) / i0(beta)
+                    } else {
+                        0.0
+                    };
                     *v = sinc * w;
                 }
                 let sum: f64 = c.iter().sum();
@@ -81,17 +85,25 @@ mod tests {
     use super::*;
 
     fn tone(fs: f64, hz: f64, n: usize) -> Vec<f32> {
-        (0..n).map(|k| (std::f64::consts::TAU * hz * k as f64 / fs).sin() as f32).collect()
+        (0..n)
+            .map(|k| (std::f64::consts::TAU * hz * k as f64 / fs).sin() as f32)
+            .collect()
     }
 
     #[test]
     fn a_tone_read_at_another_rate_is_the_same_tone() {
-        for (from, to) in [(44_100.0, 48_000.0), (48_000.0, 44_100.0), (96_000.0, 48_000.0)] {
+        for (from, to) in [
+            (44_100.0, 48_000.0),
+            (48_000.0, 44_100.0),
+            (96_000.0, 48_000.0),
+        ] {
             let t = SincTable::for_rates(from, to);
             for hz in [100.0, 1000.0, 9000.0] {
                 let x = tone(from, hz, from as usize);
                 let want = tone(to, hz, to as usize);
-                let err = (1000..(to as usize - 1000)).map(|k| (t.read(&x, k as f64 * from / to) - want[k]).abs()).fold(0.0f32, f32::max);
+                let err = (1000..(to as usize - 1000))
+                    .map(|k| (t.read(&x, k as f64 * from / to) - want[k]).abs())
+                    .fold(0.0f32, f32::max);
                 assert!(err < 2e-3, "{from}→{to}, {hz} Hz: {err}");
             }
         }
@@ -101,7 +113,9 @@ mod tests {
     fn whole_positions_read_the_samples() {
         let t = SincTable::new(0.92);
         let x = tone(48_000.0, 440.0, 4800);
-        let err = (100..4700).map(|k| (t.read(&x, k as f64) - x[k]).abs()).fold(0.0f32, f32::max);
+        let err = (100..4700)
+            .map(|k| (t.read(&x, k as f64) - x[k]).abs())
+            .fold(0.0f32, f32::max);
         assert!(err < 2e-3, "{err}");
     }
 }

@@ -174,7 +174,13 @@ fn comp_settings_at(s: &MbSettings, b: usize, lookahead_ms: f32) -> CompSettings
 
 /// One sample of channel `c` through `split`, by band slot (slots `layout` leaves out are 0).
 #[inline]
-fn by_slot(split: &mut Split<BANDS>, c: usize, x: f64, layout: &Layout<BANDS>, cross: &[Cross]) -> [f64; BANDS] {
+fn by_slot(
+    split: &mut Split<BANDS>,
+    c: usize,
+    x: f64,
+    layout: &Layout<BANDS>,
+    cross: &[Cross],
+) -> [f64; BANDS] {
     let mut sig = [0.0f64; BANDS];
     split.process(c, x, layout, cross, &mut sig);
     let mut out = [0.0f64; BANDS];
@@ -480,7 +486,13 @@ impl Multiband {
                     peak_in[c] = peak_in[c].max(x.abs());
                     let mut v = by_slot(&mut self.split, c, f64::from(x), &layout, &self.cross);
                     if let Some(u) = fade {
-                        let o = by_slot(&mut self.old_split, c, f64::from(x), &self.old_layout, &self.old_cross);
+                        let o = by_slot(
+                            &mut self.old_split,
+                            c,
+                            f64::from(x),
+                            &self.old_layout,
+                            &self.old_cross,
+                        );
                         for b in 0..BANDS {
                             v[b] = o[b] + u * (v[b] - o[b]);
                         }
@@ -510,7 +522,13 @@ impl Multiband {
                         }
                         let mut v = by_slot(&mut self.key_split, c, y, &layout, &self.cross);
                         if let Some(u) = fade {
-                            let o = by_slot(&mut self.old_key_split, c, y, &self.old_layout, &self.old_cross);
+                            let o = by_slot(
+                                &mut self.old_key_split,
+                                c,
+                                y,
+                                &self.old_layout,
+                                &self.old_cross,
+                            );
                             for b in 0..BANDS {
                                 v[b] = o[b] + u * (v[b] - o[b]);
                             }

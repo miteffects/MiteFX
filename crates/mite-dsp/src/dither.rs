@@ -60,7 +60,12 @@ impl Default for Dither {
 
 impl Dither {
     pub fn new() -> Self {
-        Self { bits: 0, shaping: Shaping::Off, err: [[0.0; 5]; 2], rng: [0x9E37_79B9_7F4A_7C15, 0xD1B5_4A32_D192_ED03] }
+        Self {
+            bits: 0,
+            shaping: Shaping::Off,
+            err: [[0.0; 5]; 2],
+            rng: [0x9E37_79B9_7F4A_7C15, 0xD1B5_4A32_D192_ED03],
+        }
     }
 
     /// The word length (0: off) and the shaping; the error is cleared when either changes.

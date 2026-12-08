@@ -43,7 +43,10 @@ impl Stft {
             size.is_power_of_two() && size >= 16,
             "STFT size must be a power of two"
         );
-        assert!(overlap.is_power_of_two() && overlap >= 4 && overlap <= size, "STFT overlap must be a power of two ≥ 4");
+        assert!(
+            overlap.is_power_of_two() && overlap >= 4 && overlap <= size,
+            "STFT overlap must be a power of two ≥ 4"
+        );
         let hop = size / overlap;
         let mut planner = RealFftPlanner::<f64>::new();
         let r2c = planner.plan_fft_forward(size);

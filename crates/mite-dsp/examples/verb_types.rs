@@ -24,7 +24,10 @@ fn t60(v: &[f32], fs: f64) -> f64 {
     for i in (0..e.len() - 1).rev() {
         e[i] += e[i + 1];
     }
-    let db: Vec<f64> = e.iter().map(|x| 10.0 * (x / e[0]).max(1e-30).log10()).collect();
+    let db: Vec<f64> = e
+        .iter()
+        .map(|x| 10.0 * (x / e[0]).max(1e-30).log10())
+        .collect();
     let at = |lvl: f64| db.iter().position(|&d| d < lvl).unwrap_or(db.len()) as f64 / fs;
     2.0 * (at(-35.0) - at(-5.0))
 }
@@ -35,7 +38,12 @@ fn main() {
     for decay in [2.0f32, 6.0] {
         for k in 0..ReverbKind::NAMES.len() {
             let kind = ReverbKind::from_index(k);
-            let s = ReverbSettings { kind, decay_s: decay, early: 0.0, ..ReverbSettings::default() };
+            let s = ReverbSettings {
+                kind,
+                decay_s: decay,
+                early: 0.0,
+                ..ReverbSettings::default()
+            };
             let l = ir(&s, fs, decay * 2.0 + 1.0);
             let h = highpass(&l, 150.0, f64::from(fs));
             let e: f64 = l.iter().map(|x| f64::from(*x).powi(2)).sum();
@@ -52,7 +60,10 @@ fn main() {
                 peakiness(&h, f64::from(fs), 0.1, 0.9) * 100.0
             );
             if std::env::var_os("LAGS").is_some() && decay == 2.0 {
-                println!("    lags {:?}", periodic_lags(&h, f64::from(fs), 0.15, 0.65, 4));
+                println!(
+                    "    lags {:?}",
+                    periodic_lags(&h, f64::from(fs), 0.15, 0.65, 4)
+                );
             }
         }
     }

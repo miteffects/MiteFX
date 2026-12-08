@@ -16,8 +16,8 @@
 use crate::eq::{BandProcessor, BandSettings, BandType};
 use crate::filter::Coeffs;
 use crate::shimmer::{
-    Allpass as PAllpass, Line as PLine, Shifter, DATTORRO_FS, DECAY_DIFF as PDECAY_DIFF, EXCURSION, IN_DIFF,
-    TANK as PTANK, TAPS as PTAPS,
+    Allpass as PAllpass, DATTORRO_FS, DECAY_DIFF as PDECAY_DIFF, EXCURSION, IN_DIFF, Line as PLine,
+    Shifter, TANK as PTANK, TAPS as PTAPS,
 };
 use crate::smooth::LinearSmoother;
 
@@ -229,8 +229,22 @@ pub enum DecayShape {
 }
 
 impl DecayShape {
-    pub const ALL: [Self; 6] = [Self::Bell, Self::LowShelf, Self::HighShelf, Self::Tilt, Self::LowCut, Self::HighCut];
-    pub const NAMES: [&'static str; 6] = ["Bell", "Low Shelf", "High Shelf", "Tilt", "Low Cut", "High Cut"];
+    pub const ALL: [Self; 6] = [
+        Self::Bell,
+        Self::LowShelf,
+        Self::HighShelf,
+        Self::Tilt,
+        Self::LowCut,
+        Self::HighCut,
+    ];
+    pub const NAMES: [&'static str; 6] = [
+        "Bell",
+        "Low Shelf",
+        "High Shelf",
+        "Tilt",
+        "Low Cut",
+        "High Cut",
+    ];
 
     pub fn from_index(i: usize) -> Self {
         Self::ALL.get(i).copied().unwrap_or_default()
@@ -303,7 +317,11 @@ impl DecayBand {
     pub fn cut(low: bool, freq: f32, slope: usize) -> Self {
         Self {
             on: true,
-            shape: if low { DecayShape::LowCut } else { DecayShape::HighCut },
+            shape: if low {
+                DecayShape::LowCut
+            } else {
+                DecayShape::HighCut
+            },
             freq,
             slope,
             ..Self::default()
@@ -350,7 +368,14 @@ impl ReverbKind {
     pub const NAMES: [&'static str; 6] = ["Room", "Hall", "Plate", "Chamber", "Spring", "Shimmer"];
 
     pub fn from_index(i: usize) -> Self {
-        [Self::Room, Self::Hall, Self::Plate, Self::Chamber, Self::Spring, Self::Shimmer][i.min(5)]
+        [
+            Self::Room,
+            Self::Hall,
+            Self::Plate,
+            Self::Chamber,
+            Self::Spring,
+            Self::Shimmer,
+        ][i.min(5)]
     }
 
     /// Whether it runs on the plate's tank.
@@ -371,10 +396,31 @@ impl ReverbKind {
         match self {
             // A hall: lines nearly twice as long (a slower, smoother build), more drift, a wider
             // early field.
-            Self::Hall => Voicing { scale: 1.9, modulation: 1.6, early: 1.8, loop_g: 0.05, diffusion: 1.0, gain: 1.29 },
+            Self::Hall => Voicing {
+                scale: 1.9,
+                modulation: 1.6,
+                early: 1.8,
+                loop_g: 0.05,
+                diffusion: 1.0,
+                gain: 1.29,
+            },
             // A chamber: short lines, dense at once, a tight early field, little drift.
-            Self::Chamber => Voicing { scale: 0.7, modulation: 0.6, early: 0.6, loop_g: 0.1, diffusion: 1.1, gain: 0.86 },
-            _ => Voicing { scale: 1.0, modulation: 1.0, early: 1.0, loop_g: 0.0, diffusion: 1.0, gain: 1.0 },
+            Self::Chamber => Voicing {
+                scale: 0.7,
+                modulation: 0.6,
+                early: 0.6,
+                loop_g: 0.1,
+                diffusion: 1.1,
+                gain: 0.86,
+            },
+            _ => Voicing {
+                scale: 1.0,
+                modulation: 1.0,
+                early: 1.0,
+                loop_g: 0.0,
+                diffusion: 1.0,
+                gain: 1.0,
+            },
         }
     }
 }
@@ -501,7 +547,11 @@ impl ReverbSettings {
 fn decay_cut(b: &DecayBand, amount: f64, fs: f64) -> crate::eq::Sections {
     let fc = f64::from(b.freq).clamp(crate::eq::FREQ_MIN, crate::eq::FREQ_MAX);
     let low = b.shape == DecayShape::LowCut;
-    let far = if low { crate::eq::FREQ_MIN } else { crate::eq::FREQ_MAX };
+    let far = if low {
+        crate::eq::FREQ_MIN
+    } else {
+        crate::eq::FREQ_MAX
+    };
     let settings = BandSettings {
         enabled: true,
         kind: b.shape.band_type(),
@@ -671,7 +721,10 @@ pub fn decay_curve(s: &ReverbSettings, freqs: &[f64], fs: f64, out: &mut [f64]) 
 /// The network's mean loop length for `s`, samples (what the cuts are fitted for).
 fn mean_line_len(topo: &Topology, s: &ReverbSettings, fs: f64) -> f64 {
     let scale = s.kind.voicing().scale;
-    (0..LINES).map(|i| f64::from(topo.line_len_scaled(i, s.size, fs as f32, scale))).sum::<f64>() / LINES as f64
+    (0..LINES)
+        .map(|i| f64::from(topo.line_len_scaled(i, s.size, fs as f32, scale)))
+        .sum::<f64>()
+        / LINES as f64
 }
 
 /// The decay EQ's T60 curve, cheaply: one line of the lines' mean loop length, designed once
@@ -1283,7 +1336,9 @@ impl Reverb {
             }),
             taps: EarlyTaps::new(),
             topo,
-            lines: std::array::from_fn(|i| Delay::new(ms(topo.main_ms[i] * MAX_VOICE_SCALE + MOD_MS * MAX_VOICE_MOD) + 8)),
+            lines: std::array::from_fn(|i| {
+                Delay::new(ms(topo.main_ms[i] * MAX_VOICE_SCALE + MOD_MS * MAX_VOICE_MOD) + 8)
+            }),
             reads: [AllpassRead::default(); LINES],
             loop_ap: std::array::from_fn(|i| {
                 std::array::from_fn(|k| Allpass::new(topo.ap_len(i, k, fs)))
@@ -1291,7 +1346,8 @@ impl Reverb {
             long_ap: std::array::from_fn(|i| {
                 std::array::from_fn(|k| {
                     ModAllpass::new(
-                        (topo.long_len_scaled(i, k, 1.0, fs, MAX_VOICE_SCALE) + MOD_MS * MAX_VOICE_MOD * 0.001 * fs)
+                        (topo.long_len_scaled(i, k, 1.0, fs, MAX_VOICE_SCALE)
+                            + MOD_MS * MAX_VOICE_MOD * 0.001 * fs)
                             .ceil() as usize
                             + 8,
                     )
@@ -1457,7 +1513,8 @@ impl Reverb {
             self.long_len[0] = self.long_len[1];
         }
         if self.designed != Some((g, freeze, self.kind)) {
-            let design = |len: f32| design_absorption(f64::from(len), &g, f64::from(fs), f64::from(freeze));
+            let design =
+                |len: f32| design_absorption(f64::from(len), &g, f64::from(fs), f64::from(freeze));
             match self.kind {
                 ReverbKind::Plate | ReverbKind::Shimmer => {
                     self.plate_tank.size(g.size);
@@ -1475,18 +1532,26 @@ impl Reverb {
                 }
                 _ => {
                     for i in 0..LINES {
-                        self.filters[i].set(&design(self.topo.line_len_scaled(i, g.size, fs, v.scale)), !jump);
+                        self.filters[i].set(
+                            &design(self.topo.line_len_scaled(i, g.size, fs, v.scale)),
+                            !jump,
+                        );
                     }
                 }
             }
             let step = g.mod_rate.max(0.01) / fs;
-            for w in self.wander.iter_mut().chain(self.long_wander.iter_mut().flatten()) {
+            for w in self
+                .wander
+                .iter_mut()
+                .chain(self.long_wander.iter_mut().flatten())
+            {
                 w.step = step;
             }
             self.designed = Some((g, freeze, self.kind));
         }
         // Shimmer: the intervals gliding, the voices' weights and the range.
-        self.plate_tank.shimmer_control(s, fs, if jump { 1.0 } else { self.shim_glide });
+        self.plate_tank
+            .shimmer_control(s, fs, if jump { 1.0 } else { self.shim_glide });
         let d = g.diffusion.clamp(0.0, 1.0);
         let next = [
             g.mod_depth * v.modulation * (MOD_MS * 0.001 * fs).min(0.2 * self.len[1][0]),
@@ -1495,7 +1560,11 @@ impl Reverb {
             g.early,
             g.early_send.clamp(0.0, 1.0),
             g.width,
-            if self.kind == ReverbKind::Shimmer { (SHIM_SHARE_MAX * s.shimmer.clamp(0.0, 1.0)).sqrt() } else { 0.0 },
+            if self.kind == ReverbKind::Shimmer {
+                (SHIM_SHARE_MAX * s.shimmer.clamp(0.0, 1.0)).sqrt()
+            } else {
+                0.0
+            },
         ];
         for (v, n) in [
             &mut self.depth,
@@ -1535,7 +1604,8 @@ impl Reverb {
             // by its own motion as far as the main delay does (at most a quarter of its length).
             let sign = if i & 1 == 0 { 1.0 } else { -1.0 };
             for k in 0..2 {
-                let base = self.long_len[0][i][k] + (self.long_len[1][i][k] - self.long_len[0][i][k]) * t;
+                let base =
+                    self.long_len[0][i][k] + (self.long_len[1][i][k] - self.long_len[0][i][k]) * t;
                 let wobble = depth.min(0.25 * base) * self.long_wander[i][k].next();
                 d = self.long_ap[i][k].process(d, sign * LONG_G, (base + wobble).max(2.5));
             }
@@ -1689,7 +1759,14 @@ impl Reverb {
                     let m = depth / (MOD_MS * 0.001 * fs).max(1e-3) / 0.3;
                     // Fed the input before the room's diffusers (through them as well, the tail turned
                     // dense in 35 ms instead of 340 but peaky, 0.33 % against 0.044 %).
-                    let p = self.plate_tank.process(plate_in / sides as f32, diff_g / DIFF_MAX, m, s.mod_rate, fs, share);
+                    let p = self.plate_tank.process(
+                        plate_in / sides as f32,
+                        diff_g / DIFF_MAX,
+                        m,
+                        s.mod_rate,
+                        fs,
+                        share,
+                    );
                     (p[0] * PLATE_OUT / OUT_GAIN, p[1] * PLATE_OUT / OUT_GAIN)
                 }
                 ReverbKind::Spring => {
@@ -1784,7 +1861,10 @@ impl PlateTank {
     /// The Shimmer type's settings, once a control step: the intervals glide by `glide`.
     fn shimmer_control(&mut self, s: &ReverbSettings, fs: f32, glide: f32) {
         let blend = s.shimmer_blend.clamp(0.0, 1.0);
-        for (v, (st, w)) in [(s.shimmer_pitch, 1.0 - blend), (s.shimmer_pitch2, blend)].into_iter().enumerate() {
+        for (v, (st, w)) in [(s.shimmer_pitch, 1.0 - blend), (s.shimmer_pitch2, blend)]
+            .into_iter()
+            .enumerate()
+        {
             let st = st.clamp(-24.0, 24.0);
             let to = (st / 12.0).exp2();
             self.ratio[v] += (to - self.ratio[v]) * glide;
@@ -1793,7 +1873,10 @@ impl PlateTank {
             self.weight[v] = w.sqrt() * (st.abs() / 2.0).min(1.0);
         }
         let lo = s.shimmer_low_hz.clamp(SHIM_RANGE_HZ.0, SHIM_RANGE_HZ.1);
-        let hi = s.shimmer_high_hz.clamp(SHIM_RANGE_HZ.0, SHIM_RANGE_HZ.1).min(0.45 * fs);
+        let hi = s
+            .shimmer_high_hz
+            .clamp(SHIM_RANGE_HZ.0, SHIM_RANGE_HZ.1)
+            .min(0.45 * fs);
         let k = |f: f32| 1.0 - (-std::f32::consts::TAU * f / fs).exp();
         self.range_k = (k(lo), k(hi));
         self.spread = (s.shimmer_detune.clamp(0.0, 100.0) / 1200.0).exp2();
@@ -1807,14 +1890,28 @@ impl PlateTank {
             base,
             k: base,
             diff: IN_DIFF.map(|(len, _)| PAllpass::new(len * km, 0.0)),
-            ap1: [PAllpass::new(PTANK[0][0] * km, exc), PAllpass::new(PTANK[1][0] * km, exc)],
-            d1: [PLine::new((PTANK[0][1] * km) as usize + 2), PLine::new((PTANK[1][1] * km) as usize + 2)],
-            ap2: [PAllpass::new(PTANK[0][2] * km, exc), PAllpass::new(PTANK[1][2] * km, exc)],
-            d2: [PLine::new((PTANK[0][3] * km) as usize + 2), PLine::new((PTANK[1][3] * km) as usize + 2)],
+            ap1: [
+                PAllpass::new(PTANK[0][0] * km, exc),
+                PAllpass::new(PTANK[1][0] * km, exc),
+            ],
+            d1: [
+                PLine::new((PTANK[0][1] * km) as usize + 2),
+                PLine::new((PTANK[1][1] * km) as usize + 2),
+            ],
+            ap2: [
+                PAllpass::new(PTANK[0][2] * km, exc),
+                PAllpass::new(PTANK[1][2] * km, exc),
+            ],
+            d2: [
+                PLine::new((PTANK[0][3] * km) as usize + 2),
+                PLine::new((PTANK[1][3] * km) as usize + 2),
+            ],
             filt: [LineFilter::default(); 2],
             lfo: 0.0,
             cross: [0.0; 2],
-            shift: std::array::from_fn(|h| std::array::from_fn(|v| Shifter::new(fs, SHIM_GRAIN_S[h][v]))),
+            shift: std::array::from_fn(|h| {
+                std::array::from_fn(|v| Shifter::new(fs, SHIM_GRAIN_S[h][v]))
+            }),
             in_shift: [Shifter::new(fs, 0.089), Shifter::new(fs, 0.101)],
             in_range: [0.0; 3],
             ratio: [2.0; 2],
@@ -1828,7 +1925,12 @@ impl PlateTank {
     }
 
     fn reset(&mut self) {
-        for a in self.diff.iter_mut().chain(self.ap1.iter_mut()).chain(self.ap2.iter_mut()) {
+        for a in self
+            .diff
+            .iter_mut()
+            .chain(self.ap1.iter_mut())
+            .chain(self.ap2.iter_mut())
+        {
             a.line.reset();
         }
         for l in self.d1.iter_mut().chain(self.d2.iter_mut()) {
@@ -1839,7 +1941,12 @@ impl PlateTank {
         }
         self.lfo = 0.0;
         self.cross = [0.0; 2];
-        for sh in self.shift.iter_mut().flatten().chain(self.in_shift.iter_mut()) {
+        for sh in self
+            .shift
+            .iter_mut()
+            .flatten()
+            .chain(self.in_shift.iter_mut())
+        {
             sh.reset();
         }
         self.in_range = [0.0; 3];
@@ -1848,7 +1955,8 @@ impl PlateTank {
 
     /// Scales the delays for SIZE (0…1).
     fn size(&mut self, size: f32) {
-        self.k = self.base * (PLATE_SCALE.0 + (PLATE_SCALE.1 - PLATE_SCALE.0) * size.clamp(0.0, 1.0));
+        self.k =
+            self.base * (PLATE_SCALE.0 + (PLATE_SCALE.1 - PLATE_SCALE.0) * size.clamp(0.0, 1.0));
         let k = self.k;
         for (a, &(len, _)) in self.diff.iter_mut().zip(&IN_DIFF) {
             a.len = len * k;
@@ -1867,7 +1975,15 @@ impl PlateTank {
     /// One (mono) sample in; left and right out. `diffusion` 0…1, `modulation` 0…~2; `share`:
     /// sin θ of the crossing that is shifted (0: a plate).
     #[allow(clippy::too_many_arguments)]
-    fn process(&mut self, x: f32, diffusion: f32, modulation: f32, rate: f32, fs: f32, share: f32) -> [f32; 2] {
+    fn process(
+        &mut self,
+        x: f32,
+        diffusion: f32,
+        modulation: f32,
+        rate: f32,
+        fs: f32,
+        share: f32,
+    ) -> [f32; 2] {
         let k = self.k;
         let gd = 0.5 + 0.5 * diffusion.clamp(0.0, 1.0);
         let mut u = x;
@@ -1901,7 +2017,11 @@ impl PlateTank {
             // Shimmer: part of what crosses comes over shifted (two voices, this half a few cents
             // up or down), bounded by the range; equal power with what crosses as it is.
             let c = if share > 0.0 {
-                let spread = if h == 0 { self.spread } else { 1.0 / self.spread };
+                let spread = if h == 0 {
+                    self.spread
+                } else {
+                    1.0 / self.spread
+                };
                 let mut y = 0.0;
                 for v in 0..2 {
                     if self.weight[v] > 0.0 {
@@ -1942,7 +2062,11 @@ impl PlateTank {
         };
         let mut y = [0.0f32; 2];
         for (side, taps) in PTAPS.iter().enumerate() {
-            y[side] = 0.6 * taps.iter().map(|&(n, d, sign)| sign * node(n, d)).sum::<f32>();
+            y[side] = 0.6
+                * taps
+                    .iter()
+                    .map(|&(n, d, sign)| sign * node(n, d))
+                    .sum::<f32>();
         }
         y
     }
@@ -2192,7 +2316,15 @@ mod shimmer_tests {
     }
 
     fn tone(f: f32, len: usize, on: usize) -> Vec<f32> {
-        (0..len).map(|i| if i < on { 0.3 * (std::f32::consts::TAU * f * i as f32 / FS).sin() } else { 0.0 }).collect()
+        (0..len)
+            .map(|i| {
+                if i < on {
+                    0.3 * (std::f32::consts::TAU * f * i as f32 / FS).sin()
+                } else {
+                    0.0
+                }
+            })
+            .collect()
     }
 
     fn level(v: &[f32], f: f32) -> f32 {
@@ -2213,8 +2345,24 @@ mod shimmer_tests {
     fn shimmer_puts_the_interval_in_the_tail() {
         let x = tone(440.0, 4 * 48_000, 24_000);
         for (pitch, f) in [(12.0, 880.0), (7.0, 659.26), (-12.0, 220.0)] {
-            let dry = render(&ReverbSettings { kind: ReverbKind::Plate, decay_s: 6.0, ..ReverbSettings::default() }, &x);
-            let shim = render(&ReverbSettings { kind: ReverbKind::Shimmer, decay_s: 6.0, shimmer: 0.6, shimmer_pitch: pitch, ..ReverbSettings::default() }, &x);
+            let dry = render(
+                &ReverbSettings {
+                    kind: ReverbKind::Plate,
+                    decay_s: 6.0,
+                    ..ReverbSettings::default()
+                },
+                &x,
+            );
+            let shim = render(
+                &ReverbSettings {
+                    kind: ReverbKind::Shimmer,
+                    decay_s: 6.0,
+                    shimmer: 0.6,
+                    shimmer_pitch: pitch,
+                    ..ReverbSettings::default()
+                },
+                &x,
+            );
             let tail = 48_000..96_000;
             let gain = 20.0 * (level(&shim[tail.clone()], f) / level(&dry[tail], f)).log10();
             assert!(gain > 15.0, "{pitch}: {gain:.1} dB");
@@ -2225,25 +2373,47 @@ mod shimmer_tests {
     fn shimmer_never_runs_away_even_frozen_on_a_held_tone() {
         for pitch in [0.0, 0.3, 7.0, 12.0, -12.0, 24.0] {
             let x = tone(220.0, 20 * 48_000, 20 * 48_000);
-            let s = ReverbSettings { kind: ReverbKind::Shimmer, decay_s: 30.0, shimmer: 1.0, shimmer_pitch: pitch, shimmer_pitch2: pitch + 7.0, shimmer_blend: 0.5, ..ReverbSettings::default() };
+            let s = ReverbSettings {
+                kind: ReverbKind::Shimmer,
+                decay_s: 30.0,
+                shimmer: 1.0,
+                shimmer_pitch: pitch,
+                shimmer_pitch2: pitch + 7.0,
+                shimmer_blend: 0.5,
+                ..ReverbSettings::default()
+            };
             let y = render(&s, &x);
             let early = peak(&y[48_000..3 * 48_000]);
             let late = peak(&y[17 * 48_000..]);
-            assert!(late < 4.0 * early && late < 4.0, "{pitch}: {early} → {late}");
+            assert!(
+                late < 4.0 * early && late < 4.0,
+                "{pitch}: {early} → {late}"
+            );
             // Frozen with the tone gone.
             let mut r = Reverb::new(FS, &s);
             let (mut l, mut rr) = (vec![0.0; 256], vec![0.0; 256]);
             let mut held = 0.0f32;
             for b in 0..(16 * 48_000 / 256) {
                 let frozen = b >= 2 * 48_000 / 256;
-                let s = ReverbSettings { freeze: frozen, ..s };
-                let input = if frozen { vec![0.0; 256] } else { tone(220.0, 256, 256) };
+                let s = ReverbSettings {
+                    freeze: frozen,
+                    ..s
+                };
+                let input = if frozen {
+                    vec![0.0; 256]
+                } else {
+                    tone(220.0, 256, 256)
+                };
                 r.process([&input, &input], [&mut l, &mut rr], true, &s);
                 if b == 3 * 48_000 / 256 {
                     held = peak(&l);
                 }
                 if b > 14 * 48_000 / 256 {
-                    assert!(peak(&l) < 4.0 * held.max(1e-3), "{pitch} frozen: {held} → {}", peak(&l));
+                    assert!(
+                        peak(&l) < 4.0 * held.max(1e-3),
+                        "{pitch} frozen: {held} → {}",
+                        peak(&l)
+                    );
                 }
             }
         }
@@ -2252,8 +2422,22 @@ mod shimmer_tests {
     #[test]
     fn the_other_types_ignore_the_shimmer_dials() {
         let x = tone(330.0, 48_000, 4800);
-        let a = render(&ReverbSettings { shimmer: 0.0, ..ReverbSettings::default() }, &x);
-        let b = render(&ReverbSettings { shimmer: 1.0, shimmer_pitch: -7.0, shimmer_blend: 0.7, ..ReverbSettings::default() }, &x);
+        let a = render(
+            &ReverbSettings {
+                shimmer: 0.0,
+                ..ReverbSettings::default()
+            },
+            &x,
+        );
+        let b = render(
+            &ReverbSettings {
+                shimmer: 1.0,
+                shimmer_pitch: -7.0,
+                shimmer_blend: 0.7,
+                ..ReverbSettings::default()
+            },
+            &x,
+        );
         assert_eq!(a, b);
     }
 }
@@ -2282,16 +2466,34 @@ mod types_tests {
         for i in (0..e.len() - 1).rev() {
             e[i] += e[i + 1];
         }
-        let at = |lvl: f64| e.iter().position(|&d| 10.0 * (d / e[0]).max(1e-30).log10() < lvl).unwrap_or(e.len()) as f32 / FS;
+        let at = |lvl: f64| {
+            e.iter()
+                .position(|&d| 10.0 * (d / e[0]).max(1e-30).log10() < lvl)
+                .unwrap_or(e.len()) as f32
+                / FS
+        };
         2.0 * (at(-35.0) - at(-5.0))
     }
 
     #[test]
     fn every_type_rings_for_the_decay_at_the_rooms_level() {
-        let room: f64 = ir(&ReverbSettings { early: 0.0, ..ReverbSettings::default() }, 5.0).iter().map(|x| f64::from(*x).powi(2)).sum();
+        let room: f64 = ir(
+            &ReverbSettings {
+                early: 0.0,
+                ..ReverbSettings::default()
+            },
+            5.0,
+        )
+        .iter()
+        .map(|x| f64::from(*x).powi(2))
+        .sum();
         for k in 0..ReverbKind::NAMES.len() {
             let kind = ReverbKind::from_index(k);
-            let s = ReverbSettings { kind, early: 0.0, ..ReverbSettings::default() };
+            let s = ReverbSettings {
+                kind,
+                early: 0.0,
+                ..ReverbSettings::default()
+            };
             let y = ir(&s, 5.0);
             let t = t60(&y);
             assert!((t - 2.0).abs() < 0.15, "{kind:?}: T60 {t:.2} s");
@@ -2303,7 +2505,14 @@ mod types_tests {
 
     #[test]
     fn a_spring_chirps_highs_first() {
-        let y = ir(&ReverbSettings { kind: ReverbKind::Spring, early: 0.0, ..ReverbSettings::default() }, 0.2);
+        let y = ir(
+            &ReverbSettings {
+                kind: ReverbKind::Spring,
+                early: 0.0,
+                ..ReverbSettings::default()
+            },
+            0.2,
+        );
         // When the first pass's energy arrives in a band (its centroid in time over 0…80 ms, the
         // second pass coming at about 85).
         let arrival = |f: f64| {
@@ -2336,7 +2545,14 @@ mod types_tests {
         for b in 0..400 {
             let kind = ReverbKind::from_index((b / 80) % 5);
             let s = ReverbSettings { kind, ..s0 };
-            let x: Vec<f32> = (0..128).map(|_| { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; (seed as f32 / u32::MAX as f32 - 0.5) * 0.2 }).collect();
+            let x: Vec<f32> = (0..128)
+                .map(|_| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    (seed as f32 / u32::MAX as f32 - 0.5) * 0.2
+                })
+                .collect();
             let (mut l, mut rr) = (vec![0.0; 128], vec![0.0; 128]);
             r.process([&x, &x], [&mut l, &mut rr], true, &s);
             for &v in &l {

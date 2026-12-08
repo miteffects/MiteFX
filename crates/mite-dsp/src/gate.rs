@@ -446,9 +446,20 @@ impl Gate {
                     }
                 };
                 if c == 0 {
-                    let peak = |v: f32| GateEvent { offset: i, kind: EventKind::Peak, level_db: gain_to_db(v) };
+                    let peak = |v: f32| GateEvent {
+                        offset: i,
+                        kind: EventKind::Peak,
+                        level_db: gain_to_db(v),
+                    };
                     if ch.active != was && ch.active {
-                        push(&mut t, GateEvent { offset: i, kind: EventKind::Open, level_db: l });
+                        push(
+                            &mut t,
+                            GateEvent {
+                                offset: i,
+                                kind: EventKind::Open,
+                                level_db: l,
+                            },
+                        );
                         self.vel_left = vel_window;
                         self.vel_peak = lin[0];
                     } else if ch.active != was {
@@ -456,7 +467,14 @@ impl Gate {
                             push(&mut t, peak(self.vel_peak));
                             self.vel_left = 0;
                         }
-                        push(&mut t, GateEvent { offset: i, kind: EventKind::Close, level_db: l });
+                        push(
+                            &mut t,
+                            GateEvent {
+                                offset: i,
+                                kind: EventKind::Close,
+                                level_db: l,
+                            },
+                        );
                     } else if self.vel_left > 0 {
                         self.vel_peak = self.vel_peak.max(lin[0]);
                         self.vel_left -= 1;
@@ -491,7 +509,11 @@ impl Gate {
                 if range >= 0.0 && 1.0 - ch.stages[1] < 1e-6 && 1.0 - ch.stages[0] < 1e-6 {
                     ch.stages = [1.0, 1.0];
                 }
-                let g = if range >= 0.0 && ch.stages[1] == 1.0 { 1.0 } else { ch.stages[1] };
+                let g = if range >= 0.0 && ch.stages[1] == 1.0 {
+                    1.0
+                } else {
+                    ch.stages[1]
+                };
                 gain_min[c] = gain_min[c].min(g);
                 // The audio, delayed by the lookahead.
                 let w = self.write;
@@ -680,7 +702,11 @@ mod tests {
         x[200..300].copy_from_slice(&tone(100, -6.0));
         let t = g.process(&mut [&mut x], None, &s);
         assert!(t.event_count >= 3);
-        assert!(t.events[0].kind == EventKind::Open && t.events[0].offset >= 200 && t.events[0].offset < 205);
+        assert!(
+            t.events[0].kind == EventKind::Open
+                && t.events[0].offset >= 200
+                && t.events[0].offset < 205
+        );
         assert_eq!(t.events[t.event_count - 1].kind, EventKind::Close);
     }
 
@@ -688,7 +714,11 @@ mod tests {
     /// level at the crossing, which is near the threshold on any hit).
     #[test]
     fn the_peak_after_an_opening_is_the_hits_peak() {
-        let s = GateSettings { hold_ms: 0.0, threshold_db: -40.0, ..GateSettings::default() };
+        let s = GateSettings {
+            hold_ms: 0.0,
+            threshold_db: -40.0,
+            ..GateSettings::default()
+        };
         let window = (VELOCITY_WINDOW_MS * 0.001 * FS).round() as usize;
         for top in [-30.0f32, -12.0, -3.0] {
             let mut g = Gate::new(FS);
@@ -701,7 +731,11 @@ mod tests {
                         return 0.0;
                     }
                     let t = (i - 500) as f32;
-                    let env = if t < 48.0 { t / 48.0 } else { (-(t - 48.0) / 400.0).exp() };
+                    let env = if t < 48.0 {
+                        t / 48.0
+                    } else {
+                        (-(t - 48.0) / 400.0).exp()
+                    };
                     a * env * if (i / 7) % 2 == 0 { 1.0 } else { -1.0 }
                 })
                 .collect();
@@ -710,8 +744,16 @@ mod tests {
             let open = ev.iter().find(|e| e.kind == EventKind::Open).unwrap();
             let peak = ev.iter().find(|e| e.kind == EventKind::Peak).unwrap();
             assert_eq!(peak.offset - open.offset, window);
-            assert!(open.level_db < top - 6.0, "the crossing is low: {}", open.level_db);
-            assert!((peak.level_db - top).abs() < 0.5, "{top}: peak {}", peak.level_db);
+            assert!(
+                open.level_db < top - 6.0,
+                "the crossing is low: {}",
+                open.level_db
+            );
+            assert!(
+                (peak.level_db - top).abs() < 0.5,
+                "{top}: peak {}",
+                peak.level_db
+            );
         }
     }
 
@@ -720,7 +762,12 @@ mod tests {
     #[test]
     fn a_closing_inside_the_window_reports_the_peak_first() {
         // A click just over the threshold: the peak detector falls back under it within 0.2 ms.
-        let s = GateSettings { hold_ms: 0.0, hysteresis_db: 0.0, threshold_db: -40.0, ..GateSettings::default() };
+        let s = GateSettings {
+            hold_ms: 0.0,
+            hysteresis_db: 0.0,
+            threshold_db: -40.0,
+            ..GateSettings::default()
+        };
         let mut g = Gate::new(FS);
         g.reset(&s);
         let mut x = vec![0.0f32; 256];
