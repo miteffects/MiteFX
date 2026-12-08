@@ -1788,8 +1788,22 @@ dependencies = [
  "mite-dsp",
  "mite-plugin",
  "mite-ui",
+ "mite_gate_core",
  "nih_plug",
  "png",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "mite_gate_core"
+version = "0.1.0"
+dependencies = [
+ "mite-core",
+ "mite-dsp",
+ "mite-plugin",
+ "mite-ui",
+ "nih_plug",
  "serde",
  "serde_json",
 ]

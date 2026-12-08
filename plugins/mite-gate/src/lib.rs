@@ -1,49 +1,17 @@
 //! Mite Gate: gate, expander and ducker (BLUEPRINT §6.9, docs/design/gate-brief.md), with
 //! hysteresis, hold and lookahead, and a sidechain with its own EQ.
+//!
+//! The plugin itself: everything else is in `mite_gate_core` (also what hosts embed).
 
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use mite_core::presets::CurrentPreset;
-use mite_core::snapshots::Snapshots;
-use mite_core::{AtomicF32, HistoryTap, SpectrumTap};
 use nih_plug::prelude::*;
 
-pub mod dsp;
-pub mod editor;
-pub mod params;
-pub mod presets;
+pub use mite_gate_core::*;
 
-use dsp::{record, GateEngine, HISTORY_RECORDS};
+use dsp::GateEngine;
 use params::GateParams;
-
-/// Audio → UI telemetry. Lock-free and allocation-free on the audio side.
-pub struct GateShared {
-    pub history: HistoryTap<{ record::WIDTH }>,
-    /// The key (before the sidechain EQ, mono), for its spectrum under the EQ.
-    pub key_spectrum: SpectrumTap,
-    pub sample_rate: AtomicF32,
-    pub latency: AtomicF32,
-    pub snapshots: Arc<Snapshots>,
-    pub preset: Arc<CurrentPreset>,
-    pub display_range: Arc<AtomicF32>,
-}
-
-impl GateShared {
-    pub fn new() -> Self {
-        Self::with_stores(Arc::new(Snapshots::new()), Arc::new(CurrentPreset::default()), Arc::new(AtomicF32::new(0.0)))
-    }
-
-    pub fn with_stores(snapshots: Arc<Snapshots>, preset: Arc<CurrentPreset>, display_range: Arc<AtomicF32>) -> Self {
-        Self { history: HistoryTap::new(HISTORY_RECORDS), key_spectrum: SpectrumTap::new(mite_dsp::analyzer::ANALYZER_SIZE), sample_rate: AtomicF32::new(48_000.0), latency: AtomicF32::new(0.0), snapshots, preset, display_range }
-    }
-}
-
-impl Default for GateShared {
-    fn default() -> Self {
-        Self::new()
-    }
-}
 
 /// Version 2 appended parameters whose defaults sound as version 1 did: nothing to change.
 fn v1_to_v2(_state: &mut PluginState) {}

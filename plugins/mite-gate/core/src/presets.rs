@@ -9,11 +9,11 @@ pub const PLUGIN: &str = "Mite Gate";
 
 /// The built-in presets, Init first.
 pub const FACTORY: &[&str] = &[
-    include_str!("../presets/init.json"),
-    include_str!("../presets/tight-drums.json"),
-    include_str!("../presets/vocal-cleanup.json"),
-    include_str!("../presets/gentle-expander.json"),
-    include_str!("../presets/sidechain-duck.json"),
+    include_str!("../../presets/init.json"),
+    include_str!("../../presets/tight-drums.json"),
+    include_str!("../../presets/vocal-cleanup.json"),
+    include_str!("../../presets/gentle-expander.json"),
+    include_str!("../../presets/sidechain-duck.json"),
 ];
 
 pub fn factory() -> Vec<Preset> {
