@@ -23,14 +23,14 @@ pub fn preset_ids() -> Vec<String> {
 
 /// The built-in presets, Init first.
 pub const FACTORY: &[&str] = &[
-    include_str!("../presets/init.json"),
-    include_str!("../presets/vocal-presence.json"),
-    include_str!("../presets/kick-tight.json"),
-    include_str!("../presets/mix-bus.json"),
-    include_str!("../presets/de-mud.json"),
-    include_str!("../presets/de-ess.json"),
-    include_str!("../presets/resonance-tamer.json"),
-    include_str!("../presets/telephone.json"),
+    include_str!("../../presets/init.json"),
+    include_str!("../../presets/vocal-presence.json"),
+    include_str!("../../presets/kick-tight.json"),
+    include_str!("../../presets/mix-bus.json"),
+    include_str!("../../presets/de-mud.json"),
+    include_str!("../../presets/de-ess.json"),
+    include_str!("../../presets/resonance-tamer.json"),
+    include_str!("../../presets/telephone.json"),
 ];
 
 pub fn factory() -> Vec<Preset> {
