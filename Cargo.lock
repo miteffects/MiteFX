@@ -1536,6 +1536,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "mite-embed"
+version = "0.1.0"
+dependencies = [
+ "mite-core",
+ "mite-dsp",
+ "mite-ui",
+ "mite_comp_core",
+ "mite_delay_core",
+ "mite_double_core",
+ "mite_mod_core",
+ "mite_tuner_core",
+ "mite_verb_core",
+]
+
+[[package]]
 name = "mite-nam"
 version = "0.1.0"
 dependencies = [
@@ -1876,6 +1891,7 @@ dependencies = [
  "jpeg-decoder",
  "mite-core",
  "mite-dsp",
+ "mite-embed",
  "mite-nam",
  "mite-plugin",
  "mite-ui",

@@ -1,0 +1,20 @@
+[package]
+name = "mite-embed"
+description = "The suite's plugins behind one interface, for hosts that embed them (Mite Rig, the Nova DAW)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+mite-core.workspace = true
+mite-dsp.workspace = true
+mite-ui.workspace = true
+mite_comp_core = { path = "../../plugins/mite-comp/core" }
+mite_delay_core = { path = "../../plugins/mite-delay/core" }
+mite_verb_core = { path = "../../plugins/mite-verb/core" }
+mite_mod_core = { path = "../../plugins/mite-mod/core" }
+mite_double_core = { path = "../../plugins/mite-double/core" }
+mite_tuner_core = { path = "../../plugins/mite-tuner/core" }

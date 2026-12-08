@@ -16,6 +16,7 @@ mite-core = { path = "crates/mite-core" }
 mite-ui = { path = "crates/mite-ui" }
 mite-plugin = { path = "crates/mite-plugin" }
 mite-ara = { path = "crates/mite-ara" }
+mite-embed = { path = "crates/mite-embed" }
 
 # nih-plug has no crates.io releases. We pin our fork's `mitefx` branch: upstream de42101 plus
 # two CLAP state fixes (untrusted length prefix; value rescan after state load), host->plugin
