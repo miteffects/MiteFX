@@ -99,6 +99,17 @@ pub fn run_standalone(
     host: Box<dyn ParamHost + Send>,
 ) -> Result<(), baseview::Error> {
     let theme = Theme::load(options.theme, options.accent);
+    run_standalone_with_theme(options, theme, view, host)
+}
+
+/// [`run_standalone`] with a theme the caller built (an app with its own accent, which is not one
+/// of the suite's `color.accent` keys). `options.theme` and `options.accent` are not read.
+pub fn run_standalone_with_theme(
+    options: WindowOptions,
+    theme: Theme,
+    view: Box<dyn View>,
+    host: Box<dyn ParamHost + Send>,
+) -> Result<(), baseview::Error> {
     let (on_resize, host_resize) = (options.on_resize.clone(), options.host_resize.clone());
     let window = Window::create(settings(&options), move |ctx| UiWindow::new(ctx, view, host, theme, on_resize, host_resize))?;
     window.show()?;
