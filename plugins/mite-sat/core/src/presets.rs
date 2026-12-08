@@ -11,21 +11,21 @@ pub const PLUGIN: &str = "Mite Sat";
 
 /// The built-in presets, Init (drive 0: audio unchanged) first.
 pub const FACTORY: &[&str] = &[
-    include_str!("../presets/init.json"),
-    include_str!("../presets/warm-tube.json"),
-    include_str!("../presets/vocal-air.json"),
-    include_str!("../presets/drum-crush.json"),
-    include_str!("../presets/bass-grit.json"),
-    include_str!("../presets/gentle-glue.json"),
-    include_str!("../presets/fold-fuzz.json"),
-    include_str!("../presets/octave-up.json"),
-    include_str!("../presets/tape-warmth.json"),
-    include_str!("../presets/iron-bass.json"),
-    include_str!("../presets/punch-back.json"),
-    include_str!("../presets/bus-glue.json"),
-    include_str!("../presets/wide-air.json"),
-    include_str!("../presets/mid-bite.json"),
-    include_str!("../presets/tamed-fuzz.json"),
+    include_str!("../../presets/init.json"),
+    include_str!("../../presets/warm-tube.json"),
+    include_str!("../../presets/vocal-air.json"),
+    include_str!("../../presets/drum-crush.json"),
+    include_str!("../../presets/bass-grit.json"),
+    include_str!("../../presets/gentle-glue.json"),
+    include_str!("../../presets/fold-fuzz.json"),
+    include_str!("../../presets/octave-up.json"),
+    include_str!("../../presets/tape-warmth.json"),
+    include_str!("../../presets/iron-bass.json"),
+    include_str!("../../presets/punch-back.json"),
+    include_str!("../../presets/bus-glue.json"),
+    include_str!("../../presets/wide-air.json"),
+    include_str!("../../presets/mid-bite.json"),
+    include_str!("../../presets/tamed-fuzz.json"),
 ];
 
 pub fn factory() -> Vec<Preset> {

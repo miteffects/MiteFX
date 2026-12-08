@@ -12,6 +12,7 @@ authors.workspace = true
 crate-type = ["cdylib", "lib"]
 
 [dependencies]
+mite-sat-core = { path = "core", package = "mite_sat_core" }
 mite-core.workspace = true
 mite-dsp.workspace = true
 mite-plugin.workspace = true

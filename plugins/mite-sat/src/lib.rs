@@ -1,63 +1,15 @@
 //! Mite Sat: saturation (BLUEPRINT §6.7, docs/design/sat-brief.md). One band or up to six, each
 //! with its own model, drive, bias and tone, oversampled up to 8×.
+//!
+//! The plugin itself: everything else is in `mite_sat_core` (also what hosts embed).
 
 use std::sync::Arc;
-
-use mite_core::presets::CurrentPreset;
-use mite_core::snapshots::Snapshots;
-use mite_core::{AtomicF32, HistoryTap, SpectrumTap};
 use nih_plug::prelude::*;
 
-pub mod dsp;
-pub mod editor;
-pub mod migrate;
-pub mod params;
-pub mod presets;
+pub use mite_sat_core::*;
 
-use dsp::{record, Output, SatEngine, HISTORY_RECORDS};
+use dsp::{Output, SatEngine};
 use params::SatParams;
-
-/// Audio → UI telemetry. Lock-free and allocation-free on the audio side.
-pub struct SatShared {
-    /// One record per 5 ms slice (`dsp::record`).
-    pub history: HistoryTap<{ record::WIDTH }>,
-    /// The input and the output (mono), for the spectrum and the harmonics it adds.
-    pub spectrum: SpectrumTap,
-    pub post: SpectrumTap,
-    pub sample_rate: AtomicF32,
-    /// The latency the engine runs with, samples.
-    pub latency: AtomicF32,
-    /// Snapshots A–D and the current preset (the parameters' stores, shared with the editor).
-    pub snapshots: Arc<Snapshots>,
-    pub preset: Arc<CurrentPreset>,
-    /// The modulation matrix now (sources, LFO places, offsets).
-    pub matrix: mite_core::modmatrix::MatrixTap,
-}
-
-impl SatShared {
-    pub fn new() -> Self {
-        Self::with_stores(Arc::new(Snapshots::new()), Arc::new(CurrentPreset::default()))
-    }
-
-    pub fn with_stores(snapshots: Arc<Snapshots>, preset: Arc<CurrentPreset>) -> Self {
-        Self {
-            history: HistoryTap::new(HISTORY_RECORDS),
-            spectrum: SpectrumTap::new(editor::ANALYZER_SIZE),
-            post: SpectrumTap::new(editor::ANALYZER_SIZE),
-            sample_rate: AtomicF32::new(48_000.0),
-            latency: AtomicF32::new(mite_dsp::oversample::Oversampler::latency_of(4, mite_dsp::oversample::Filter::MinimumPhase) as f32),
-            snapshots,
-            preset,
-            matrix: mite_core::modmatrix::MatrixTap::new(),
-        }
-    }
-}
-
-impl Default for SatShared {
-    fn default() -> Self {
-        Self::new()
-    }
-}
 
 pub struct MiteSat {
     params: Arc<SatParams>,
