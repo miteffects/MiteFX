@@ -9,15 +9,15 @@ pub const PLUGIN: &str = "Mite Limit";
 
 /// The built-in presets, Init first.
 pub const FACTORY: &[&str] = &[
-    include_str!("../presets/init.json"),
-    include_str!("../presets/streaming-master.json"),
-    include_str!("../presets/loud-and-dense.json"),
-    include_str!("../presets/punchy-drums.json"),
-    include_str!("../presets/gentle-bus.json"),
-    include_str!("../presets/broadcast-safe.json"),
-    include_str!("../presets/clip-then-limit.json"),
-    include_str!("../presets/drum-bus-protect.json"),
-    include_str!("../presets/cd-master-16-bit.json"),
+    include_str!("../../presets/init.json"),
+    include_str!("../../presets/streaming-master.json"),
+    include_str!("../../presets/loud-and-dense.json"),
+    include_str!("../../presets/punchy-drums.json"),
+    include_str!("../../presets/gentle-bus.json"),
+    include_str!("../../presets/broadcast-safe.json"),
+    include_str!("../../presets/clip-then-limit.json"),
+    include_str!("../../presets/drum-bus-protect.json"),
+    include_str!("../../presets/cd-master-16-bit.json"),
 ];
 
 pub fn factory() -> Vec<Preset> {

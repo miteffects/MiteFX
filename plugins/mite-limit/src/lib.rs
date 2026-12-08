@@ -1,63 +1,18 @@
 //! Mite Limit: a brickwall limiter (BLUEPRINT §6.3, docs/design/limit-brief.md). The ceiling
 //! holds in sample peak always (proved) and in true peak when True Peak is on; oversampled up
 //! to 16×, six styles, EBU R128 loudness.
+//!
+//! The plugin itself: everything else is in `mite_limit_core` (also what hosts embed).
 
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use mite_core::presets::CurrentPreset;
-use mite_core::snapshots::Snapshots;
-use mite_core::{AtomicF32, HistoryTap};
 use nih_plug::prelude::*;
 
-/// The engine lives in `mite_limit_core` (no entry points), so tests elsewhere can link it beside another plugin.
-pub use mite_limit_core as dsp;
-pub mod editor;
-pub mod params;
-pub mod presets;
+pub use mite_limit_core::*;
 
-use dsp::{record, LimitEngine, LoudnessTap, HISTORY_RECORDS};
+use dsp::LimitEngine;
 use params::LimitParams;
-
-/// Audio → UI telemetry (and the loudness reset, UI → audio). Lock-free and allocation-free on
-/// the audio side.
-pub struct LimitShared {
-    /// One record per 5 ms slice (`dsp::record`).
-    pub history: HistoryTap<{ record::WIDTH }>,
-    pub loudness: LoudnessTap,
-    pub sample_rate: AtomicF32,
-    /// The latency the engine runs with, samples.
-    pub latency: AtomicF32,
-    /// Snapshots A–D and the current preset (the parameters' stores, shared with the editor).
-    pub snapshots: Arc<Snapshots>,
-    pub preset: Arc<CurrentPreset>,
-    /// The history's level range picked by hand (0: Auto; the parameters' store).
-    pub display_range: Arc<AtomicF32>,
-}
-
-impl LimitShared {
-    pub fn new() -> Self {
-        Self::with_stores(Arc::new(Snapshots::new()), Arc::new(CurrentPreset::default()), Arc::new(AtomicF32::new(0.0)))
-    }
-
-    pub fn with_stores(snapshots: Arc<Snapshots>, preset: Arc<CurrentPreset>, display_range: Arc<AtomicF32>) -> Self {
-        Self {
-            history: HistoryTap::new(HISTORY_RECORDS),
-            loudness: LoudnessTap::new(),
-            sample_rate: AtomicF32::new(48_000.0),
-            latency: AtomicF32::new(dsp::latency_for(&dsp::LimitSettings::default(), 48_000.0) as f32),
-            snapshots,
-            preset,
-            display_range,
-        }
-    }
-}
-
-impl Default for LimitShared {
-    fn default() -> Self {
-        Self::new()
-    }
-}
 
 pub struct MiteLimit {
     params: Arc<LimitParams>,

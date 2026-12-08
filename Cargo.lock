@@ -1846,6 +1846,11 @@ version = "0.1.0"
 dependencies = [
  "mite-core",
  "mite-dsp",
+ "mite-plugin",
+ "mite-ui",
+ "nih_plug",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
