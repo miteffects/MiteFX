@@ -47,6 +47,18 @@ A new plugin reuses these instead of copying from the EQ: see BLUEPRINT.md §3, 
 - Every continuous parameter is click-free (ramp test). Bypass, mix 0 % and neutral settings null.
 - The UI reads parameters and telemetry and writes parameters only via begin/set/end gestures. It never owns DSP state.
 
+## Parallel work (agents in `.claude/agents/`)
+
+- `plugin-dev`: one per plugin, run in parallel. It owns `plugins/mite-<name>/**` only, and does
+  tests, install, commit and push on its own. It asks for changes to shared crates in its report.
+- `rules-reviewer`: a read-only check of a diff against §5 and §10.
+- `ui-verifier`: renders snapshots and measures live fps at 2× before a UI is called done.
+- The main session owns `crates/*`, `xtask/`, root Cargo files and `BLUEPRINT.md`, and makes
+  shared changes one at a time, never while a plugin agent depends on them mid-build.
+- Everyone works in one tree and shares `target/`. Builds queue on cargo's lock, so don't use
+  worktrees or a second target dir. Run cargo with `nice -n 19 … -j 4`. Commit with explicit
+  paths (`git commit -- <paths>`), never `-a` or `add -A`.
+
 ## Reference code
 
 Nova's C++ engine (`~/Nova/engine/src/plugin/native/`) is the algorithm reference: port
