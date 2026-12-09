@@ -906,36 +906,41 @@ impl CompView {
         let fill = Gradient::new_linear((0.0, DISPLAY_TOP), (0.0, HELP_TOP)).with_stops([out_color.multiply_alpha(a), out_color.multiply_alpha(0.01)]);
         cx.scene.fill(Fill::NonZero, Affine::IDENTITY, &fill, None, &closed(output.clone(), HELP_TOP));
         glow_stroke(cx, &output, 1.8, out_color, out_color, 2.4);
-        // GR from the top, at its deepest: solid for L/M, dashed for R/S when the channels differ.
+        // GR from the top, at its deepest: the filled edge for L/M, a thin solid line for R/S when
+        // the channels differ (never dashed: on a scrolling curve the dashes crawl, user
+        // 2026-12-09).
         let cut = |c: &Col, ch: usize| DISPLAY_TOP + (f64::from(-c.low[record::CUT + ch]) * gr_px_per_db()).clamp(0.0, HELP_TOP - DISPLAY_TOP);
         if cols.iter().any(|c| c.low[record::CUT].min(c.low[record::CUT + 1]) < -0.05) {
             let edge = line(&|c| cut(c, 0).max(cut(c, 1)));
             history::draw_reduction(cx, &cols, &edge, DISPLAY_TOP, 0.5 * LEVEL_SPAN_PX);
             if Self::link_split(cx.host) {
                 let second = line(&|c| cut(c, 1));
-                cx.scene.stroke(&Stroke::new(1.6).with_dashes(0.0, [4.0, 3.0]), Affine::IDENTITY, theme.gain_reduction, None, &second);
+                cx.scene.stroke(&Stroke::new(1.2).with_join(Join::Round), Affine::IDENTITY, theme.gain_reduction.multiply_alpha(0.7), None, &second);
             }
         }
         // What the thresholds are compared with, when it is not the input's peak: an RMS or
         // loudness detector, or a filtered or external key. Where it touches a threshold, that
-        // stage acts.
-        for (field, glyph_dash) in self.detector_lines(cx.host, stages) {
+        // stage acts. Thin and solid, told apart by weight and brightness: dashes restart at the
+        // path's start every frame, so on the scrolling history they crawled and flickered and
+        // stretched on steep slopes ("not smooth", user 2026-12-09).
+        for (field, alpha, width) in self.detector_lines(cx.host, stages) {
             let det = line(&|c| lv_y(c.high[field]));
-            cx.scene.stroke(&Stroke::new(1.4).with_dashes(0.0, glyph_dash), Affine::IDENTITY, theme.text_hi.multiply_alpha(0.75), None, &det);
+            cx.scene.stroke(&Stroke::new(width).with_join(Join::Round), Affine::IDENTITY, theme.text_hi.multiply_alpha(alpha), None, &det);
         }
         // The input's line on top, so it is always in view.
         cx.scene.stroke(&Stroke::new(1.2), Affine::IDENTITY, theme.spectrum_pre.multiply_alpha(0.8), None, &input);
     }
 
-    /// The detector levels worth drawing on the history (record field, dash pattern): those the
+    /// The detector levels worth drawing on the history (record field, alpha, line width): those the
     /// stages in use compare their thresholds with, unless that is just the input's peak.
-    fn detector_lines(&self, host: &dyn ParamHost, stages: &[Stage; STAGES]) -> Vec<(usize, [f64; 2])> {
+    fn detector_lines(&self, host: &dyn ParamHost, stages: &[Stage; STAGES]) -> Vec<(usize, f32, f64)> {
         let keyed = Self::index(host, SC_SOURCE.id) == 1 || (0..KEY_BANDS).any(|b| Self::on(host, &key_id(b, K_ON.id)));
         let mut out = Vec::new();
-        for (d, field, dash) in [(Detector::Peak, record::DETECTOR, [2.0, 3.0]), (Detector::Rms, record::DET_RMS, [6.0, 3.0]), (Detector::Loudness, record::DET_LOUD, [10.0, 4.0])] {
+        // Peak: hairline and brightest; RMS: between; loudness: the slowest, broadest and dimmest.
+        for (d, field, alpha, width) in [(Detector::Peak, record::DETECTOR, 0.8, 1.0), (Detector::Rms, record::DET_RMS, 0.6, 1.3), (Detector::Loudness, record::DET_LOUD, 0.45, 1.7)] {
             let used = stages.iter().any(|s| s.on && s.detector == d);
             if used && (d != Detector::Peak || keyed) {
-                out.push((field, dash));
+                out.push((field, alpha, width));
             }
         }
         out

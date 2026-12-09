@@ -139,7 +139,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     shared.sample_rate.store(sample_rate);
     let mut engine = CompEngine::new(sample_rate, &settings);
     let out = Output { delta: v("delta"), ..Output::default() };
-    let input = signal(7.0, sample_rate);
+    // SNAPSHOT_SECONDS: how much signal runs (7 s); a little more renders the next scroll step.
+    let seconds = std::env::var("SNAPSHOT_SECONDS").ok().and_then(|v| v.parse().ok()).unwrap_or(7.0);
+    let input = signal(seconds, sample_rate);
     let (mut l, mut r) = (input.clone(), input.iter().map(|x| x * 0.9).collect::<Vec<_>>());
     for (a, b) in l.chunks_mut(480).zip(r.chunks_mut(480)) {
         engine.process(&mut [a, b], None, &settings, &out, &shared.history);
