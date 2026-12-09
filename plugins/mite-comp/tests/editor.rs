@@ -350,3 +350,64 @@ fn smart_vocal_sets_ratio_and_knee_so_their_dials_show_auto() {
     drag(&mut view, &host, dial, dial - (0.0, 80.0));
     assert!(plain(&host, &ratio) > before, "Off: the dial turns the ratio");
 }
+
+/// Runs the engine on `input` with the stand-in host's settings, its history into `shared`.
+fn run_engine(host: &MemoryParamHost, shared: &CompShared, input: &[f32]) -> Vec<f32> {
+    use mite_comp::dsp::{CompEngine, Output};
+    let s = mite_comp::params::comp_settings(|id| plain(host, id));
+    let out = Output { mix: plain(host, "mix") / 100.0, gain_db: plain(host, "out_gain"), ..Output::default() };
+    let mut engine = CompEngine::new(48_000.0, &s);
+    engine.prepare(48_000.0, &s, &out);
+    let mut y = input.to_vec();
+    for block in y.chunks_mut(256) {
+        engine.process(&mut [block], None, &s, &out, &shared.history);
+    }
+    y
+}
+
+fn peak_db(x: &[f32]) -> f32 {
+    20.0 * x.iter().fold(0.0f32, |m, v| m.max(v.abs())).log10()
+}
+
+#[test]
+fn the_readouts_show_the_true_peaks_and_the_measured_reduction() {
+    let (mut view, host, shared) = setup();
+    // Stage 1 as it loads (−18 dB, 4:1), no makeup: what comes out over what goes in is the GR.
+    host.set_plain("auto_makeup", 0.0);
+    host.set_plain(&stage_id(0, "det"), 0.0);
+    host.set_plain(&stage_id(0, S_RATIO.id), 4.0);
+    // A 1 kHz tone, peak −3.5 dBFS (14.5 dB over the threshold), for a second.
+    let amp = 10f32.powf(-3.5 / 20.0);
+    let input: Vec<f32> = (0..48_000).map(|i| amp * (std::f32::consts::TAU * 1000.0 * i as f32 / 48_000.0).sin()).collect();
+    let y = run_engine(&host, &shared, &input);
+    view.tick(&host);
+    let [r_in, r_gr, r_out] = view.readouts();
+    assert!((r_in - peak_db(&input)).abs() < 0.1, "IN {r_in} against {}", peak_db(&input));
+    assert!((r_out - peak_db(&y)).abs() < 0.1, "OUT {r_out} against {}", peak_db(&y));
+    // The settled reduction, measured on the audio over the last 100 ms.
+    let tail = 48_000 - 4800..48_000;
+    let measured = peak_db(&y[tail.clone()]) - peak_db(&input[tail]);
+    assert!(measured < -8.0, "it compresses: {measured}");
+    assert!((r_gr - measured).abs() < 0.1, "GR {r_gr} against measured {measured}");
+}
+
+#[test]
+fn the_readouts_dash_in_silence_and_show_lift_signed() {
+    let (mut view, host, shared) = setup();
+    view.tick(&host);
+    let [r_in, r_gr, r_out] = view.readouts();
+    assert!(r_in == f32::NEG_INFINITY && r_out == f32::NEG_INFINITY && r_gr == 0.0, "{r_in} {r_gr} {r_out}");
+    // An upward compressor under −30 dB lifts a −40 dB tone: GR reads positive.
+    host.set_plain("auto_makeup", 0.0);
+    host.set_plain(&stage_id(0, S_QUAD.id), 2.0);
+    host.set_plain(&stage_id(0, S_THRESH.id), -30.0);
+    host.set_plain(&stage_id(0, "det"), 0.0);
+    let amp = 10f32.powf(-40.0 / 20.0);
+    let input: Vec<f32> = (0..48_000).map(|i| amp * (std::f32::consts::TAU * 1000.0 * i as f32 / 48_000.0).sin()).collect();
+    let y = run_engine(&host, &shared, &input);
+    view.tick(&host);
+    let tail = 48_000 - 4800..48_000;
+    let measured = peak_db(&y[tail.clone()]) - peak_db(&input[tail]);
+    let gr = view.readouts()[1];
+    assert!(measured > 3.0 && (gr - measured).abs() < 0.1, "GR {gr} against measured {measured}");
+}

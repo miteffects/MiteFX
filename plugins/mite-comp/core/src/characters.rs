@@ -139,8 +139,8 @@ mod tests {
     fn older_indices_keep_their_characters() {
         assert_eq!(&NAMES[..7], &mite_dsp::dynamics::CHARACTERS[..]);
         assert_eq!(CUSTOM, 6);
-        for i in 0..CUSTOM {
-            assert_eq!(built_in(i), Some(STYLES[i]));
+        for (i, style) in STYLES.iter().enumerate() {
+            assert_eq!(built_in(i), Some(*style));
         }
         assert_eq!(built_in(CUSTOM), None);
         assert_eq!(built_in(99), Some(MASTERING), "an index past the end is the last Character");

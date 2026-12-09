@@ -122,7 +122,14 @@ const PULL_INF: f64 = 160.0;
 const STRIP_TOP: f64 = DISPLAY_TOP + 420.0;
 const STRIP_H: f64 = 176.0;
 const METER_TOP: f64 = DISPLAY_TOP + 20.0;
-const METER_BOTTOM: f64 = DISPLAY_TOP + 592.0;
+const METER_BOTTOM: f64 = DISPLAY_TOP + 574.0;
+/// The meters' names, and under them their readouts (text tops).
+const METER_LABEL_Y: f64 = DISPLAY_TOP + 579.0;
+const READOUT_Y: f64 = DISPLAY_TOP + 593.0;
+/// The readouts' columns (centres) under the IN, GR and OUT wells.
+const READOUT_X: [f64; 3] = [1204.0, 1230.0, 1256.0];
+/// A readout holds its peak this long, then follows the meter, s.
+const READOUT_HOLD_S: f32 = 1.5;
 /// Meter release (tokens.json `meter.releaseDbPerSec`).
 const METER_RELEASE_DB_S: f32 = 20.0;
 
@@ -426,6 +433,11 @@ pub struct CompView {
     history: VecDeque<[f32; record::WIDTH]>,
     seen: usize,
     meters: [f32; 6],
+    /// The highest lift (upward stages) with the meters' ballistics, dB.
+    lift_meter: f32,
+    /// The numbers under the meters: IN, GR, OUT (user, 2026-12-09: "we have no amount
+    /// indication there").
+    readouts: [Readout; 3],
     /// When records last arrived (the history scrolls with the clock from there).
     last_fresh: Instant,
     last_tick: Instant,
@@ -487,6 +499,8 @@ impl CompView {
             history: VecDeque::with_capacity(crate::dsp::HISTORY_RECORDS),
             seen: 0,
             meters: [-150.0, -150.0, 0.0, 0.0, -150.0, -150.0],
+            lift_meter: 0.0,
+            readouts: [Readout::new(-150.0), Readout::new(0.0), Readout::new(-150.0)],
             last_fresh: Instant::now(),
             last_tick: Instant::now(),
             ticks: 0,
@@ -1262,6 +1276,12 @@ impl CompView {
         }
     }
 
+    /// The readouts under the meters as shown: IN and OUT peaks (dBFS, −∞ in silence) and the
+    /// gain change (dB: cut negative, lift positive).
+    pub fn readouts(&self) -> [f32; 3] {
+        std::array::from_fn(|i| self.readouts[i].value())
+    }
+
     fn draw_meters(&self, cx: &mut DrawCx<'_>) {
         let theme = cx.theme;
         let wells = [1194.0, 1220.0, 1246.0];
@@ -1298,8 +1318,15 @@ impl CompView {
             let y = gr_y(-Self::plain(cx.host, TARGET_GR.id));
             cx.scene.stroke(&Stroke::new(2.0), Affine::IDENTITY, theme.gain_reduction, None, &Line::new((1218.0, y), (1242.0, y)));
         }
-        for (x, t) in [(1190.0, "IN"), (1216.0, "GR"), (1242.0, "OUT")] {
-            cx.text.draw(cx.scene, t, x + 14.0, DISPLAY_TOP + 596.0, TextStyle::LABEL.sized(9.0), theme.text_lo, Align::Center);
+        for (x, t) in READOUT_X.into_iter().zip(["IN", "GR", "OUT"]) {
+            cx.text.draw(cx.scene, t, x, METER_LABEL_Y, TextStyle::LABEL.sized(9.0), theme.text_lo, Align::Center);
+        }
+        // The readouts: each meter's peak, held (click one to let it go).
+        let number = TextStyle { tabular: true, ..TextStyle::BODY.sized(9.0).weighted(700.0) };
+        for (i, r) in self.readouts.iter().enumerate() {
+            let hot = self.pointer.is_some_and(|p| readout_hit(i).contains(p));
+            let ink = if r.text == "—" { theme.text_lo } else if hot { theme.text_strong } else { theme.text_hi };
+            cx.text.draw(cx.scene, &r.text, READOUT_X[i], READOUT_Y, number, ink, Align::Center);
         }
         if split {
             let ms = Self::index(cx.host, STEREO.id) == 1;
@@ -2033,6 +2060,12 @@ impl CompView {
                 }
             }
         }
+        if let UiEvent::PointerDown { pos, button: MouseButton::Left, .. } = *event {
+            if let Some(i) = (0..3).position(|i| readout_hit(i).contains(pos)) {
+                self.readouts[i].release();
+                return true;
+            }
+        }
         let stages = Self::stages(host);
         match *event {
             UiEvent::PointerMove { pos, mods } => {
@@ -2478,11 +2511,20 @@ impl View for CompView {
         self.last_tick = Instant::now();
         let mut fresh = false;
         let history = &mut self.history;
+        // The meters' targets: the peaks of every record since the last tick (IN L/R, cut A/B,
+        // OUT L/R, lift), so no slice's peak is missed between frames.
+        let mut peaks = [-150.0f32, -150.0, 0.0, 0.0, -150.0, -150.0, 0.0];
         self.shared.history.read_since(&mut self.seen, |r| {
             if history.len() == crate::dsp::HISTORY_RECORDS {
                 history.pop_front();
             }
             history.push_back(*r);
+            for c in 0..2 {
+                peaks[c] = peaks[c].max(r[record::IN + c]);
+                peaks[2 + c] = peaks[2 + c].min(r[record::CUT + c]);
+                peaks[4 + c] = peaks[4 + c].max(r[record::OUT + c]);
+                peaks[6] = peaks[6].max(r[record::LIFT + c]);
+            }
             fresh = true;
         });
         if fresh {
@@ -2517,17 +2559,113 @@ impl View for CompView {
         }
         set_headroom(self.headroom);
         let moved = moved || self.headroom != before;
-        // Meters: instant attack, 20 dB/s release (GR returns at the same speed).
-        if let Some(r) = self.history.back().copied() {
-            let targets = [r[record::IN], r[record::IN + 1], r[record::CUT], r[record::CUT + 1], r[record::OUT], r[record::OUT + 1]];
-            for (i, (m, t)) in self.meters.iter_mut().zip(targets).enumerate() {
-                let fall = METER_RELEASE_DB_S * dt;
-                *m = if i == 2 || i == 3 { if t < *m { t } else { (*m + fall).min(t) } } else if t > *m { t } else { (*m - fall).max(t) };
+        // Meters: instant attack, 20 dB/s release (GR returns at the same speed). With no new
+        // record they fall towards the last one.
+        let fall = METER_RELEASE_DB_S * dt;
+        if !fresh {
+            if let Some(r) = self.history.back() {
+                peaks = [r[record::IN], r[record::IN + 1], r[record::CUT], r[record::CUT + 1], r[record::OUT], r[record::OUT + 1], r[record::LIFT].max(r[record::LIFT + 1])];
             }
         }
+        if fresh || !self.history.is_empty() {
+            for (i, (m, t)) in self.meters.iter_mut().zip(peaks).enumerate() {
+                *m = if i == 2 || i == 3 { if t < *m { t } else { (*m + fall).min(t) } } else if t > *m { t } else { (*m - fall).max(t) };
+            }
+            let t = peaks[6];
+            self.lift_meter = if t > self.lift_meter { t } else { (self.lift_meter - fall).max(t) };
+        }
+        let split = Self::link_split(host);
+        let (cut, lift) = (if split { self.meters[2].min(self.meters[3]) } else { self.meters[2] }, self.lift_meter);
+        self.readouts[0].follow(self.meters[0].max(self.meters[1]), dt, Readout::level);
+        self.readouts[1].follow_gain(cut, lift, dt);
+        self.readouts[2].follow(self.meters[4].max(self.meters[5]), dt, Readout::level);
         // While audio flows the history scrolls every frame; when it stops, the meters fall.
         let flowing = self.last_fresh.elapsed().as_secs_f32() < 0.25;
-        fresh || flowing || moved || self.drag.is_some() || self.meters.iter().enumerate().any(|(i, &m)| if i == 2 || i == 3 { m < -0.01 } else { m > -149.0 })
+        // Every readout's flag is taken (not just the first set one).
+        let mut readouts_moved = false;
+        for r in &mut self.readouts {
+            readouts_moved |= std::mem::take(&mut r.changed);
+        }
+        fresh || flowing || moved || readouts_moved || self.drag.is_some() || self.lift_meter > 0.01 || self.meters.iter().enumerate().any(|(i, &m)| if i == 2 || i == 3 { m < -0.01 } else { m > -149.0 })
+    }
+}
+
+/// Where readout `i` (IN, GR, OUT) answers a click.
+fn readout_hit(i: usize) -> Rect {
+    Rect::new(READOUT_X[i] - 13.0, READOUT_Y - 3.0, READOUT_X[i] + 13.0, READOUT_Y + 15.0)
+}
+
+/// A number under a meter: the meter's peak, held for [`READOUT_HOLD_S`], then following the
+/// meter (so it reads what the bar showed at its highest, never an estimate of its own). Its text
+/// is written only when the tenth shown changes, into a string that keeps its capacity.
+struct Readout {
+    /// The value shown, dB.
+    held: f32,
+    /// Time since the hold was last renewed, s.
+    since: f32,
+    /// The tenths the text shows (`i32::MIN` for the dash).
+    tenths: i32,
+    text: String,
+    /// The text changed since the last frame asked.
+    changed: bool,
+}
+
+impl Readout {
+    fn new(value: f32) -> Self {
+        let mut r = Self { held: value, since: 0.0, tenths: i32::MAX, text: String::with_capacity(16), changed: false };
+        r.write(value, true);
+        r
+    }
+
+    /// A level, dBFS: higher is the peak (silence reads as a dash).
+    fn level(new: f32, held: f32) -> bool {
+        new >= held
+    }
+
+    /// Follows meter value `v` (`higher`: whether `v` beats the held value).
+    fn follow(&mut self, v: f32, dt: f32, higher: fn(f32, f32) -> bool) {
+        self.since += dt;
+        if higher(v, self.held) || self.since >= READOUT_HOLD_S {
+            if higher(v, self.held) {
+                self.since = 0.0;
+            }
+            self.held = v;
+        }
+        self.write(self.held, v <= -119.0 && self.held <= -119.0);
+    }
+
+    /// The GR readout: the deeper of the cut (negative) and the lift (positive), signed.
+    fn follow_gain(&mut self, cut: f32, lift: f32, dt: f32) {
+        let v = if lift > -cut { lift } else { cut };
+        self.follow(v, dt, |new, held| new.abs() >= held.abs());
+    }
+
+    /// Lets the hold go: the meter's value now.
+    fn release(&mut self) {
+        self.since = READOUT_HOLD_S;
+    }
+
+    fn write(&mut self, v: f32, silent: bool) {
+        use std::fmt::Write;
+        let tenths = if silent { i32::MIN } else { (v * 10.0).round() as i32 };
+        if tenths == self.tenths {
+            return;
+        }
+        self.tenths = tenths;
+        self.changed = true;
+        self.text.clear();
+        if silent {
+            self.text.push('—');
+        } else {
+            let sign = if tenths < 0 { "−" } else if tenths > 0 { "+" } else { "" };
+            let a = tenths.unsigned_abs();
+            let _ = write!(self.text, "{sign}{}.{}", a / 10, a % 10);
+        }
+    }
+
+    /// The value shown, dB (silence: −∞).
+    fn value(&self) -> f32 {
+        if self.tenths == i32::MIN { f32::NEG_INFINITY } else { self.held }
     }
 }
 
