@@ -434,7 +434,8 @@ pub struct CompView {
     seen: usize,
     meters: [f32; 6],
     /// The highest lift (upward stages) with the meters' ballistics, dB.
-    lift_meter: f32,
+    /// The highest lift (upward stages) per channel, with the meters' ballistics, dB.
+    lifts: [f32; 2],
     /// The numbers under the meters: IN, GR, OUT (user, 2026-12-09: "we have no amount
     /// indication there").
     readouts: [Readout; 3],
@@ -499,7 +500,7 @@ impl CompView {
             history: VecDeque::with_capacity(crate::dsp::HISTORY_RECORDS),
             seen: 0,
             meters: [-150.0, -150.0, 0.0, 0.0, -150.0, -150.0],
-            lift_meter: 0.0,
+            lifts: [0.0; 2],
             readouts: [Readout::new(-150.0), Readout::new(0.0), Readout::new(-150.0)],
             last_fresh: Instant::now(),
             last_tick: Instant::now(),
@@ -1287,6 +1288,17 @@ impl CompView {
         std::array::from_fn(|i| self.readouts[i].value())
     }
 
+    /// What the GR meter's two columns draw: (cut, lift) each, dB. Linked, both show the first
+    /// channel's cut and the higher lift (the channels move together).
+    pub fn gr_bars(&self, host: &dyn ParamHost) -> [(f32, f32); 2] {
+        if Self::link_split(host) {
+            [(self.meters[2], self.lifts[0]), (self.meters[3], self.lifts[1])]
+        } else {
+            let lift = self.lifts[0].max(self.lifts[1]);
+            [(self.meters[2], lift); 2]
+        }
+    }
+
     fn draw_meters(&self, cx: &mut DrawCx<'_>) {
         let theme = cx.theme;
         let wells = [1194.0, 1220.0, 1246.0];
@@ -1301,14 +1313,22 @@ impl CompView {
         let level_y = |db: f32| bottom - ((f64::from(db) + range).clamp(0.0, range + head) / (range + head) * span / 4.0).round() * 4.0;
         let gr_y = |g: f32| top + (f64::from(-g).clamp(0.0, range + head) / (range + head) * span).min(span);
         let split = Self::link_split(cx.host);
+        let gr = self.gr_bars(cx.host);
+        // Lift (upward stages) rises from the GR well's foot, in the history's lift colour, at
+        // the same dB per pixel as the cut hanging from its top.
+        let lift_y = |l: f32| bottom - (f64::from(l).clamp(0.0, range + head) / (range + head) * span).min(span);
         for (i, x) in [1199.0, 1209.0, 1225.0, 1235.0, 1251.0, 1261.0].into_iter().enumerate() {
             cx.scene.stroke(&seg, Affine::IDENTITY, theme.meter_off, None, &Line::new((x, top), (x, bottom)));
             let v = self.meters[i];
             let (line, color) = match i {
                 0 | 1 => (Line::new((x, bottom), (x, level_y(v))), theme.spectrum_pre),
                 2 | 3 => {
-                    let g = if split || i == 2 { v } else { self.meters[2] };
-                    (Line::new((x, top), (x, gr_y(g))), theme.gain_reduction)
+                    let lift = Line::new((x, bottom), (x, lift_y(gr[i - 2].1)));
+                    if (lift.p1.y - lift.p0.y).abs() >= 2.0 {
+                        cx.scene.stroke(&seg, Affine::IDENTITY, theme.gain_up, None, &lift);
+                        cx.glow().stroke(&Stroke::new(8.0), Affine::IDENTITY, theme.gain_up.multiply_alpha(0.3), None, &lift);
+                    }
+                    (Line::new((x, top), (x, gr_y(gr[i - 2].0))), theme.gain_reduction)
                 }
                 _ => (Line::new((x, bottom), (x, level_y(v))), if Self::on(cx.host, LISTEN.id) { theme.sidechain } else { theme.curve }),
             };
@@ -2518,7 +2538,7 @@ impl View for CompView {
         let history = &mut self.history;
         // The meters' targets: the peaks of every record since the last tick (IN L/R, cut A/B,
         // OUT L/R, lift), so no slice's peak is missed between frames.
-        let mut peaks = [-150.0f32, -150.0, 0.0, 0.0, -150.0, -150.0, 0.0];
+        let mut peaks = [-150.0f32, -150.0, 0.0, 0.0, -150.0, -150.0, 0.0, 0.0];
         self.shared.history.read_since(&mut self.seen, |r| {
             if history.len() == crate::dsp::HISTORY_RECORDS {
                 history.pop_front();
@@ -2528,7 +2548,7 @@ impl View for CompView {
                 peaks[c] = peaks[c].max(r[record::IN + c]);
                 peaks[2 + c] = peaks[2 + c].min(r[record::CUT + c]);
                 peaks[4 + c] = peaks[4 + c].max(r[record::OUT + c]);
-                peaks[6] = peaks[6].max(r[record::LIFT + c]);
+                peaks[6 + c] = peaks[6 + c].max(r[record::LIFT + c]);
             }
             fresh = true;
         });
@@ -2569,18 +2589,20 @@ impl View for CompView {
         let fall = METER_RELEASE_DB_S * dt;
         if !fresh {
             if let Some(r) = self.history.back() {
-                peaks = [r[record::IN], r[record::IN + 1], r[record::CUT], r[record::CUT + 1], r[record::OUT], r[record::OUT + 1], r[record::LIFT].max(r[record::LIFT + 1])];
+                peaks = [r[record::IN], r[record::IN + 1], r[record::CUT], r[record::CUT + 1], r[record::OUT], r[record::OUT + 1], r[record::LIFT], r[record::LIFT + 1]];
             }
         }
         if fresh || !self.history.is_empty() {
             for (i, (m, t)) in self.meters.iter_mut().zip(peaks).enumerate() {
                 *m = if i == 2 || i == 3 { if t < *m { t } else { (*m + fall).min(t) } } else if t > *m { t } else { (*m - fall).max(t) };
             }
-            let t = peaks[6];
-            self.lift_meter = if t > self.lift_meter { t } else { (self.lift_meter - fall).max(t) };
+            for (l, t) in self.lifts.iter_mut().zip([peaks[6], peaks[7]]) {
+                *l = if t > *l { t } else { (*l - fall).max(t) };
+            }
         }
-        let split = Self::link_split(host);
-        let (cut, lift) = (if split { self.meters[2].min(self.meters[3]) } else { self.meters[2] }, self.lift_meter);
+        // The GR readout: the deepest cut and the highest lift its bars draw.
+        let bars = self.gr_bars(host);
+        let (cut, lift) = (bars[0].0.min(bars[1].0), bars[0].1.max(bars[1].1));
         self.readouts[0].follow(self.meters[0].max(self.meters[1]), dt, Readout::level);
         self.readouts[1].follow_gain(cut, lift, dt);
         self.readouts[2].follow(self.meters[4].max(self.meters[5]), dt, Readout::level);
@@ -2591,7 +2613,7 @@ impl View for CompView {
         for r in &mut self.readouts {
             readouts_moved |= std::mem::take(&mut r.changed);
         }
-        fresh || flowing || moved || readouts_moved || self.drag.is_some() || self.lift_meter > 0.01 || self.meters.iter().enumerate().any(|(i, &m)| if i == 2 || i == 3 { m < -0.01 } else { m > -149.0 })
+        fresh || flowing || moved || readouts_moved || self.drag.is_some() || self.lifts.iter().any(|&l| l > 0.01) || self.meters.iter().enumerate().any(|(i, &m)| if i == 2 || i == 3 { m < -0.01 } else { m > -149.0 })
     }
 }
 

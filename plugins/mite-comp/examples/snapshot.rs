@@ -4,7 +4,7 @@
 //!     cargo run -p mite_comp --example snapshot -- out.png [scale] [dark|light|hc|cb]
 //!
 //! SNAPSHOT_VARIANT picks the state, as the design's `variant` prop: default, stages, auto-release,
-//! stage-selected, create, character, custom, smart, sidechain, listen, stereo, lookahead, delta,
+//! stage-selected, upward, create, character, custom, smart, sidechain, listen, stereo, lookahead, delta,
 //! empty, presets, menu. SNAPSHOT_THRESHOLD=-30 moves the default stage's threshold.
 
 use std::sync::Arc;
@@ -78,6 +78,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut stages = [Stage::default(); STAGES];
     if v("stages") || v("stage-selected") {
         stages[..4].copy_from_slice(&[LEVELLER, GATE, COMP, LIMIT]);
+    } else if v("upward") {
+        // One leveller only: the GR meter and its readout show lift.
+        stages[0] = Stage { range_db: 24.0, ..LEVELLER };
     } else if !v("empty") {
         stages[0] = COMP;
         // SNAPSHOT_THRESHOLD moves the one stage's threshold (dB).
@@ -153,8 +156,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         shared.display_range.store(r);
     }
     let mut view = CompView::new(shared.clone());
-    // Let the range glide in as it would live (~0.5 s of ticks).
-    for _ in 0..50 {
+    // Let the range glide in as it would live (~0.5 s of ticks; SNAPSHOT_TICKS sets how many 10 ms
+    // ticks: fewer leaves the meters nearer the signal's end, as they are while audio flows).
+    let ticks = std::env::var("SNAPSHOT_TICKS").ok().and_then(|v| v.parse().ok()).unwrap_or(50);
+    for _ in 0..ticks {
         view.tick(&host);
         std::thread::sleep(std::time::Duration::from_millis(10));
     }

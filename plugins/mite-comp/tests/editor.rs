@@ -410,4 +410,8 @@ fn the_readouts_dash_in_silence_and_show_lift_signed() {
     let measured = peak_db(&y[tail.clone()]) - peak_db(&input[tail]);
     let gr = view.readouts()[1];
     assert!(measured > 3.0 && (gr - measured).abs() < 0.1, "GR {gr} against measured {measured}");
+    // The GR meter draws that lift too: both columns' bars hold what the number says.
+    for (cut, lift) in view.gr_bars(&host) {
+        assert!(cut > -0.05 && (lift - gr).abs() < 0.05, "bar cut {cut} lift {lift} against GR {gr}");
+    }
 }
