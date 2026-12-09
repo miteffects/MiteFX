@@ -121,13 +121,19 @@ const PULL_INF: f64 = 160.0;
 /// Stage strip under the square, and the meters.
 const STRIP_TOP: f64 = DISPLAY_TOP + 420.0;
 const STRIP_H: f64 = 176.0;
+/// The IN, GR and OUT wells (left edges, 20 px wide), 30 px apart so the readouts under them
+/// have room for their widest text.
+const WELLS: [f64; 3] = [1186.0, 1216.0, 1246.0];
 const METER_TOP: f64 = DISPLAY_TOP + 20.0;
 const METER_BOTTOM: f64 = DISPLAY_TOP + 574.0;
 /// The meters' names, and under them their readouts (text tops).
 const METER_LABEL_Y: f64 = DISPLAY_TOP + 579.0;
 const READOUT_Y: f64 = DISPLAY_TOP + 593.0;
 /// The readouts' columns (centres) under the IN, GR and OUT wells.
-const READOUT_X: [f64; 3] = [1204.0, 1230.0, 1256.0];
+const READOUT_X: [f64; 3] = [WELLS[0] + 10.0, WELLS[1] + 10.0, WELLS[2] + 10.0];
+/// A level readout under this reads as silence (a dash): far under the bars' deepest scale
+/// (−60 dB), and it keeps the text to five characters.
+const READOUT_FLOOR_DB: f32 = -99.95;
 /// A readout holds its peak this long, then follows the meter, s.
 const READOUT_HOLD_S: f32 = 1.5;
 /// Meter release (tokens.json `meter.releaseDbPerSec`).
@@ -501,7 +507,7 @@ impl CompView {
             seen: 0,
             meters: [-150.0, -150.0, 0.0, 0.0, -150.0, -150.0],
             lifts: [0.0; 2],
-            readouts: [Readout::new(-150.0), Readout::new(0.0), Readout::new(-150.0)],
+            readouts: [Readout::new(-150.0, READOUT_FLOOR_DB), Readout::new(0.0, f32::NEG_INFINITY), Readout::new(-150.0, READOUT_FLOOR_DB)],
             last_fresh: Instant::now(),
             last_tick: Instant::now(),
             ticks: 0,
@@ -872,9 +878,14 @@ impl CompView {
         let theme = cx.theme;
         let lane = history_lane();
         lane.draw_grid(cx, self.range_target, headroom() as f32, lv_y);
-        let cols = lane.columns(&self.history, self.seen, self.since_fresh());
+        let mut cols = lane.columns(&self.history, self.seen, self.since_fresh());
         if cols.len() < 2 {
             return;
+        }
+        // The newest column holds on to the history's edge, where the clip cuts every trace
+        // straight (it ended in mid-air a few pixels short, poking out beside the grips).
+        if let Some(&last) = cols.last() {
+            cols.push(history::Column { x: lane.x0 + lane.width + 2.0, ..last });
         }
         type Col = history::Column<{ record::WIDTH }>;
         let delta = Self::on(cx.host, DELTA.id);
@@ -1301,8 +1312,7 @@ impl CompView {
 
     fn draw_meters(&self, cx: &mut DrawCx<'_>) {
         let theme = cx.theme;
-        let wells = [1194.0, 1220.0, 1246.0];
-        for x in wells {
+        for x in WELLS {
             panel(cx.scene, RoundedRect::new(x, METER_TOP, x + 20.0, METER_BOTTOM, 3.0), theme.meter_well, theme.well_border);
         }
         let seg = Stroke::new(8.0).with_dashes(0.0, [2.0, 2.0]);
@@ -1317,7 +1327,7 @@ impl CompView {
         // Lift (upward stages) rises from the GR well's foot, in the history's lift colour, at
         // the same dB per pixel as the cut hanging from its top.
         let lift_y = |l: f32| bottom - (f64::from(l).clamp(0.0, range + head) / (range + head) * span).min(span);
-        for (i, x) in [1199.0, 1209.0, 1225.0, 1235.0, 1251.0, 1261.0].into_iter().enumerate() {
+        for (i, x) in WELLS.iter().flat_map(|&w| [w + 5.0, w + 15.0]).enumerate() {
             cx.scene.stroke(&seg, Affine::IDENTITY, theme.meter_off, None, &Line::new((x, top), (x, bottom)));
             let v = self.meters[i];
             let (line, color) = match i {
@@ -1341,13 +1351,13 @@ impl CompView {
         }
         if Self::smart(cx.host).tracks_threshold() {
             let y = gr_y(-Self::plain(cx.host, TARGET_GR.id));
-            cx.scene.stroke(&Stroke::new(2.0), Affine::IDENTITY, theme.gain_reduction, None, &Line::new((1218.0, y), (1242.0, y)));
+            cx.scene.stroke(&Stroke::new(2.0), Affine::IDENTITY, theme.gain_reduction, None, &Line::new((WELLS[1] - 2.0, y), (WELLS[1] + 22.0, y)));
         }
         for (x, t) in READOUT_X.into_iter().zip(["IN", "GR", "OUT"]) {
             cx.text.draw(cx.scene, t, x, METER_LABEL_Y, TextStyle::LABEL.sized(9.0), theme.text_lo, Align::Center);
         }
         // The readouts: each meter's peak, held (click one to let it go).
-        let number = TextStyle { tabular: true, ..TextStyle::BODY.sized(9.0).weighted(700.0) };
+        let number = TextStyle { tabular: true, ..TextStyle::BODY.sized(8.5).weighted(700.0) };
         for (i, r) in self.readouts.iter().enumerate() {
             let hot = self.pointer.is_some_and(|p| readout_hit(i).contains(p));
             let ink = if r.text == "—" { theme.text_lo } else if hot { theme.text_strong } else { theme.text_hi };
@@ -1356,8 +1366,8 @@ impl CompView {
         if split {
             let ms = Self::index(cx.host, STEREO.id) == 1;
             let (a, b) = if ms { (glyph::MS, glyph::MS) } else { (glyph::LR, glyph::LR) };
-            draw_glyph(cx.scene, a, Point::new(1226.0, DISPLAY_TOP + 12.0), 11.0, theme.text_mid, 1.3);
-            draw_glyph(cx.scene, b, Point::new(1236.0, DISPLAY_TOP + 12.0), 11.0, theme.text_mid.multiply_alpha(0.6), 1.3);
+            draw_glyph(cx.scene, a, Point::new(WELLS[1] + 5.0, DISPLAY_TOP + 12.0), 11.0, theme.text_mid, 1.3);
+            draw_glyph(cx.scene, b, Point::new(WELLS[1] + 15.0, DISPLAY_TOP + 12.0), 11.0, theme.text_mid.multiply_alpha(0.6), 1.3);
         }
     }
 
@@ -2482,9 +2492,17 @@ impl View for CompView {
         if let Some(h) = hole {
             cx.begin_glow_hole(h);
         }
+        // Nor under the threshold grips: the history's glow showed through the pills.
+        let grips: Vec<RoundedRect> = Self::ranked(&stages).into_iter().map(|slot| RoundedRect::from_rect(Self::grip_rect(&stages, slot, self.offset()), 11.0)).collect();
+        for g in &grips {
+            cx.begin_glow_hole(*g);
+        }
         cx.begin_clip(&hist_rect());
         self.draw_history(cx, &stages);
         cx.end_clip();
+        for _ in &grips {
+            cx.end_glow_hole();
+        }
         cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, theme.line, None, &Line::new((hist_w() + 0.5, DISPLAY_TOP), (hist_w() + 0.5, HELP_TOP)));
         self.range.draw(cx, self.range_shown);
         self.draw_thresholds(cx, &stages);
@@ -2619,7 +2637,7 @@ impl View for CompView {
 
 /// Where readout `i` (IN, GR, OUT) answers a click.
 fn readout_hit(i: usize) -> Rect {
-    Rect::new(READOUT_X[i] - 13.0, READOUT_Y - 3.0, READOUT_X[i] + 13.0, READOUT_Y + 15.0)
+    Rect::new(READOUT_X[i] - 15.0, READOUT_Y - 3.0, READOUT_X[i] + 15.0, READOUT_Y + 15.0)
 }
 
 /// A number under a meter: the meter's peak, held for [`READOUT_HOLD_S`], then following the
@@ -2635,12 +2653,14 @@ struct Readout {
     text: String,
     /// The text changed since the last frame asked.
     changed: bool,
+    /// Under this the readout shows a dash (levels: [`READOUT_FLOOR_DB`]; GR: never).
+    floor: f32,
 }
 
 impl Readout {
-    fn new(value: f32) -> Self {
-        let mut r = Self { held: value, since: 0.0, tenths: i32::MAX, text: String::with_capacity(16), changed: false };
-        r.write(value, true);
+    fn new(value: f32, floor: f32) -> Self {
+        let mut r = Self { held: value, since: 0.0, tenths: i32::MAX, text: String::with_capacity(16), changed: false, floor };
+        r.write(value, value < floor);
         r
     }
 
@@ -2658,7 +2678,7 @@ impl Readout {
             }
             self.held = v;
         }
-        self.write(self.held, v <= -119.0 && self.held <= -119.0);
+        self.write(self.held, self.held < self.floor);
     }
 
     /// The GR readout: the deeper of the cut (negative) and the lift (positive), signed.
