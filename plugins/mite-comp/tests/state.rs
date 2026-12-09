@@ -27,7 +27,7 @@ fn configured_state() -> Vec<u8> {
         ("s2_thresh", json!({"f32": -20.0})),
         ("s2_ratio", json!({"f32": 3.0})),
         ("s2_attack", json!({"f32": 8.0})),
-        ("character", json!({"i32": 3})),
+        ("character", json!({"i32": 8})),
         ("smart", json!({"i32": 2})),
         ("stereo", json!({"i32": 1})),
         ("link", json!({"f32": 50.0})),
@@ -41,7 +41,7 @@ fn configured_state() -> Vec<u8> {
     }
     let fields = state["fields"].as_object_mut().expect("fields");
     fields.insert("preset".into(), json!("Vocal Leveller"));
-    fields.insert("snapshots".into(), json!(r#"{"active":0,"slots":[null,{"s1_ratio":0.3},null,null]}"#));
+    fields.insert("snapshots".into(), json!(r#"{"active":0,"slots":[null,{"s1_ratio":0.3,"character":0.75},null,null]}"#));
     let bytes = serde_json::to_vec(&state).expect("JSON");
     assert!(plugin.load(&bytes));
     plugin.save()

@@ -12,7 +12,7 @@ names in brackets) and the plugin itself. Ours comes from the code as of the dat
 |---|---|---|
 | Curve | one stage: threshold, ratio (1:1–∞), knee 0–72 dB, range [Dynamics controls] | **up to four stages**, each compress, expand, upward compress or upward expand; knee 0–24 dB, range per stage |
 | Detector | per style | **per stage: Peak, RMS or K-weighted loudness** |
-| Styles / Characters | 14 styles: Clean, Versatile, Smooth, Punch, Upward, TTM, Op-El, Vari-Mu, Classic, Opto, Vocal, Mastering, Bus, Pumping [Style and character] | 6 Characters (Clean, Punch, FET, Opto, Bus, Vari-Mu) **plus Custom** (the six values by hand) |
+| Styles / Characters | 14 styles: Clean, Versatile, Smooth, Punch, Upward, TTM, Op-El, Vari-Mu, Classic, Opto, Vocal, Mastering, Bus, Pumping [Style and character] | 8 Characters (Clean, Mastering, Smooth, Punch, FET, Opto, Bus, Vari-Mu) **plus Custom** (the six values by hand); Vocal is Smart·Vocal, Upward the stages' upward quadrants, Classic's feedback the Topology switch |
 | Saturation | Character: Tube, Diode, Bright; drive; before or after compression [Style and character] | **no** (planned) |
 | Attack, release | 0.005–250 ms; release program-dependent; auto release [Time controls] | 0.05–250 ms; release 5–2500 ms; program dependence per Character |
 | Lookahead, hold | lookahead 0–20 ms with a maximum that sets the latency; hold [Time controls] | lookahead 0–20 ms (the latency follows it); hold |
@@ -36,8 +36,10 @@ names in brackets) and the plugin itself. Ours comes from the code as of the dat
 
 ### Gaps to close (Pro-C 3 has, Mite Comp has not)
 
-In order of impact: Character saturation; oversampling above 4×; more styles (Versatile, Smooth, Upward,
-TTM, Op-El, Classic, Vocal, Mastering, Pumping); a 6-band side chain EQ with every shape and M/S
+In order of impact: Character saturation; oversampling above 4×; more styles: Versatile (its
+behaviour follows the attack time), Pumping (a release shape), Op-El (needs the saturation) and
+TTM (multiband) need engine work; Classic is Opto or Bus with the Feedback topology, Upward the
+stages' upward quadrants, Vocal Smart·Vocal (Smooth and Mastering added 2026-12-09); a 6-band side chain EQ with every shape and M/S
 bands; M>S and S>M stereo modes; input level; mix above 100 %; knee to 72 dB;
 attack down to 0.005 ms; host-tempo and MIDI triggering; loudness meters; compact layout and
 resizing; MIDI learn; instance list; surround. Each is in the roadmap (BLUEPRINT §9).

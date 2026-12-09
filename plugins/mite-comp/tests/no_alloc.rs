@@ -5,7 +5,8 @@
 use assert_no_alloc::assert_no_alloc as process_wrapper;
 use mite_comp::dsp::{record, CompEngine, Output};
 use mite_core::HistoryTap;
-use mite_dsp::dynamics::{CompSettings, Detector, Quadrant, Smart, Stage, STYLES};
+use mite_comp::characters;
+use mite_dsp::dynamics::{CompSettings, Detector, Quadrant, Smart, Stage};
 use mite_dsp::eq::{BandSettings, BandType};
 
 #[test]
@@ -24,7 +25,7 @@ fn engine_process_never_allocates() {
     for i in 0..2400 {
         // Everything switching all along: Characters, Smart, topology, stereo, link, lookahead,
         // the key and its EQ, Listen, solo, and the output stage.
-        s.style = STYLES[(i / 40) % STYLES.len()];
+        s.style = characters::style((i / 40) % characters::NAMES.len(), Default::default);
         s.smart = Smart::from_index((i / 90) % 4);
         s.feedback = (i / 70) % 2 == 1;
         s.mid_side = (i / 110) % 2 == 1;

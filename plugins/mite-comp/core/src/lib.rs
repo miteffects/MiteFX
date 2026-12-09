@@ -1,5 +1,5 @@
 //! Mite Comp: the compressor (BLUEPRINT §6.2). Up to four stages in series on one transfer
-//! curve, seven Characters, Smart modes, a sidechain with its own detector EQ.
+//! curve, nine Characters, Smart modes, a sidechain with its own detector EQ.
 
 use std::sync::Arc;
 
@@ -7,6 +7,7 @@ use mite_core::presets::CurrentPreset;
 use mite_core::snapshots::Snapshots;
 use mite_core::{AtomicF32, HistoryTap};
 
+pub mod characters;
 pub mod dsp;
 pub mod editor;
 pub mod migrate;

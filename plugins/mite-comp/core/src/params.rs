@@ -8,7 +8,9 @@
 use mite_core::presets::CurrentPreset;
 use mite_core::snapshots::Snapshots;
 use mite_core::{BoolSpec, ChoiceSpec, DialCurve, ParamDisplay, ParamScale, ParamSpec};
-use mite_dsp::dynamics::{CompSettings, Detector, Quadrant, Smart, Stage, Style, CHARACTERS, CUSTOM, KEY_BANDS, RATIO_MAX, STAGES, STYLES};
+use mite_dsp::dynamics::{CompSettings, Detector, Quadrant, Smart, Stage, Style, KEY_BANDS, RATIO_MAX, STAGES};
+
+use crate::characters;
 use mite_dsp::eq::{BandSettings, BandType};
 use mite_plugin::{bool_param, choice_param, float_param, float_param_named};
 use nih_plug::prelude::*;
@@ -26,7 +28,9 @@ pub const FOCUS_KEY: &str = "focus";
 ///   (`crate::migrate::v1_to_v2`).
 /// - 3 (2026-11-03): each stage's auto release (`s{N}_auto_rel`, appended; off in older states,
 ///   so they sound as before: `crate::migrate::v2_to_v3` has nothing to do).
-pub const STATE_VERSION: u32 = 3;
+/// - 4 (2026-12-09): Smooth and Mastering appended to the Characters, after Custom (indices keep
+///   their meaning; the snapshots' normalized `character` is rescaled: `crate::migrate::v3_to_v4`).
+pub const STATE_VERSION: u32 = 4;
 
 #[allow(clippy::too_many_arguments)] // one line per parameter reads best
 const fn spec(id: &'static str, name: &'static str, unit: &'static str, min: f32, max: f32, default: f32, scale: ParamScale, decimals: u8, wheel: (f32, f32), display: ParamDisplay) -> ParamSpec {
@@ -35,7 +39,7 @@ const fn spec(id: &'static str, name: &'static str, unit: &'static str, min: f32
 
 // ---- Character ----------------------------------------------------------------------------
 
-pub const CHARACTER: ChoiceSpec = ChoiceSpec { id: "character", name: "Character", choices: &CHARACTERS, default: 0 };
+pub const CHARACTER: ChoiceSpec = ChoiceSpec { id: "character", name: "Character", choices: &characters::NAMES, default: 0 };
 /// Custom character: the six values every Character is made of (defaults are Clean's).
 pub const C_ATTACK: ParamSpec = spec("c_attack", "Custom Attack", "×", 0.1, 4.0, 1.0, ParamScale::Log, 2, (0.25, 1.0 / 16.0), ParamDisplay::Number);
 pub const C_RELEASE: ParamSpec = spec("c_release", "Custom Release", "×", 0.1, 4.0, 1.0, ParamScale::Log, 2, (0.25, 1.0 / 16.0), ParamDisplay::Number);
@@ -381,12 +385,7 @@ pub fn comp_settings(p: impl Fn(&str) -> f32) -> CompSettings {
         let v = |what: &str| p(&format!("k{}_{what}", i + 1));
         BandSettings { enabled: on(v("on")), kind: BandType::from_index(index(v("type"))), freq: f64::from(v("freq")), gain_db: f64::from(v("gain")), q: f64::from(v("q")), ..BandSettings::default() }
     };
-    let character = index(p(CHARACTER.id)).min(CUSTOM);
-    let style = if character < CUSTOM {
-        STYLES[character]
-    } else {
-        Style { attack: p(C_ATTACK.id), release: p(C_RELEASE.id), drive_db: p(C_DRIVE.id), slow_tail: p(C_TAIL.id) / 100.0, program: p(C_PROGRAM.id) / 100.0, ratio_bend: p(C_BEND.id) / 100.0 }
-    };
+    let style = characters::style(index(p(CHARACTER.id)), || Style { attack: p(C_ATTACK.id), release: p(C_RELEASE.id), drive_db: p(C_DRIVE.id), slow_tail: p(C_TAIL.id) / 100.0, program: p(C_PROGRAM.id) / 100.0, ratio_bend: p(C_BEND.id) / 100.0 });
     let stages: [Stage; STAGES] = std::array::from_fn(stage);
     let solo = (0..STAGES).position(|i| on(p(&format!("s{}_solo", i + 1))) && stages[i].on);
     CompSettings {
@@ -415,18 +414,15 @@ impl CompParams {
     /// The Character in force: a built-in one, or Custom's six values. `audition`, when set, is
     /// a Character being tried from the menu (it never touches the parameter).
     pub fn style(&self, audition: Option<usize>) -> Style {
-        let index = audition.unwrap_or(self.character.value().max(0) as usize).min(CUSTOM);
-        if index < CUSTOM {
-            return STYLES[index];
-        }
-        Style {
+        let index = audition.unwrap_or(self.character.value().max(0) as usize);
+        characters::style(index, || Style {
             attack: self.c_attack.value(),
             release: self.c_release.value(),
             drive_db: self.c_drive.value(),
             slow_tail: self.c_tail.value() / 100.0,
             program: self.c_program.value() / 100.0,
             ratio_bend: self.c_bend.value() / 100.0,
-        }
+        })
     }
 
     pub fn settings(&self, audition: Option<usize>) -> CompSettings {

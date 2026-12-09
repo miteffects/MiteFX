@@ -1,4 +1,4 @@
-character | choice | Clean, Punch, FET, Opto, Bus, Vari-Mu, Custom | 0
+character | choice | Clean, Punch, FET, Opto, Bus, Vari-Mu, Custom, Smooth, Mastering | 0
 c_attack | × | 0.1 | 4 | 1 | Log
 c_release | × | 0.1 | 4 | 1 | Log
 c_drive | dB | -6 | 12 | 0 | Linear

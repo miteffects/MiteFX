@@ -76,6 +76,33 @@ fn lift_snapshots(json: &str) -> Option<String> {
 /// as off, so the state sounds as it did: nothing to change.
 pub fn v2_to_v3(_state: &mut PluginState) {}
 
+/// State 3 → 4 (2026-12-09): Smooth and Mastering appended to the Characters, after Custom. The
+/// parameter is stored as its index, which keeps its meaning; the snapshots store it normalized
+/// (index / 6, now index / 8), so every slot's `character` is rescaled (unchanged, a Custom
+/// snapshot would come back as Smooth).
+pub fn v3_to_v4(state: &mut PluginState) {
+    rescale_snapshot_choices(state, &[crate::params::CHARACTER.id], 7, crate::characters::NAMES.len());
+}
+
+/// Every snapshot slot's normalized choice `ids`, from `old` choices to `new` (the same index).
+fn rescale_snapshot_choices(state: &mut PluginState, ids: &[&str], old: usize, new: usize) {
+    let Some(json) = state.fields.get_mut(mite_plugin::state::SNAPSHOTS_KEY) else { return };
+    let Ok(mut snaps) = serde_json::from_str::<serde_json::Value>(json) else { return };
+    let Some(slots) = snaps.get_mut("slots").and_then(serde_json::Value::as_array_mut) else { return };
+    for slot in slots.iter_mut() {
+        let Some(values) = slot.as_object_mut() else { continue };
+        for &id in ids {
+            if let Some(n) = values.get(id).and_then(serde_json::Value::as_f64) {
+                let index = (n * (old - 1) as f64).round().clamp(0.0, (old - 1) as f64);
+                values.insert(id.to_owned(), (index / (new - 1) as f64).into());
+            }
+        }
+    }
+    if let Ok(out) = serde_json::to_string(&snaps) {
+        *json = out;
+    }
+}
+
 /// Version 2's (threshold, knee) per stage: the input level where each of version 1's stages
 /// started acting, and the width of input its knee spanned (its knee over the slope of the
 /// stages below it there). Stages that are off keep theirs.
@@ -195,6 +222,21 @@ mod tests {
             }
             assert!((curve_db(&v2, x, 0.0) - level).abs() < 0.01, "at {x}: {} vs {level}", curve_db(&v2, x, 0.0));
         }
+    }
+
+    #[test]
+    fn version_3_snapshots_keep_their_characters() {
+        use crate::characters::{CUSTOM, NAMES};
+        // Slot A: Opto (3 / 6), slot C: Custom (6 / 6), slot B holds no Character.
+        let json = r#"{"active":0,"slots":[{"character":0.5,"s1_ratio":0.3},{"s1_ratio":0.2},{"character":1.0},null]}"#;
+        let mut state = PluginState { version: String::new(), params: Default::default(), fields: [(mite_plugin::state::SNAPSHOTS_KEY.to_owned(), json.to_owned())].into() };
+        v3_to_v4(&mut state);
+        let out: serde_json::Value = serde_json::from_str(&state.fields[mite_plugin::state::SNAPSHOTS_KEY]).expect("JSON");
+        let index = |slot: usize| (out["slots"][slot]["character"].as_f64().expect("character") * (NAMES.len() - 1) as f64).round() as usize;
+        assert_eq!(index(0), 3);
+        assert_eq!(index(2), CUSTOM);
+        assert!(out["slots"][1].get("character").is_none() && out["slots"][3].is_null());
+        assert_eq!(out["slots"][0]["s1_ratio"], 0.3);
     }
 
     #[test]

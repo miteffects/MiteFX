@@ -12,7 +12,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use mite_core::{ParamDisplay, ParamScale, ParamSpec};
-use mite_dsp::dynamics::{curve_db, level_before, level_thresholds, order, partial_curve_db, simulate_stage, Detector, AUTO_SLOW_FACTOR, Quadrant, Smart, Stage, CHARACTERS, CUSTOM, INF_RATIO, KEY_BANDS, RATIO_MAX, STAGES, STYLES};
+use mite_dsp::dynamics::{curve_db, level_before, level_thresholds, order, partial_curve_db, simulate_stage, Detector, AUTO_SLOW_FACTOR, Quadrant, Smart, Stage, INF_RATIO, KEY_BANDS, RATIO_MAX, STAGES};
+
+use crate::characters::{self, CUSTOM, NAMES as CHARACTERS};
 use mite_dsp::eq::BandSettings;
 use mite_dsp::oversample::Oversampler;
 use mite_ui::kurbo::{Affine, BezPath, Cap, Circle, Join, Line, Point, Rect, RoundedRect, Stroke};
@@ -139,7 +141,8 @@ mod glyph {
     pub const EXP: &str = "M6 23 C8 21 9.5 16 12 12 L21 3";
     pub const UP: &str = "M3 14.5 C6 14 9.5 13.2 12 12 L21 3";
     pub const UPX: &str = "M3 21 L12 12 C13.8 10.2 14.6 6 15 2.5";
-    pub const CHARACTERS: [&str; 7] = [
+    /// By Character index (`crate::characters::NAMES`).
+    pub const CHARACTERS: [&str; 9] = [
         "M3 16 H8 C10.5 16 11 10 13.5 10 H21",
         "M3 18 H6.5 C7.5 18 8 5 9.5 5 C11 5 11.5 14 13 14 H21",
         "M3 18 H6 L7.5 6 L10 6 L11 13 H21 M14 9 L16 7 L18 9",
@@ -147,6 +150,10 @@ mod glyph {
         "M3 6 C10 6 10 12 21 12 M3 18 C10 18 10 12 21 12 M3 12 H8",
         "M7 21 V10 A5 5 0 0 1 17 10 V21 Z M10 21 V15 M14 21 V15 M10 15 C11 13 13 13 14 15",
         "M6 4 V20 M12 4 V20 M18 4 V20 M4 8 H8 M10 15 H14 M16 10 H20",
+        // Smooth: a long, lazy swell.
+        "M3 15 C7.5 15 8 9 12 9 C16 9 16.5 15 21 15",
+        // Mastering: a peak rounded off under a ceiling, the line flat around it.
+        "M3 18 H7.5 C9.5 18 10 10.5 12 10.5 C14 10.5 14.5 18 16.5 18 H21 M6 7 H18",
     ];
     pub const SMART: [&str; 4] = [
         "M12 3.5 A8.5 8.5 0 1 0 12.01 3.5 M6 18 L18 6",
@@ -606,18 +613,15 @@ impl CompView {
     }
 
     fn style(&self, host: &dyn ParamHost) -> mite_dsp::dynamics::Style {
-        let c = self.shared.audition().unwrap_or(Self::index(host, CHARACTER.id)).min(CUSTOM);
-        if c < CUSTOM {
-            return STYLES[c];
-        }
-        mite_dsp::dynamics::Style {
+        let c = self.shared.audition().unwrap_or(Self::index(host, CHARACTER.id));
+        characters::style(c, || mite_dsp::dynamics::Style {
             attack: Self::plain(host, C_ATTACK.id),
             release: Self::plain(host, C_RELEASE.id),
             drive_db: Self::plain(host, C_DRIVE.id),
             slow_tail: Self::plain(host, C_TAIL.id) / 100.0,
             program: Self::plain(host, C_PROGRAM.id) / 100.0,
             ratio_bend: Self::plain(host, C_BEND.id) / 100.0,
-        }
+        })
     }
 
     /// Records' worth of time since the newest arrived (up to one host block's worth), so the
@@ -1612,7 +1616,7 @@ impl CompView {
         let theme = cx.theme;
         self.footer.draw_frame(cx);
         let top = FOOTER_TOP;
-        let character = Self::index(cx.host, CHARACTER.id).min(CUSTOM);
+        let character = characters::clamp(Self::index(cx.host, CHARACTER.id));
         let smart = Self::index(cx.host, SMART.id).min(3);
         let open = |k: MenuKind| self.menu.as_ref().is_some_and(|m| m.kind == k);
         let char_r = Rect::new(16.0, top + 10.0, 166.0, top + 46.0);
@@ -1677,7 +1681,7 @@ impl CompView {
         }
         let p = self.pointer.unwrap_or(Point::ZERO);
         if self.foot_hits[0].contains(p) {
-            let c = Self::index(host, CHARACTER.id).min(CUSTOM);
+            let c = characters::clamp(Self::index(host, CHARACTER.id));
             return Help::default().text(format!("Character · {} — changes how the stages move, not the curve", CHARACTERS[c]));
         }
         if self.foot_hits[1].contains(p) {
@@ -1840,7 +1844,10 @@ impl CompView {
             MenuKind::StageDetector(slot) => (&Detector::NAMES, Self::index(host, &stage_id(slot, S_DET.id))),
             MenuKind::KeySource => (SC_SOURCE.choices, Self::index(host, SC_SOURCE.id)),
         };
-        let list = Dropdown::new(anchor, items, current, (DISPLAY_TOP, FOOTER_TOP)).with_min_width(200.0);
+        let mut list = Dropdown::new(anchor, items, current, (DISPLAY_TOP, FOOTER_TOP)).with_min_width(200.0);
+        if kind == MenuKind::Character {
+            list = list.with_shown(characters::MENU.to_vec());
+        }
         self.menu = Some(Menu { kind, list });
     }
 
@@ -1868,9 +1875,7 @@ impl CompView {
                     MenuKind::Character => {
                         // Custom starts from the Character in force.
                         if i == CUSTOM {
-                            let from = Self::index(host, CHARACTER.id).min(CUSTOM);
-                            if from < CUSTOM {
-                                let st = STYLES[from];
+                            if let Some(st) = characters::built_in(Self::index(host, CHARACTER.id)) {
                                 Self::set(host, C_ATTACK.id, st.attack);
                                 Self::set(host, C_RELEASE.id, st.release);
                                 Self::set(host, C_DRIVE.id, st.drive_db);

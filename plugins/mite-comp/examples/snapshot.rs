@@ -13,7 +13,7 @@ use mite_comp::dsp::{CompEngine, Output};
 use mite_comp::editor::{memory_host, CompView, ACCENT};
 use mite_comp::params::*;
 use mite_comp::CompShared;
-use mite_dsp::dynamics::{CompSettings, Detector, Quadrant, Smart, Stage, STAGES, STYLES};
+use mite_dsp::dynamics::{CompSettings, Detector, Quadrant, Smart, Stage, STAGES};
 use mite_ui::kurbo::Point;
 use mite_ui::render::render_view;
 use mite_ui::{Modifiers, MouseButton, Theme, ThemeKind, UiEvent, View};
@@ -89,9 +89,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         set_stage(&host, slot, s);
     }
     let mut settings = CompSettings { stages, ..CompSettings::default() };
-    let character = if v("character") { 3 } else if v("stages") || v("stage-selected") { 4 } else { 0 };
+    // SNAPSHOT_CHARACTER picks the Character by index.
+    let character = std::env::var("SNAPSHOT_CHARACTER").ok().and_then(|c| c.parse().ok()).unwrap_or(if v("character") { 3 } else if v("stages") || v("stage-selected") { 4 } else { 0 });
     host.set_plain(CHARACTER.id, character as f32);
-    settings.style = STYLES[character];
+    settings.style = mite_comp::characters::style(character, Default::default);
     if v("smart") {
         host.set_plain(SMART.id, 2.0);
         settings.smart = Smart::Vocal;
