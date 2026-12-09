@@ -22,8 +22,8 @@ that state, not the defaults.
    a choice marked with a checkmark instead of band colour, anything miniature at default size.
 2. **Live frame rate**, if `gamescope` exists: run the plugin's `preview` example headless at 2×
    DPI:
-   `gamescope --backend headless -w 2560 -h 1600 -r 120 -- sh -c 'xprop -root -f RESOURCE_MANAGER 8s -set RESOURCE_MANAGER "Xft.dpi:\t192"; exec <preview binary>'`
-   with `MITE_UI_TRACE=1` (add `MITE_UI_GPU_TIME=1` for GPU cost). Count frames that reach the
+   `gamescope --backend headless -w 2560 -h 1600 -r 120 -- sh -c 'xprop -root -f RESOURCE_MANAGER 8s -set RESOURCE_MANAGER "$(printf "Xft.dpi:\t192")"; exec <preview binary>'`
+   with `MITE_UI_TRACE=1` (add `MITE_UI_GPU_TIME=1` for GPU cost); confirm the trace says `scale_factor: 2.0`. Count frames that reach the
    screen (FIFO), not frames submitted. Then also time interactions if the plugin has a
    `drag_bench` example (worst event + draw while dragging each grip type; a drag event must stay
    well under one frame). Afterwards always `pkill -x gamescope; pkill -x preview`.
