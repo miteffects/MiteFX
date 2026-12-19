@@ -11,6 +11,7 @@ use clap_sys::entry::clap_plugin_entry;
 use clap_sys::events::{clap_event_header, clap_event_param_value, clap_input_events, clap_output_events, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE};
 use clap_sys::ext::audio_ports::{clap_audio_port_info, clap_plugin_audio_ports, CLAP_EXT_AUDIO_PORTS};
 use clap_sys::ext::latency::{clap_plugin_latency, CLAP_EXT_LATENCY};
+use clap_sys::ext::render::{clap_plugin_render, CLAP_EXT_RENDER, CLAP_RENDER_OFFLINE, CLAP_RENDER_REALTIME};
 use clap_sys::ext::params::{clap_param_info, clap_plugin_params, CLAP_EXT_PARAMS, CLAP_PARAM_IS_BYPASS, CLAP_PARAM_IS_HIDDEN, CLAP_PARAM_IS_READONLY, CLAP_PARAM_IS_STEPPED};
 use clap_sys::ext::state::{clap_plugin_state, CLAP_EXT_STATE};
 use clap_sys::process::clap_process;
@@ -144,6 +145,15 @@ impl ClapInstance {
     pub fn latency(&self) -> u32 {
         // SAFETY: the plugin is alive.
         self.extension::<clap_plugin_latency>(CLAP_EXT_LATENCY).map_or(0, |ext| unsafe { (ext.get.expect("get"))(self.plugin) })
+    }
+
+    /// Tells the plugin whether the host renders offline (CLAP's render extension); it takes
+    /// effect at the next [`activate`](Self::activate), as hosts set it before activating.
+    /// Whether the plugin took it.
+    pub fn set_render_offline(&mut self, offline: bool) -> bool {
+        let mode = if offline { CLAP_RENDER_OFFLINE } else { CLAP_RENDER_REALTIME };
+        // SAFETY: the plugin is alive; `set` takes a mode.
+        self.extension::<clap_plugin_render>(CLAP_EXT_RENDER).is_some_and(|ext| unsafe { (ext.set.expect("set"))(self.plugin, mode) })
     }
 
     /// Activates the plugin at `sample_rate` for blocks of 1…`max_block` samples and starts
