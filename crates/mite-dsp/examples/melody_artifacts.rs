@@ -6,7 +6,7 @@
 //! * **air**: 4–12 kHz energy inside the notes, out against in, dB (breath, the voice's top);
 //! * **consonants**: 3–14 kHz energy in the notes' leading and trailing unpitched sound, dB;
 //! * **seams**: the largest 2nd difference of the 3 kHz+ band within 10 ms of each note's ends,
-//!   out against in, dB (a click is a spike there), median and worst.
+//!   out against in, dB (a click is a spike there), median, worst, and how many rose over 1 dB.
 //!
 //! With `out_dir`, writes the take and each shift as 32-bit float WAVs to listen to.
 //!
@@ -222,8 +222,8 @@ fn main() -> Result<(), String> {
     };
     let c_in = centroid(&x);
     println!(
-        "{:>8} {:>12} {:>10} {:>12} {:>12} {:>12} {:>10}",
-        "shift", "envelope dB", "air dB", "consonant dB", "seam med dB", "seam max dB", "centroid"
+        "{:>8} {:>12} {:>10} {:>12} {:>12} {:>12} {:>10} {:>10}",
+        "shift", "envelope dB", "air dB", "consonant dB", "seam med dB", "seam max dB", "seams >1dB", "centroid"
     );
     for shift in [300.0, -300.0, 700.0, -700.0] {
         let edits = vec![
@@ -285,11 +285,12 @@ fn main() -> Result<(), String> {
             }
         }
         println!(
-            "{shift:>8.0} {env_err:>12.2} {:>10.2} {:>12.2} {:>12.2} {:>12.2} {:>+9.1}%",
+            "{shift:>8.0} {env_err:>12.2} {:>10.2} {:>12.2} {:>12.2} {:>12.2} {:>10} {:>+9.1}%",
             db(band(&y, 4000.0, 12_000.0, &inside), air_in),
             db(band(&y, 3000.0, 14_000.0, &consonants), cons_in),
             pct(ratio.clone(), 50),
-            pct(ratio, 100),
+            pct(ratio.clone(), 100),
+            ratio.iter().filter(|&&r| r > 1.0).count(),
             100.0 * (centroid(&y) / c_in - 1.0)
         );
     }

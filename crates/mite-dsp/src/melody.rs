@@ -91,8 +91,10 @@ pub struct Analysis {
     pub hop: usize,
     pub frames: Vec<Frame>,
     pub notes: Vec<Note>,
-    /// Pitch marks: one sample per period through every voiced stretch, sorted.
-    pub marks: Vec<usize>,
+    /// Pitch marks: one per period through every voiced stretch, sorted, in samples to a
+    /// fraction of one (whole samples made every resynthesised period up to a sample long or
+    /// short: 11 cents of random jitter at 300 Hz).
+    pub marks: Vec<f64>,
     /// The level that counts as sound (the voicing gate), dBFS.
     pub gate_db: f64,
     /// Readings moved by hand (Melodyne's note assignment: the tracker took another harmonic for
@@ -180,8 +182,8 @@ impl Analysis {
         }
         let (from, to) = (a * self.hop, b * self.hop);
         let fresh = marks_between(x, self.fs, self.hop, &self.frames, from, to);
-        let lo = self.marks.partition_point(|&m| m < from);
-        let hi = self.marks.partition_point(|&m| m < to);
+        let lo = self.marks.partition_point(|&m| m < from as f64);
+        let hi = self.marks.partition_point(|&m| m < to as f64);
         self.marks.splice(lo..hi, fresh);
     }
 
@@ -710,7 +712,7 @@ pub fn detect_key(notes: &[Note]) -> (usize, bool) {
 /// largest peak, each next one a period on where the waveform around it best matches the waveform
 /// around the last (normalised cross-correlation), so every mark sits at the same point of its
 /// cycle however the peaks change shape.
-fn find_marks(x: &[f32], fs: f64, hop: usize, frames: &[Frame]) -> Vec<usize> {
+fn find_marks(x: &[f32], fs: f64, hop: usize, frames: &[Frame]) -> Vec<f64> {
     marks_between(x, fs, hop, frames, 0, x.len())
 }
 
@@ -724,7 +726,7 @@ fn marks_between(
     frames: &[Frame],
     from: usize,
     to: usize,
-) -> Vec<usize> {
+) -> Vec<f64> {
     let hz_at = |t: usize| {
         let f = (t / hop).min(frames.len() - 1);
         frames[f].cents.map(cents_to_hz)
@@ -747,8 +749,10 @@ fn marks_between(
         let first = (t..(t + p).min(x.len()))
             .max_by(|&a, &b| x[a].total_cmp(&x[b]))
             .unwrap_or(t);
-        marks.push(first);
+        marks.push(first as f64);
         let mut m = first;
+        // The mark to a fraction of a sample; `m` is it rounded, where the search goes on from.
+        let mut m_frac = first as f64;
         while let Some(hz) = hz_at(m) {
             let p = fs / hz;
             let half = (0.5 * p).round() as isize;
@@ -758,25 +762,34 @@ fn marks_between(
                 break;
             }
             let e0: f64 = (-half..=half).map(|j| at(mi + j).powi(2)).sum();
-            let mut best = (f64::MIN, lo);
-            for lag in lo..=hi {
+            let corr = |lag: isize| {
                 let (mut xy, mut e1) = (0.0, 0.0);
                 for j in -half..=half {
                     let v = at(mi + lag + j);
                     xy += at(mi + j) * v;
                     e1 += v * v;
                 }
-                let r = xy / (e0 * e1).sqrt().max(1e-20);
+                xy / (e0 * e1).sqrt().max(1e-20)
+            };
+            let mut best = (f64::MIN, lo);
+            for lag in lo..=hi {
+                let r = corr(lag);
                 if r > best.0 {
                     best = (r, lag);
                 }
             }
-            let next = (mi + best.1) as usize;
+            // Between samples: the parabola through the peak and its neighbours.
+            let (r0, r1, r2) = (corr(best.1 - 1), best.0, corr(best.1 + 1));
+            let curve = r0 - 2.0 * r1 + r2;
+            let frac = if curve < -1e-12 { (0.5 * (r0 - r2) / curve).clamp(-0.5, 0.5) } else { 0.0 };
+            let next_frac = m_frac + best.1 as f64 + frac;
+            let next = next_frac.round().max(0.0) as usize;
             if next >= x.len() || hz_at(next).is_none() {
                 break;
             }
-            marks.push(next);
+            marks.push(next_frac);
             m = next;
+            m_frac = next_frac;
         }
         t = (m / hop + 1) * hop;
     }
@@ -1071,11 +1084,42 @@ pub fn render_range(
         let voiced = a.hz_at(t_in).is_some() && !a.marks.is_empty();
         if voiced && anchor {
             // The first mark from here on: the output time that maps onto it.
-            let mk = a.marks.partition_point(|&m| (m as f64) < t_in);
+            let mk = a.marks.partition_point(|&m| m < t_in);
             if let Some(&m) = a.marks.get(mk) {
-                if (m as f64 - t_in) < max_p {
+                if (m - t_in) < max_p {
                     let slope = (map.map(t_out + 1.0) - t_in).max(1e-6);
-                    t_out += (m as f64 - t_in) / slope;
+                    let target = t_out + (m - t_in) / slope;
+                    // The way to the mark is not skipped but filled with the input there (grains
+                    // half a grain apart, the last centred half a grain before the mark, so the
+                    // weight never sags under the voiced grain's rising edge). Skipped, it left a
+                    // hole up to a period and a frame long at every edited note's onset after a
+                    // consonant (−73 dB against −36 dB in, on a real voice: a click).
+                    let half = noise_len as f64 / 2.0;
+                    let last = target - half / 2.0;
+                    let mut c = t_out;
+                    while c <= last + 0.5 {
+                        let c_at = if c + half / 2.0 > last { last } else { c };
+                        let c_in = map.map(c_at);
+                        let g = note_of_in(c_in).map_or(1.0, |i| {
+                            let e = edits[i];
+                            10f64.powf(e.gain_db / 20.0)
+                                * attack_gain(e.attack, (c_in - a.notes[i].span().0 as f64) / fs)
+                        });
+                        for j in ((c_at - half).floor() as isize)..=((c_at + half).ceil() as isize) {
+                            let d = j as f64 - c_at;
+                            let u = d / half;
+                            if u.abs() >= 1.0 {
+                                continue;
+                            }
+                            let w = 0.5 + 0.5 * (std::f64::consts::PI * u).cos();
+                            lay(&mut acc, &mut wsum, j as f64, w, sample(x, c_in + d) * g);
+                        }
+                        if c_at >= last {
+                            break;
+                        }
+                        c += half / 2.0;
+                    }
+                    t_out = target;
                     t_in = map.map(t_out);
                 }
             }
@@ -1098,28 +1142,32 @@ pub fn render_range(
             attack_gain(e.attack, (t_in - a.notes[i].span().0 as f64) / fs)
         });
         let gain = 10f64.powf(e.gain_db / 20.0) * attack;
-        let mk = a.marks.partition_point(|&m| (m as f64) < t_in);
+        let mk = a.marks.partition_point(|&m| m < t_in);
         let nearest = [mk.checked_sub(1), (mk < a.marks.len()).then_some(mk)]
             .into_iter()
             .flatten()
             .min_by(|&i, &j| {
-                ((a.marks[i] as f64) - t_in)
-                    .abs()
-                    .total_cmp(&((a.marks[j] as f64) - t_in).abs())
+                (a.marks[i] - t_in).abs().total_cmp(&(a.marks[j] - t_in).abs())
             });
+        // A mark near enough to stand for this moment: past a stretch's last mark (its frames
+        // can say voiced a little longer) the nearest is behind, and a grain from it repeated
+        // the last period (a buzz at the note's end, 0.84 correlation with a 4 ms echo on a
+        // real voice): there the input is copied as unvoiced sound instead.
+        let near = |mi: usize| {
+            let period = fs / a.hz_at(t_in).unwrap_or(200.0);
+            (a.marks[mi] - t_in).abs() <= 0.75 * period
+        };
+        let nearest = nearest.filter(|&mi| near(mi));
         if let (true, Some(mi)) = (voiced, nearest) {
-            let m = a.marks[mi] as f64;
+            let m = a.marks[mi];
             let fallback = fs / a.hz_at(t_in).unwrap_or(200.0);
-            // The periods either side of the mark (the grain's halves).
-            let left = mi
-                .checked_sub(1)
-                .map(|j| m - a.marks[j] as f64)
-                .filter(|&d| d < max_p);
-            let right = a
-                .marks
-                .get(mi + 1)
-                .map(|&r| r as f64 - m)
-                .filter(|&d| d < max_p);
+            // The periods either side of the mark (the grain's halves), where the gap to the
+            // neighbouring mark looks like a period: where one voiced stretch's marks meet the
+            // next's, two can lie a few samples apart (6.6 where the period is 232 on a real
+            // voice), and a grain with so short a half was a spike.
+            let period = |d: f64| (d > 0.35 * fallback && d < max_p).then_some(d);
+            let left = mi.checked_sub(1).map(|j| m - a.marks[j]).and_then(period);
+            let right = a.marks.get(mi + 1).map(|&r| r - m).and_then(period);
             let (hl, hr) = match (left, right) {
                 (Some(l), Some(r)) => (l, r),
                 (Some(l), None) => (l, l),
@@ -1148,42 +1196,31 @@ pub fn render_range(
             // raised grain is two output periods long: the overlap stays 2.
             let shrink = ratio.max(1.0);
             let (ol, or) = (hl / fr / shrink, hr / fr / shrink);
-            for k in (-ol.ceil() as isize)..=(or.ceil() as isize) {
-                let (u, src) = if k < 0 {
-                    (k as f64 / ol, m + k as f64 * fr)
-                } else {
-                    (k as f64 / or, m + k as f64 * fr)
-                };
+            // Laid on whole output samples, each read from the input at its exact distance from
+            // the grain's centre (t_out is fractional): rounded the other way, every grain sat up
+            // to a sample off, a random jitter on every period and a blur on the top.
+            for j in ((t_out - ol).floor() as isize)..=((t_out + or).ceil() as isize) {
+                let d = j as f64 - t_out;
+                let u = if d < 0.0 { d / ol } else { d / or };
                 if u.abs() >= 1.0 {
                     continue;
                 }
                 let w = 0.5 + 0.5 * (std::f64::consts::PI * u).cos();
-                lay(
-                    &mut acc,
-                    &mut wsum,
-                    t_out + k as f64,
-                    w,
-                    sample(x, src) * gain,
-                );
+                lay(&mut acc, &mut wsum, j as f64, w, sample(x, m + d * fr) * gain);
             }
             // The next output period: the input's (towards the next mark) over the ratio.
             t_out += hr / ratio;
         } else {
             // Unvoiced: a short grain from the matching input time.
             let half = noise_len as f64 / 2.0;
-            for k in -(half as isize)..=(half as isize) {
-                let u = k as f64 / half;
+            for j in ((t_out - half).floor() as isize)..=((t_out + half).ceil() as isize) {
+                let d = j as f64 - t_out;
+                let u = d / half;
                 if u.abs() >= 1.0 {
                     continue;
                 }
                 let w = 0.5 + 0.5 * (std::f64::consts::PI * u).cos();
-                lay(
-                    &mut acc,
-                    &mut wsum,
-                    t_out + k as f64,
-                    w,
-                    sample(x, t_in + k as f64) * gain,
-                );
+                lay(&mut acc, &mut wsum, j as f64, w, sample(x, t_in + d) * gain);
             }
             t_out += half;
             anchor = true;
@@ -1459,14 +1496,14 @@ mod tests {
         }
         // Marks a period apart through the first note.
         let p = FS / cents_to_hz(5700.0);
-        let marks: Vec<usize> = a
+        let marks: Vec<f64> = a
             .marks
             .iter()
             .copied()
-            .filter(|&m| m > truth[0].0 + 2000 && m < truth[0].1 - 2000)
+            .filter(|&m| m > (truth[0].0 + 2000) as f64 && m < (truth[0].1 - 2000) as f64)
             .collect();
         for w in marks.windows(2) {
-            let d = (w[1] - w[0]) as f64;
+            let d = w[1] - w[0];
             assert!(
                 (d / p - 1.0).abs() < 0.08,
                 "mark spacing {d} vs period {p:.1}"
@@ -1530,7 +1567,7 @@ mod tests {
         let count = |an: &Analysis| {
             an.marks
                 .iter()
-                .filter(|&&m| m >= an.notes[2].start + 2000 && m < an.notes[2].end - 2000)
+                .filter(|&&m| m >= (an.notes[2].start + 2000) as f64 && m < (an.notes[2].end - 2000) as f64)
                 .count() as f64
         };
         assert!(
@@ -1938,6 +1975,29 @@ mod tests {
                 .fold(0.0f32, f32::max)
         };
         assert!(d2(&y) < 2.5 * d2(&x), "{} vs {}", d2(&y), d2(&x));
+    }
+
+    #[test]
+    fn an_edit_that_moves_nothing_gives_the_input_back_consonants_and_onsets_included() {
+        // Every note through the resynthesis (a level edit of a millionth of a dB): the grains
+        // must land where they came from. A hole at each onset after a consonant (the jump to the
+        // first mark skipped), grains a fraction of a sample off, and the last period repeated
+        // past a stretch's last mark all showed here (2026-12-19, user: "often makes weird
+        // distortions"; on a real voice 3 % of 10 ms frames were within 10 dB of the input).
+        let (x, _) = line();
+        let a = analyse(&x, FS);
+        let e = NoteEdit { gain_db: 1e-6, ..NoteEdit::default() };
+        let y = render(&x, &a, &vec![e; a.notes.len()]);
+        let w = (0.01 * FS) as usize;
+        for k in (0..x.len() - w).step_by(w) {
+            let ein: f64 = x[k..k + w].iter().map(|v| f64::from(*v).powi(2)).sum();
+            if ein < 1e-9 * w as f64 {
+                continue;
+            }
+            let er: f64 = x[k..k + w].iter().zip(&y[k..k + w]).map(|(p, q)| f64::from(p - q).powi(2)).sum();
+            let db = 10.0 * (er / ein).log10();
+            assert!(db < -40.0, "{db:.1} dB of difference at {:.3} s", k as f64 / FS);
+        }
     }
 
     /// The spectral centroid between 200 Hz and 4 kHz, Hz: where the formants put the energy.
