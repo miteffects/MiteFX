@@ -508,6 +508,11 @@ cents with the formants kept; drift 0 flat, 2 doubled; timing and length; forman
 no clicks). On the user's real vocal stem (245 s, 44.1 kHz): 90 notes, analysis 1.9 s, a full
 render 2.1 s (`examples/melody_render`). Not yet heard by the user. 
 
+**Compared with Melodyne 5 (2026-12-20)**, run headless under wine on 20 s of the user's vocal and
+overlaid on its editor: the pitch curves match almost exactly. Melodyne also gives the short pickup
+and passing notes a blob of their own, so the shortest note is now 25 ms (it was 50 ms). Its long
+thin lines after a phrase only link one blob to the next; the audio under them is silent.
+
 **Slice 2, the plugin (2026-11-05)** (`plugins/mite-pitch`, accent blush): TRANSFER arms; the
 next stretch the transport plays is recorded (mono) against the timeline into a buffer
 allocated on arming (600 s max) and ends on stop or a jump; a worker writes the take to

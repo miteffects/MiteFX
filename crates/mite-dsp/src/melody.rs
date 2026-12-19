@@ -34,7 +34,7 @@ pub const SMOOTH_S: f64 = 0.15;
 /// A level dip of this much between two louder points cuts a note (a new syllable), dB.
 pub const DIP_DB: f64 = 6.0;
 /// Notes shorter than this join a neighbour, s.
-pub const MIN_NOTE_S: f64 = 0.05;
+pub const MIN_NOTE_S: f64 = 0.025;
 /// Where edited audio meets the input, a crossfade this long, s.
 pub const FADE_S: f64 = 0.01;
 /// Unvoiced grains: this long, laid every half of it, s.
