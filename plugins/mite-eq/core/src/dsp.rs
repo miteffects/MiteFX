@@ -25,7 +25,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use mite_core::{triple_buffer, Handover, SpectrumTap, TripleReader, TripleWriter};
+use mite_core::{request_line, Handover, RequestReader, RequestWriter, SpectrumTap};
 use mite_dsp::conv::{Convolver, KernelSet};
 use mite_dsp::eq::{BandProcessor, BandSettings, DetectSource, Placement};
 use mite_dsp::min_phase::{max_taps, zero_latency_correction, Correction, CorrectionFilter, TAPS_48K};
@@ -199,19 +199,15 @@ fn design_correction(req: &CorrectionRequest) -> Correction {
 /// The kernel-design thread: designs whatever was requested last (convolution kernels and the
 /// Zero Latency correction), hands it over, and frees what the audio thread retired.
 fn run_designer(
-    mut requests: TripleReader<DesignRequest>,
+    mut requests: RequestReader<DesignRequest>,
     kernels: Arc<Handover<KernelSet>>,
-    mut corrections_in: TripleReader<CorrectionRequest>,
+    mut corrections_in: RequestReader<CorrectionRequest>,
     corrections: Arc<Handover<Correction>>,
     stop: Arc<AtomicBool>,
 ) {
     while !stop.load(Ordering::Relaxed) {
-        if let Some(req) = requests.read() {
-            kernels.send(Box::new(design_kernel(&req)));
-        }
-        if let Some(req) = corrections_in.read() {
-            corrections.send(Box::new(design_correction(&req)));
-        }
+        requests.serve(|req| kernels.send(Box::new(design_kernel(req))));
+        corrections_in.serve(|req| corrections.send(Box::new(design_correction(req))));
         kernels.collect();
         corrections.collect();
         std::thread::sleep(Duration::from_millis(2));
@@ -246,7 +242,8 @@ pub struct EqEngine {
     conv: Convolver,
     np_conv: Convolver,
     kernels: Arc<Handover<KernelSet>>,
-    requests: TripleWriter<DesignRequest>,
+    /// Requests to the designer (offline, each waits for its design: see [`request_line`]).
+    requests: RequestWriter<DesignRequest>,
     last_request: Option<DesignRequest>,
     /// Kernels the handover had no room to take back yet (retried every block).
     pending: [Option<Box<KernelSet>>; 4],
@@ -282,7 +279,7 @@ pub struct EqEngine {
     /// request last sent, kernels waiting to be given back, and whether the input is mono.
     correction: CorrectionFilter,
     corrections: Arc<Handover<Correction>>,
-    correction_requests: TripleWriter<CorrectionRequest>,
+    correction_requests: RequestWriter<CorrectionRequest>,
     last_correction: Option<CorrectionRequest>,
     correction_pending: [Option<Box<Correction>>; 4],
     mono: bool,
@@ -303,9 +300,9 @@ impl EqEngine {
         let kernels = Arc::new(Handover::new());
         let stop = Arc::new(AtomicBool::new(false));
         let initial = DesignRequest { mode: PhaseMode::LinearPhase, bands: *settings, sample_rate: sr, len: kernel_len(2, sr), block: LP_BLOCK_48K };
-        let (requests, reader) = triple_buffer(initial);
+        let (requests, reader) = request_line(initial);
         let corrections = Arc::new(Handover::new());
-        let (correction_requests, correction_reader) = triple_buffer(CorrectionRequest { bands: *settings, sample_rate: sr, mono: false });
+        let (correction_requests, correction_reader) = request_line(CorrectionRequest { bands: *settings, sample_rate: sr, mono: false });
         let designer = {
             let (kernels, corrections, stop) = (kernels.clone(), corrections.clone(), stop.clone());
             std::thread::Builder::new()
@@ -368,6 +365,14 @@ impl EqEngine {
     pub fn set_mode(&mut self, mode: PhaseMode, lp_res: usize) {
         self.wanted.mode = mode;
         self.wanted.lp_res = lp_res.min(LP_LENGTHS_48K.len() - 1);
+    }
+
+    /// Whether the host renders offline (faster or slower than real time): then each design is
+    /// waited for on the audio thread, which only a render may do. Allocation-free.
+    pub fn set_offline(&mut self, offline: bool) {
+        let offline = offline && self.designer.is_some();
+        self.requests.set_offline(offline);
+        self.correction_requests.set_offline(offline);
     }
 
     /// Sets the output stage (mix, delta, bypass, auto gain, balance, solo). Changes
@@ -1153,6 +1158,35 @@ mod tests {
             if done(eq, &l[18_000..]) || start.elapsed() > Duration::from_secs(10) {
                 return all;
             }
+        }
+    }
+
+    #[test]
+    fn an_offline_render_is_the_same_however_slow_the_designer_is_and_never_drops_out() {
+        // A render runs faster (or slower) than real time: a kernel taken whenever the designer
+        // finishes would land on a different sample each time, and a mode changed in the first
+        // block would play silence until its kernel came (the 2026-12-19 sweep: 0.25–2 s silent).
+        let x = noise(48_000 * 2, 9);
+        for mode in [PhaseMode::ZeroLatency, PhaseMode::NaturalPhase, PhaseMode::LinearPhase] {
+            let go = |pause_us: u64| {
+                // Prepared flat in Zero Latency, then the bell and the mode arrive with the first block.
+                let mut eq = EqEngine::new(SR, &flat(), 0.0);
+                eq.set_offline(true);
+                eq.prepare(SR, &flat(), 0.0);
+                eq.set_mode(mode, 0);
+                let s = bell(6.0);
+                let (mut l, mut r) = (x.clone(), x.clone());
+                for (a, b) in l.chunks_mut(512).zip(r.chunks_mut(512)) {
+                    eq.process(&mut [a, b], &s, 0.0, None, None);
+                    std::thread::sleep(Duration::from_micros(pause_us));
+                }
+                (l, eq.latency())
+            };
+            let ((a, latency), (b, _)) = (go(0), go(2000));
+            assert_eq!(a, b, "{mode:?}");
+            // Sound from the mode switch's dip on: nothing muted after the first 100 ms.
+            let quiet = a[4800 + latency..].chunks(480).map(|c| c.iter().fold(0.0f32, |m, v| m.max(v.abs()))).fold(f32::MAX, f32::min);
+            assert!(quiet > 0.05, "{mode:?}: a 10 ms window peaks at {quiet}");
         }
     }
 

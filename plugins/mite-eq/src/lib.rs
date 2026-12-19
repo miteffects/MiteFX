@@ -115,6 +115,9 @@ impl Plugin for MiteEq {
         let settings = self.settings();
         self.set_mode();
         self.engine.set_output(self.output());
+        // A render waits for every kernel the designer makes, so it never drops out and comes
+        // out the same each time (playback cannot wait: it takes them as they come).
+        self.engine.set_offline(config.process_mode != ProcessMode::Realtime);
         self.engine.prepare(config.sample_rate, &settings, self.params.out_gain.value());
         self.shared.sample_rate.store(config.sample_rate);
         self.reported_latency = self.engine.latency() as u32;

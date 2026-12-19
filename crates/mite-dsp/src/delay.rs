@@ -446,6 +446,11 @@ impl DelayLine {
             t.idle = true;
         }
         self.phase = [0.0, 0.25];
+        // The tape's wander too: a reset plays as a fresh start (it carried on, so a render after
+        // a transport jump differed from a fresh one by 2.4 dB with Tape and modulation).
+        for w in &mut self.wander {
+            w.reset();
+        }
         self.flutter = 0.0;
         self.env = 0.0;
         self.duck_g = 1.0;

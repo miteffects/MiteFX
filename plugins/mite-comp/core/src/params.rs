@@ -52,6 +52,7 @@ pub const C_BEND: ParamSpec = spec("c_bend", "Custom Bend", "%", 0.0, 100.0, 0.0
 
 pub const SMART: ChoiceSpec = ChoiceSpec { id: "smart", name: "Smart", choices: &Smart::NAMES, default: 0 };
 pub const SMART_AMOUNT: ParamSpec = spec("smart_amt", "Smart Amount", "%", 0.0, 100.0, 70.0, ParamScale::Linear, 0, (1.0, 0.1), ParamDisplay::Number);
+/// Unused since 2026-12-19 (Smart Master no longer slides thresholds); the ID stays frozen.
 pub const TARGET_GR: ParamSpec = spec("target_gr", "Target GR", "dB", 0.0, 24.0, 6.0, ParamScale::Linear, 1, (0.5, 0.1), ParamDisplay::Number);
 pub const SIBILANCE: ParamSpec = spec("sibilance", "Sibilance Guard", "%", 0.0, 100.0, 50.0, ParamScale::Linear, 0, (1.0, 0.1), ParamDisplay::Number);
 
@@ -330,7 +331,8 @@ impl Default for CompParams {
             c_bend: float_param(&C_BEND),
             smart: named(&SMART),
             smart_amount: float_param(&SMART_AMOUNT),
-            target_gr: float_param(&TARGET_GR),
+            // Retired with Smart Master's threshold slide (2026-12-19): kept for old states, hidden.
+            target_gr: float_param(&TARGET_GR).hide(),
             sibilance: float_param(&SIBILANCE),
             topology: named(&TOPOLOGY),
             stereo: named(&STEREO),

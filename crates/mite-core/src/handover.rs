@@ -5,10 +5,15 @@
 //!   takes the newest and retires the ones it is done with, so it never frees memory itself.
 //! - [`triple_buffer`]: the audio thread publishes a small `Copy` snapshot (settings) that the
 //!   worker reads whenever it likes; only the latest one matters.
+//! - [`request_line`]: a triple buffer of design requests, numbered, that can wait for the
+//!   worker. A render (offline) waits for each design, so it plays every kernel from the block it
+//!   was asked for, the same every time, never a muted wait; playback cannot wait and takes them
+//!   as they come (2026-12-19: EQ, Shape and Sat renders dropped out and differed between runs).
 
 use std::cell::UnsafeCell;
 use std::ptr;
-use std::sync::atomic::{AtomicPtr, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicU64, AtomicU8, Ordering};
+use std::time::{Duration, Instant};
 use std::sync::Arc;
 
 /// Slots for values the audio thread has retired and the worker has not freed yet.
@@ -150,6 +155,62 @@ impl<T: Copy> TripleReader<T> {
     }
 }
 
+/// The audio thread's half of a [`request_line`].
+pub struct RequestWriter<T> {
+    line: TripleWriter<(u64, T)>,
+    seq: u64,
+    done: Arc<AtomicU64>,
+    offline: bool,
+}
+
+/// The worker's half of a [`request_line`].
+pub struct RequestReader<T> {
+    line: TripleReader<(u64, T)>,
+    done: Arc<AtomicU64>,
+}
+
+/// How long an offline [`RequestWriter::write`] waits at most (a worker that never started).
+const OFFLINE_WAIT: Duration = Duration::from_secs(10);
+
+/// Numbered design requests, audio thread → worker. Allocates here only.
+pub fn request_line<T: Copy + Send>(initial: T) -> (RequestWriter<T>, RequestReader<T>) {
+    let (w, r) = triple_buffer((0, initial));
+    let done = Arc::new(AtomicU64::new(0));
+    (RequestWriter { line: w, seq: 0, done: done.clone(), offline: false }, RequestReader { line: r, done })
+}
+
+impl<T: Copy> RequestWriter<T> {
+    /// Whether the host renders offline: then [`write`](Self::write) waits for the design. Only
+    /// a render may block the audio thread; call this from the host's activation.
+    pub fn set_offline(&mut self, offline: bool) {
+        self.offline = offline;
+    }
+
+    /// Asks for a design. Offline, returns once the worker has delivered it (or a later one) to
+    /// its [`Handover`], so the next `take` gets it. Allocation-free.
+    pub fn write(&mut self, value: T) {
+        self.seq += 1;
+        self.line.write((self.seq, value));
+        if self.offline {
+            let start = Instant::now();
+            while self.done.load(Ordering::Acquire) < self.seq && start.elapsed() < OFFLINE_WAIT {
+                std::thread::sleep(Duration::from_micros(200));
+            }
+        }
+    }
+}
+
+impl<T: Copy> RequestReader<T> {
+    /// Worker: designs for the latest request, if one came, with `serve` (which hands the result
+    /// over), then marks it delivered.
+    pub fn serve(&mut self, serve: impl FnOnce(&T)) {
+        if let Some((seq, value)) = self.line.read() {
+            serve(&value);
+            self.done.store(seq, Ordering::Release);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -162,6 +223,33 @@ mod tests {
         fn drop(&mut self) {
             DROPS.fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    #[test]
+    fn an_offline_request_returns_once_its_design_is_waiting() {
+        let h = Arc::new(Handover::<u32>::new());
+        let (mut w, mut r) = request_line(0u32);
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker = {
+            let (h, stop) = (h.clone(), stop.clone());
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    r.serve(|v| {
+                        std::thread::sleep(Duration::from_millis(5));
+                        h.send(Box::new(*v * 10));
+                    });
+                    h.collect();
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            })
+        };
+        w.set_offline(true);
+        for v in 1..20u32 {
+            w.write(v);
+            assert_eq!(h.take().map(|b| *b), Some(v * 10));
+        }
+        stop.store(true, Ordering::Relaxed);
+        worker.join().unwrap();
     }
 
     #[test]

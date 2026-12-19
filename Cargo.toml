@@ -22,13 +22,14 @@ mite-embed = { path = "crates/mite-embed" }
 # two CLAP state fixes (untrusted length prefix; value rescan after state load), host->plugin
 # GUI resizing for CLAP and VST3, CLAP latency changes reported only from activate(), the
 # CLAP track-info extension, CLAP hooks for extra factories and extensions, VST3 ARA entry
-# points, and CLAP in-place port pairs only where the layouts match (mono in, stereo out). See
+# points, CLAP in-place port pairs only where the layouts match (mono in, stereo out), and
+# VST3 handing initialize() the process mode setupProcessing just set (offline renders). See
 # https://github.com/miteffects/nih-plug/commits/mitefx. Only `crates/mite-plugin` and `plugins/*`
 # may use it.
-nih_plug = { git = "https://github.com/miteffects/nih-plug", rev = "0925e449f0203144110128a78beaf69bdbfa0228", features = ["assert_process_allocs"] }
+nih_plug = { git = "https://github.com/miteffects/nih-plug", rev = "6ae92dca5ad0925c3c4f74e1c9e5dd4ea3e9a79b", features = ["assert_process_allocs"] }
 # CLAP's C API, for the test host in mite-plugin (the revision nih-plug uses).
 clap-sys = { git = "https://github.com/micahrj/clap-sys.git", rev = "25d7f53fdb6363ad63fbd80049cb7a42a97ac156" }
-nih_plug_xtask = { git = "https://github.com/miteffects/nih-plug", rev = "0925e449f0203144110128a78beaf69bdbfa0228" }
+nih_plug_xtask = { git = "https://github.com/miteffects/nih-plug", rev = "6ae92dca5ad0925c3c4f74e1c9e5dd4ea3e9a79b" }
 
 baseview = "0.4.1"
 keyboard-types = "0.8.3"

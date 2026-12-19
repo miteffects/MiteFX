@@ -1087,6 +1087,7 @@ impl Rng {
 /// lasting 0.6…1.4 of the period. Never a corner, never periodic.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Wander {
+    seed: u32,
     rng: Rng,
     from: f32,
     to: f32,
@@ -1102,6 +1103,7 @@ impl Wander {
         let to = rng.next() * 2.0 - 1.0;
         let jitter = 1.0 / (0.6 + 0.8 * rng.next());
         Self {
+            seed,
             rng,
             from,
             to,
@@ -1109,6 +1111,13 @@ impl Wander {
             step: 0.0,
             jitter,
         }
+    }
+
+    /// Back to where [`Wander::new`] started it (its rate kept): a reset plays as a fresh start.
+    pub(crate) fn reset(&mut self) {
+        let step = self.step;
+        *self = Self::new(self.seed);
+        self.step = step;
     }
 
     #[inline]

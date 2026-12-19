@@ -67,11 +67,8 @@ const GUARD_MS: f32 = 0.5;
 const GUARD_RELEASE_MS: f32 = 20.0;
 /// The platform preview's glide, ms (the integrated loudness it follows moves slowly).
 const PREVIEW_MS: f32 = 300.0;
-/// Unity-gain audition's glide, ms, and how far it may turn the output, dB.
-const UNITY_MS: f32 = 2000.0;
-const UNITY_RANGE_DB: (f32, f32) = (-40.0, 12.0);
-/// Under this (LUFS) a side counts as silent and the unity trim holds.
-const UNITY_FLOOR_LUFS: f32 = -70.0;
+/// Unity-gain audition's glide, ms (it follows GAIN, already smoothed, so only switching moves).
+const UNITY_MS: f32 = 20.0;
 /// The DC filter: second-order high-pass, Hz.
 pub const DC_HZ: f64 = 5.0;
 /// The oversampling factors, in the parameter's order.
@@ -320,11 +317,8 @@ pub struct LimitEngine {
     /// starts at 0), and its delay to the output.
     clip_now: Vec<f32>,
     clip_delay: DryDelay,
-    /// Unity-gain audition: its trim, and the loudness of the dry input and of the wet output.
+    /// Unity-gain audition: GAIN taken back off (Pro-L 2's), from the settings alone.
     unity: LinearSmoother,
-    unity_in: Loudness,
-    unity_out: Loudness,
-    unity_db: f32,
     /// The DC filter: its fade and per-channel state.
     dc_mix: LinearSmoother,
     dc: [Tdf2; 2],
@@ -373,9 +367,6 @@ impl LimitEngine {
             clip_now: Vec::new(),
             clip_delay: DryDelay::new(1, 1),
             unity: LinearSmoother::new(1.0),
-            unity_in: Loudness::new(f64::from(sample_rate)),
-            unity_out: Loudness::new(f64::from(sample_rate)),
-            unity_db: 0.0,
             dc_mix: LinearSmoother::new(0.0),
             dc: [Tdf2::default(); 2],
             dc_coeffs: dc_coeffs(sample_rate),
@@ -408,8 +399,6 @@ impl LimitEngine {
         self.clip_delay = DryDelay::new(max_latency, CHUNK);
         self.clip_now = vec![0.0; CHUNK];
         self.protect = Protect::new(sample_rate, base + 1);
-        self.unity_in = Loudness::new(f64::from(sample_rate));
-        self.unity_out = Loudness::new(f64::from(sample_rate));
         self.dc_coeffs = dc_coeffs(sample_rate);
         self.scratch = [vec![0.0; CHUNK], vec![0.0; CHUNK]];
         self.scale_now = [vec![0.0; CHUNK], vec![0.0; CHUNK]];
@@ -446,9 +435,6 @@ impl LimitEngine {
         self.clip_level.reset(db_to_gain(s.clip_db));
         self.clip_delay.reset();
         self.unity.reset(1.0);
-        self.unity_in.reset();
-        self.unity_out.reset();
-        self.unity_db = 0.0;
         self.dc_mix.reset(if s.dc_filter { 1.0 } else { 0.0 });
         self.dc = [Tdf2::default(); 2];
         self.dither = Dither::new();
@@ -510,19 +496,10 @@ impl LimitEngine {
         self.dc_mix.set_target(if s.dc_filter { 1.0 } else { 0.0 });
         self.dither.set(BITS[s.dither.min(BITS.len() - 1)], Shaping::from_index(s.shaping));
         let curve = ClipCurve::from_index(s.clip_curve);
-        // Unity: the output turned to the dry input's loudness (short-term; momentary for the
-        // first 3 s), held while either side is silent. Its meters run only while it is on (from
-        // the start each time: the first trim lands 400 ms after it is switched on).
-        if !s.unity && self.active.unity {
-            self.unity_in.reset();
-            self.unity_out.reset();
-        }
-        let loud = |l: &Loudness| if l.short_term() > SILENCE_LUFS + 1.0 { l.short_term() } else { l.momentary() };
-        let (li, lo) = (loud(&self.unity_in), loud(&self.unity_out));
-        if li > UNITY_FLOOR_LUFS && lo > UNITY_FLOOR_LUFS {
-            self.unity_db = (li - lo).clamp(UNITY_RANGE_DB.0, UNITY_RANGE_DB.1);
-        }
-        self.unity.set_target(if s.unity { db_to_gain(self.unity_db) } else { 1.0 });
+        // Unity, as Pro-L 2's: GAIN taken back off, from the settings alone (2026-12-19; it was
+        // the input's loudness against the output's, metered, so the same section came out up to
+        // 14 dB apart on a second pass: user, "make it as fab filter has it so it doesnt break").
+        self.unity.set_target(if s.unity { db_to_gain(-s.gain_db) } else { 1.0 });
         if tap.reset.swap(false, Ordering::Relaxed) {
             self.loudness.reset_integration();
             self.tp_max = MINUS_INFINITY_DB;
@@ -689,10 +666,6 @@ impl LimitEngine {
                     out[1] = out[0];
                 }
                 self.loudness.push(out[0], stereo.then_some(out[1]));
-                if s.unity {
-                    self.unity_in.push(dry_pair[0], stereo.then_some(dry_pair[1]));
-                    self.unity_out.push(wet_pair[0], stereo.then_some(wet_pair[1]));
-                }
                 self.acc[record::CEILING] = gain_to_db(c);
                 self.acc[record::CLIP] = self.acc[record::CLIP].min(gain_to_db(1.0 - self.clip_delay.read(0, i)));
             }
@@ -994,7 +967,7 @@ mod tests {
     }
 
     #[test]
-    fn unity_plays_the_output_at_the_inputs_loudness() {
+    fn unity_takes_gain_back_off_from_the_settings_alone() {
         let fs = 48000.0;
         let s = LimitSettings { gain_db: 12.0, oversampling: 1, unity: true, ..LimitSettings::default() };
         let mut e = LimitEngine::new(fs, &s);
@@ -1008,7 +981,16 @@ mod tests {
         };
         let tail = 48000 * 6;
         let (heard, input) = (lufs(&l[tail..]), lufs(&x[tail..]));
-        assert!((heard - input).abs() < 0.5, "heard {heard}, input {input}");
+        // What the limiting takes, not what GAIN gives: at most as loud as the input, and close.
+        assert!(heard <= input + 0.1 && heard > input - 3.0, "heard {heard}, input {input}");
+        // Nothing but GAIN taken off: the output without it, times −GAIN, sample for sample.
+        let s_plain = LimitSettings { unity: false, ..s };
+        let mut plain = LimitEngine::new(fs, &s_plain);
+        let (mut a, mut b) = (x.clone(), x.clone());
+        run(&mut plain, &s_plain, &mut a, &mut b, 512);
+        let k = db_to_gain(-s.gain_db);
+        let worst = a.iter().zip(&l).skip(4800).fold(0.0f32, |m, (p, q)| m.max((p * k - q).abs()));
+        assert!(worst < 1e-6, "{worst}");
         // The loudness column still reads the master, not the trimmed monitoring.
         let s_off = LimitSettings { unity: false, ..s };
         let master = |s: &LimitSettings| {

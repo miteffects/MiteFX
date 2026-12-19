@@ -126,6 +126,8 @@ impl Plugin for MiteShape {
 
     fn initialize(&mut self, _layout: &AudioIOLayout, config: &BufferConfig, context: &mut impl InitContext<Self>) -> bool {
         let settings = self.params.settings();
+        // A render waits for every Linear Phase design (playback takes them as they come).
+        self.engine.set_offline(config.process_mode != ProcessMode::Realtime);
         self.engine.prepare(config.sample_rate, &settings, &self.output());
         self.shared.sample_rate.store(config.sample_rate);
         self.reported_latency = self.engine.latency() as u32;

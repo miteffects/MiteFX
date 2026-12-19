@@ -1751,7 +1751,7 @@ impl CompView {
                 Smart::Off => "Smart · Off — nothing adapts",
                 Smart::Adaptive => "Smart · Adaptive — bends the release to the material",
                 Smart::Vocal => "Smart · Vocal — automatic ratio and knee (∞:1 over a very soft knee): set the threshold and the voice is brought to the front; ATTACK and RELEASE act as set; the detector eases off esses (SIBILANCE)",
-                Smart::Master => "Smart · Master — the curve follows the mix gently to hold the target",
+                Smart::Master => "Smart · Master — the release follows the mix, gently",
             });
         }
         for (i, words) in ["Sidechain — what the detector hears, through its own EQ", "Stereo — L/R or M/S, and how tightly the channels are linked", "Detector & output — topology, lookahead, hold, makeup, oversampling"].into_iter().enumerate() {

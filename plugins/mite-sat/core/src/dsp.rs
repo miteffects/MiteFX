@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use mite_core::{triple_buffer, Handover, HistoryTap, SpectrumTap, TripleReader, TripleWriter};
+use mite_core::{request_line, Handover, HistoryTap, RequestReader, RequestWriter, SpectrumTap};
 use mite_dsp::conv::{Convolver, KernelLayout, KernelSet};
 use mite_dsp::output::{balance, DryDelay};
 use mite_dsp::oversample::Oversampler;
@@ -78,11 +78,9 @@ fn design_split(req: &SplitRequest) -> SplitKernels {
 }
 
 /// The designer thread: designs for the latest request, hands it over, frees what came back.
-fn run_designer(mut requests: TripleReader<SplitRequest>, kernels: Arc<Handover<SplitKernels>>, stop: Arc<AtomicBool>) {
+fn run_designer(mut requests: RequestReader<SplitRequest>, kernels: Arc<Handover<SplitKernels>>, stop: Arc<AtomicBool>) {
     while !stop.load(Ordering::Relaxed) {
-        if let Some(req) = requests.read() {
-            kernels.send(Box::new(design_split(&req)));
-        }
+        requests.serve(|req| kernels.send(Box::new(design_split(req))));
         kernels.collect();
         std::thread::sleep(Duration::from_millis(2));
     }
@@ -171,7 +169,8 @@ pub struct SatEngine {
     convs: Vec<Convolver>,
     lp_bands: Vec<[Vec<f32>; 2]>,
     kernels: Arc<Handover<SplitKernels>>,
-    requests: TripleWriter<SplitRequest>,
+    /// Requests to the designer (offline, each waits for its design: see [`request_line`]).
+    requests: RequestWriter<SplitRequest>,
     last_request: Option<SplitRequest>,
     /// What the convolvers' kernels were made for (kept across a switch out and back in).
     installed: Option<SplitRequest>,
@@ -190,11 +189,17 @@ impl Drop for SatEngine {
 }
 
 impl SatEngine {
+    /// Whether the host renders offline: then each Linear Phase design is waited for, so a
+    /// render never plays the muted wait and comes out the same every time. Allocation-free.
+    pub fn set_offline(&mut self, offline: bool) {
+        self.requests.set_offline(offline && self.designer.is_some());
+    }
+
     /// Allocates and starts the kernel designer; call off the audio thread.
     pub fn new(sample_rate: f32, factor: usize, s: &SatSettings) -> Self {
         let kernels = Arc::new(Handover::new());
         let stop = Arc::new(AtomicBool::new(false));
-        let (requests, reader) = triple_buffer(SplitRequest::new(s.crossovers, sample_rate));
+        let (requests, reader) = request_line(SplitRequest::new(s.crossovers, sample_rate));
         let designer = {
             let (kernels, stop) = (kernels.clone(), stop.clone());
             std::thread::Builder::new().name("mite-sat-split".into()).spawn(move || run_designer(reader, kernels, stop)).ok()
@@ -370,14 +375,19 @@ impl SatEngine {
             }
             return true;
         }
-        let Some(mut set) = self.kernels.take() else {
-            // Nothing designed (the last set went in before a switch out and back): ask again.
-            // (2026-11-10: the second switch into Linear Phase stayed muted waiting for it.)
-            if self.last_request != Some(req) || self.installed.is_some() {
-                self.requests.write(req);
-                self.last_request = Some(req);
+        let mut set = match self.kernels.take() {
+            Some(set) => set,
+            None => {
+                // Nothing designed (the last set went in before a switch out and back): ask again.
+                // (2026-11-10: the second switch into Linear Phase stayed muted waiting for it.)
+                if self.last_request != Some(req) || self.installed.is_some() {
+                    self.requests.write(req);
+                    self.last_request = Some(req);
+                }
+                // Offline the write waited for it: take it now, not a block later.
+                let Some(set) = self.kernels.take() else { return false };
+                set
             }
-            return false;
         };
         if set.request.sample_rate != f64::from(self.sample_rate) {
             self.give_back(set);
@@ -625,6 +635,37 @@ mod tests {
         assert_eq!(latency, Oversampler::latency_for(2) + linear_phase_latency(FS));
         let worst = (latency..input.len()).map(|i| (y[i] - input[i - latency]).abs()).fold(0.0f32, f32::max);
         assert!(worst < 1e-5, "worst {worst}");
+    }
+
+    #[test]
+    fn an_offline_render_in_linear_phase_is_the_same_however_slow_the_designer_is() {
+        // Switched on with the first block, then a crossover moved halfway: a render takes each
+        // design at the block it asked for, so two renders agree sample for sample and none plays
+        // the muted wait (2026-12-19 sweep).
+        let mut s = driven();
+        s.crossovers = [Some(200.0), Some(2000.0), None, None, None];
+        let input = noise(48_000, 5);
+        let out = Output::default();
+        let go = |pause_us: u64| {
+            let mut e = SatEngine::new(FS, 2, &s);
+            e.set_offline(true);
+            e.prepare(FS, 2, &s, &out, false);
+            let tap = HistoryTap::new(1024);
+            let mut y = input.clone();
+            for (k, chunk) in y.chunks_mut(256).enumerate() {
+                let mut now = s;
+                if k >= 90 {
+                    now.crossovers[0] = Some(400.0);
+                }
+                e.process(&mut [chunk], &now, 2, true, &out, &tap, None);
+                std::thread::sleep(std::time::Duration::from_micros(pause_us));
+            }
+            (y, e.latency())
+        };
+        let ((a, latency), (b, _)) = (go(0), go(2000));
+        assert_eq!(a, b);
+        let quiet = a[4800 + latency..].chunks(480).map(|c| c.iter().fold(0.0f32, |m, v| m.max(v.abs()))).fold(f32::MAX, f32::min);
+        assert!(quiet > 0.05, "a 10 ms window peaks at {quiet}");
     }
 
     #[test]

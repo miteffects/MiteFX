@@ -256,7 +256,7 @@ fn knee_snapshots(json: &str) -> Option<String> {
     let last_model = (mite_dsp::sat::Model::ALL.len() - 1) as f64;
     for slot in v.get_mut("slots")?.as_array_mut()?.iter_mut() {
         let Some(values) = slot.as_object_mut() else { continue };
-        let auto = values.get("auto_gain").and_then(serde_json::Value::as_f64).map_or(true, |n| n > 0.5);
+        let auto = values.get("auto_gain").and_then(serde_json::Value::as_f64).is_none_or(|n| n > 0.5);
         for b in 1..=BANDS {
             let model = values.get(&format!("b{b}_model")).and_then(serde_json::Value::as_f64).map_or(1, |n| (n * last_model).round() as usize);
             let Some(n) = values.get(&format!("b{b}_drive")).and_then(serde_json::Value::as_f64) else { continue };
@@ -279,7 +279,7 @@ fn knee_snapshots(json: &str) -> Option<String> {
 pub fn lift_preset(values: &mut mite_core::presets::PresetValues, from: u32) {
     if from < 10 {
         lift_preset_v5(values, from);
-        let auto = values.get("auto_gain").map_or(true, |&v| v > 0.5);
+        let auto = values.get("auto_gain").is_none_or(|&v| v > 0.5);
         for b in 1..=BANDS {
             let model = values.get(&format!("b{b}_model")).map_or(1, |v| v.round() as usize);
             let Some(&d) = values.get(&format!("b{b}_drive")) else { continue };

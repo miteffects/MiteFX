@@ -294,7 +294,7 @@ impl LimitView {
             vec![
                 FooterToggle { id: TRUE_PEAK.id, glyph: ToggleGlyph::TruePeak, words: "True peak — the ceiling holds between the samples too, as a converter or an encoder hears it" },
                 FooterToggle { id: DC_FILTER.id, glyph: ToggleGlyph::DcFilter, words: "DC filter — takes out an offset below 5 Hz before anything else, so it cannot eat the headroom" },
-                FooterToggle { id: UNITY.id, glyph: ToggleGlyph::Unity, words: "Unity gain — hear the limiting at the input's loudness, so louder never sounds better by itself (monitoring: off before you render)" },
+                FooterToggle { id: UNITY.id, glyph: ToggleGlyph::Unity, words: "Unity gain — takes GAIN back off, as Pro-L does, so you hear only what the limiting does (monitoring: off before you render)" },
                 FooterToggle { id: DELTA.id, glyph: ToggleGlyph::Delta, words: "Delta — hear only what the limiter takes away, time-aligned" },
                 FooterToggle { id: BYPASS.id, glyph: ToggleGlyph::Bypass, words: "Bypass — the input, latency kept" },
             ],
@@ -903,7 +903,7 @@ impl LimitView {
         }
         let mut x = if Self::on(cx.host, DELTA.id) { HIST_W - 100.0 } else { HIST_W - 56.0 };
         if Self::on(cx.host, UNITY.id) {
-            // Heard at the input's loudness: say so where the output is drawn.
+            // GAIN taken back off (monitoring): say so where the output is drawn.
             let r = RoundedRect::from_rect(Rect::new(x, DISPLAY_TOP + 10.0, x + 36.0, DISPLAY_TOP + 46.0), 10.0);
             cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.accent.multiply_alpha(0.18), None, &r);
             glow_stroke(cx, &r, 1.5, theme.accent, theme.accent, 9.0);

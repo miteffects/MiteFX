@@ -51,7 +51,8 @@ pub const PROTECT: ParamSpec = spec("protect", "Protect", "%", 0.0, 100.0, 0.0, 
 
 // ---- Output -------------------------------------------------------------------------------
 
-/// Monitoring: the output turned to the input's loudness (slice 4).
+/// Monitoring: GAIN taken back off, as Pro-L 2 does (2026-12-19; it was the input's loudness
+/// against the output's, metered, which came out differently on every pass).
 pub const UNITY: BoolSpec = BoolSpec { id: "unity", name: "Unity Gain", default: false };
 pub const DELTA: BoolSpec = BoolSpec { id: "delta", name: "Delta", default: false };
 pub const BYPASS: BoolSpec = BoolSpec { id: "bypass", name: "Bypass", default: false };

@@ -17,8 +17,8 @@
 //!    drive, a slow program-dependent tail, faster recovery off transients, and (Vari-Mu) a ratio
 //!    that firms up the harder a stage is driven. It never changes the static curve.
 //! 3. **Smart.** Trackers on the detector bend the compressor to the material: Adaptive scales
-//!    the release by the crest factor; Vocal and Master also slide every threshold to hold a
-//!    target gain reduction, and Vocal eases the detector off esses.
+//!    the release by the crest factor (Master gently); Vocal plays its stages as Pro-C's Vocal
+//!    style and eases the detector off esses. Nothing slides a threshold (see [`Smart::Master`]).
 //!
 //! The detector hears the input (feed-forward), the output (feedback) or the external key,
 //! through up to three EQ bands. Stereo works as L/R or M/S with a continuous link. Lookahead
@@ -445,7 +445,10 @@ pub enum Smart {
     /// guard; the release is RELEASE (no crest scaling: see [`adaptive_release_scale`]). (Until 2026-11-05 it slid the thresholds to hold a target
     /// reduction, a leveler that rode the voice up and down.)
     Vocal,
-    /// Adaptive (gently), plus the thresholds slide slowly (up to ±9 dB).
+    /// Adaptive, gently. (Until 2026-12-19 the thresholds also slid, up to ±9 dB over seconds, to
+    /// hold a target reduction: a quiet section after a loud one came out 6 dB louder than when
+    /// played alone, 2 dB still 8 s in. User: "make it as fab filter has it so it doesnt break
+    /// ever"; Pro-C has no such leveler. `target_gr` stays in the state, unused.)
     Master,
 }
 
@@ -461,9 +464,9 @@ impl Smart {
         }
     }
 
-    /// Whether it slides the thresholds.
+    /// Whether it slides the thresholds: never since 2026-12-19 (see [`Smart::Master`]).
     pub fn tracks_threshold(self) -> bool {
-        self == Self::Master
+        false
     }
 
     /// Whether it sets the compressing stages' ratio and knee itself (they show as automatic).
@@ -627,6 +630,10 @@ impl Default for CompTelemetry {
         }
     }
 }
+
+/// The compressor's control clock, samples: what it works out once per piece (Smart's release
+/// scale) it works out at these boundaries of its own count, not the host's blocks.
+pub const CONTROL_STEP: usize = 64;
 
 /// A one-pole coefficient for a time constant.
 #[inline]
@@ -866,6 +873,8 @@ pub struct Compressor {
     sib_avg: f32,
     sib_guard: f32,
     offset_db: f32,
+    /// Samples since the last reset, for [`CONTROL_STEP`]'s clock.
+    clock: usize,
     /// What auto makeup adds now, dB (0 while it is off).
     auto_db: f32,
     /// The stages' thresholds and knees in the level they work on, while nothing glides.
@@ -903,6 +912,7 @@ impl Compressor {
             sib_avg: 0.0,
             sib_guard: 0.0,
             offset_db: 0.0,
+            clock: 0,
             auto_db: 0.0,
             levels: [(0.0, 0.0); STAGES],
             levels_valid: false,
@@ -991,6 +1001,7 @@ impl Compressor {
         self.sib_avg = 0.0;
         self.sib_guard = 0.0;
         self.offset_db = 0.0;
+        self.clock = 0;
         self.auto_db = if s.auto_makeup { auto_makeup_db(&s.played().stages) } else { 0.0 };
         self.levels_valid = false;
         self.makeup.reset(s.makeup_total_db(self.auto_db));
@@ -1047,7 +1058,66 @@ impl Compressor {
 
     /// Processes `channels` (one or two) in place. `key` is the sidechain input (one or two
     /// channels, at least as long), used when `s.external_key` is on; without it the key is silent.
+    ///
+    /// Runs in pieces that end on [`CONTROL_STEP`] boundaries of its own clock, so what is worked
+    /// out once per piece (Smart's release scale from the crest so far) lands on the same samples
+    /// whatever the host's block size (it was once per host block: −55 dB of difference between
+    /// 64- and 512-sample blocks, 2026-12-19).
     pub fn process(
+        &mut self,
+        channels: &mut [&mut [f32]],
+        key: Option<&[&[f32]]>,
+        s: &CompSettings,
+    ) -> CompTelemetry {
+        let len = channels.iter().map(|c| c.len()).min().unwrap_or(0);
+        let key_len = key.map_or(usize::MAX, |k| k.iter().map(|c| c.len()).min().unwrap_or(0));
+        if len == 0 || channels.len() > 2 || key_len < len || key.is_some_and(|k| k.is_empty() || k.len() > 2) {
+            return self.process_piece(channels, key, s);
+        }
+        let mut t: Option<CompTelemetry> = None;
+        let mut at = 0;
+        while at < len {
+            let n = (CONTROL_STEP - self.clock % CONTROL_STEP).min(len - at);
+            let (first, rest) = channels.split_at_mut(1);
+            let a = &mut first[0][at..at + n];
+            let ks: Option<[&[f32]; 2]> = key.map(|k| [&k[0][at..at + n], &k[k.len() - 1][at..at + n]]);
+            let kn = key.map_or(0, <[&[f32]]>::len);
+            let kp = ks.as_ref().map(|k| &k[..kn]);
+            let pt = if let Some(c1) = rest.first_mut() {
+                let b = &mut c1[at..at + n];
+                self.process_piece(&mut [a, b], kp, s)
+            } else {
+                self.process_piece(&mut [a], kp, s)
+            };
+            self.clock = self.clock.wrapping_add(n);
+            at += n;
+            // On the clock's boundaries only: the crest so far, for the next step's release scale.
+            if self.clock % CONTROL_STEP == 0 {
+                self.crest_db = gain_to_db(self.fast_env) - gain_to_db(self.slow_sq.sqrt());
+            }
+            t = Some(match t {
+                None => pt,
+                Some(mut m) => {
+                    for c in 0..2 {
+                        m.in_peak_db[c] = m.in_peak_db[c].max(pt.in_peak_db[c]);
+                        m.out_peak_db[c] = m.out_peak_db[c].max(pt.out_peak_db[c]);
+                        m.cut_db[c] = m.cut_db[c].min(pt.cut_db[c]);
+                        m.lift_db[c] = m.lift_db[c].max(pt.lift_db[c]);
+                    }
+                    m.detector_db = m.detector_db.max(pt.detector_db);
+                    for d in 0..3 {
+                        m.detector_levels_db[d] = m.detector_levels_db[d].max(pt.detector_levels_db[d]);
+                    }
+                    m.stage_db = pt.stage_db;
+                    m.smart_offset_db = pt.smart_offset_db;
+                    m
+                }
+            });
+        }
+        t.unwrap_or_default()
+    }
+
+    fn process_piece(
         &mut self,
         channels: &mut [&mut [f32]],
         key: Option<&[&[f32]]>,
@@ -1077,7 +1147,7 @@ impl Compressor {
             g.target(st);
         }
         let order = order(&s.stages);
-        // Smart: the release scale from the crest of the previous block.
+        // Smart: the release scale from the crest of the previous piece.
         let rel_scale = adaptive_release_scale(self.crest_db, s.smart, s.smart_amount);
         let style = s.style;
         let attack_a: [f32; STAGES] =
@@ -1495,8 +1565,6 @@ impl Compressor {
             t.out_peak_db[1] = t.out_peak_db[1].max(if stereo { or.abs() } else { ol.abs() });
             t.detector_db = t.detector_db.max(mono);
         }
-        // Crest of this block, for the next block's release scale.
-        self.crest_db = gain_to_db(self.fast_env) - gain_to_db(self.slow_sq.sqrt());
         for v in t.in_peak_db.iter_mut().chain(t.out_peak_db.iter_mut()) {
             *v = gain_to_db(*v);
         }
@@ -1969,6 +2037,26 @@ mod tests {
             c.process(&mut [b], None, s);
         }
         y
+    }
+
+    #[test]
+    fn every_smart_mode_is_the_same_for_any_block_size_and_holds_no_threshold() {
+        // Spiky then steady, so Adaptive's release scale moves.
+        let x: Vec<f32> = (0..96_000)
+            .map(|i| {
+                let t = i as f32 / FS;
+                let hit = if (i / 12_000) % 2 == 0 { (-((i % 6000) as f32) / 600.0).exp() } else { 0.3 };
+                0.8 * hit * (std::f32::consts::TAU * 150.0 * t).sin()
+            })
+            .collect();
+        for smart in [Smart::Adaptive, Smart::Vocal, Smart::Master] {
+            let s = CompSettings { smart, ..settings(&[stage(Quadrant::Compress, -24.0, 4.0)]) };
+            let a = run_blocks(&s, &x, 512);
+            for block in [1, 37, 64, 4096] {
+                assert_eq!(a, run_blocks(&s, &x, block), "{smart:?} at {block}");
+            }
+            assert!(!smart.tracks_threshold());
+        }
     }
 
     #[test]
