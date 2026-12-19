@@ -150,6 +150,24 @@ fn plan(work: &Path) -> Result<Vec<(String, Setting, std::path::PathBuf)>, Strin
     p.push(("alias-os4".to_owned(), Setting { oversampling: Some(4.0), ..fast }, high));
     p.push(("link100".to_owned(), Setting { threshold: -30.0, ..BASE }, split.clone()));
     p.push(("link0".to_owned(), Setting { threshold: -30.0, link: 0.0, ..BASE }, split));
+    // MITEFX_MAKEUP_MAP=1: Pro-C 3's auto gain over a grid of thresholds, ratios and knees
+    // (render with MITEFX_COMPARE_FILTER=fab-mk; the gain below every knee is the makeup alone).
+    if std::env::var_os("MITEFX_MAKEUP_MAP").is_some() {
+        let stepped = sig("stepped", &|| signals::stepped_tone(RATE))?;
+        for t in [-40.0, -30.0, -20.0, -10.0, 0.0] {
+            for r in [1.5, 2.0, 4.0, 10.0, 100.0] {
+                for k in [0.0, 12.0, 24.0] {
+                    p.push((format!("mk_t{t}_r{r}_k{k}"), Setting { threshold: t, ratio: r, knee: k, auto_makeup: true, ..BASE }, stepped.clone()));
+                }
+            }
+        }
+        for range in [6.0, 18.0] {
+            p.push((format!("mk_t-30_r4_k0_range{range}"), Setting { threshold: -30.0, ratio: 4.0, range, auto_makeup: true, ..BASE }, stepped.clone()));
+        }
+        for style in 1..PAIRS.len() {
+            p.push((format!("mk_t-30_r4_k0_style{style}"), Setting { threshold: -30.0, ratio: 4.0, style, auto_makeup: true, ..BASE }, stepped.clone()));
+        }
+    }
     // Timed three times (a render's time swings with the host): the fastest counts.
     for k in 0..CPU_RUNS {
         p.push((format!("cpu{k}"), Setting { threshold: -30.0, attack: 10.0, release: 100.0, ..BASE }, noise.clone()));
@@ -260,7 +278,7 @@ pub fn tables(work: &Path, rendered: &std::collections::BTreeMap<String, Rendere
     tables.push(range);
     let mut makeup = Table::new(
         "Auto makeup: threshold −20 dB, ratio 4:1",
-        "The level change with auto makeup on, at a few input levels (0 dB: the output matches the input). Both are fixed estimates from the settings, not measured loudness (Pro-C 3's manual calls its own an educated guess); Mite Comp cancels its curve at −12 dBFS. Informational: no verdict.",
+        "The level change with auto makeup on, at a few input levels (0 dB: the output matches the input). Both are fixed estimates from the settings, not measured loudness (Pro-C 3's manual calls its own an educated guess); Mite Comp follows Pro-C 3's own law (0.324 × the cut at 0 dBFS). Informational: no verdict.",
         &["Input (dBFS)", "Pro-C 3", "Mite Comp"],
     );
     let (mf, mm) = (gains(Vendor::Fab, "automakeup")?, gains(Vendor::Mite, "automakeup")?);

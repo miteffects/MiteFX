@@ -85,30 +85,21 @@ const MODEL_MS: f64 = 20.0;
 const STRUCTURE_MS: f64 = 10.0;
 /// The difference's high-pass, Hz.
 const HP_HZ: f64 = 5.0;
-/// The band level auto gain reads (mean square), ms. Slow, so the makeup holds through a song's
-/// phrases instead of riding them (300 ms moved it ±0.5 dB between loud and quiet stretches,
-/// 2026-11-24); it starts as a plain average of what it has heard, so it settles within the
-/// first second all the same.
-const LEVEL_MS: f64 = 2000.0;
-/// Auto gain's measured trim: mean squares over this long (s), corrected this far (dB).
-const TRIM_SECONDS: f64 = 1.5;
-const TRIM_LIMIT_DB: f64 = 12.0;
-/// Tape and Transformer: their emphasis makes the prediction coarser (it depends on the band's
-/// spectrum), so the trim reaches further.
-const TRIM_LIMIT_MAGNET_DB: f64 = 12.0;
+/// Auto gain, measured on FabFilter Saturn 2 (user, 2026-12-19: "just implement same auto
+/// makeup that fabfilter has", after the measured auto gain made the same section up to 3 dB
+/// louder after a loud one): Saturn's level compensation is static, a function of the drive, and
+/// a tone at about −14 dBFS peak comes out as loud as it went in (its Saturation, Tape and
+/// Transformer styles cross unity between −13 and −19 dBFS from 60 % drive up, the tubes nearer
+/// −9): quieter material is lifted, louder pulled down, the same on every playback. Here: the
+/// band's predicted gain for a sine of this amplitude is taken back. (Until 2026-12-19 a meter
+/// read the band's level and a measured trim chased the output's.)
+/// The reference is a 1 kHz sine (Saturn's was read on an 882 Hz one): Tape and Transformer
+/// drive their core with it through their emphasis.
+pub const AUTO_REF_DB: f32 = -14.0;
+const AUTO_REF_AMPLITUDE: f32 = 0.199_526_23;
+const AUTO_REF_HZ: f32 = 1000.0;
 /// Auto gain never moves a band by more than this, dB.
 const AUTO_LIMIT_DB: f64 = 24.0;
-/// Below this mean square (−80 dBFS) the trim is not measured.
-const TRIM_GATE: f64 = 1e-8;
-/// Auto gain matches the music, not the gaps in it: its meters (the prediction's level and the
-/// trim's) only run while the band's short-term level (mean square over this long, ms) is within
-/// [`HIT_GATE_DB`] of its recent loudest, which falls back with this time constant (ms). On sparse
-/// material (a kick, speech) the tails and bleed between hits are left out: saturation lifts them
-/// by the whole drive, and matching them pulled the hits down by as much. 5 ms: at 20 ms the
-/// gate closed late after each loud stretch and let its quiet start into the meters.
-const SHORT_MS: f64 = 5.0;
-const TOP_RELEASE_MS: f64 = 1000.0;
-const HIT_GATE_DB: f64 = 10.0;
 /// The envelope the operating point follows (the peak going into the curve): attack and release, ms.
 pub const ENV_ATTACK_MS: f64 = 10.0;
 pub const ENV_RELEASE_MS: f64 = 150.0;
@@ -1254,22 +1245,6 @@ struct BandCore {
     fb_last: [f32; 2],
     /// Punch and Body's transient detector (Mite Shape's), on the band going in.
     hit: crate::eq::ShapeDetector,
-    /// The band's level (mean square, both channels), for auto gain.
-    level: f64,
-    /// The same through Tape's and Transformer's emphasis (what their cores are driven with), and
-    /// those filters' states per channel.
-    level_emph: [f64; 2],
-    emph_state: [[f32; 2]; 2],
-    /// Auto gain's trim meters: mean squares in and out (after the prediction).
-    trim_in: f64,
-    trim_out: f64,
-    /// The gate auto gain's meters run behind: the short-term mean square going in, and its
-    /// recent loudest.
-    short: f64,
-    top: f64,
-    /// How many samples the meters have taken: until it passes their time constant they average
-    /// all of them (a slow meter otherwise starts far off and drifts in for seconds).
-    heard: f64,
     /// The dynamics: the detector's peak (linear) and the gain now, dB. They run whether or not
     /// the curve does, so `clear` leaves them.
     dyn_peak: f32,
@@ -1294,14 +1269,6 @@ impl BandCore {
             fb: [[0.0; 2]; 2],
             fb_last: [0.0; 2],
             hit: crate::eq::ShapeDetector::new(48_000.0, PUSH_TRANSIENT_MS, 1.0),
-            level: 0.0,
-            level_emph: [0.0; 2],
-            emph_state: [[0.0; 2]; 2],
-            trim_in: 0.0,
-            trim_out: 0.0,
-            short: 0.0,
-            top: 0.0,
-            heard: 0.0,
             dyn_peak: 0.0,
             dyn_db: 0.0,
             dyn_ref: None,
@@ -1333,14 +1300,6 @@ impl BandCore {
         self.fb = other.fb;
         self.fb_last = other.fb_last;
         self.hit = other.hit;
-        self.level = other.level;
-        self.level_emph = other.level_emph;
-        self.emph_state = other.emph_state;
-        self.trim_in = other.trim_in;
-        self.trim_out = other.trim_out;
-        self.short = other.short;
-        self.top = other.top;
-        self.heard = other.heard;
         self.dyn_peak = other.dyn_peak;
         self.dyn_db = other.dyn_db;
         self.dyn_ref = other.dyn_ref;
@@ -1378,14 +1337,6 @@ impl Core {
         self.split.reset();
         for b in &mut self.bands {
             b.clear();
-            b.level = 0.0;
-            b.level_emph = [0.0; 2];
-            b.emph_state = [[0.0; 2]; 2];
-            b.trim_in = 0.0;
-            b.trim_out = 0.0;
-            b.short = 0.0;
-            b.top = 0.0;
-            b.heard = 0.0;
             b.dyn_peak = 0.0;
             b.dyn_db = 0.0;
             b.dyn_ref = None;
@@ -1416,18 +1367,9 @@ impl Core {
         for (slot, parent) in parents.iter().enumerate() {
             let Some(parent) = *parent else { continue };
             let p = &self.bands[parent];
-            let meters = (p.level, p.level_emph, p.trim_in, p.trim_out, p.short, p.top);
             let dynamics = (p.dyn_peak, p.dyn_db, p.dyn_ref);
             let band = &mut self.bands[slot];
             band.clear();
-            (
-                band.level,
-                band.level_emph,
-                band.trim_in,
-                band.trim_out,
-                band.short,
-                band.top,
-            ) = meters;
             (band.dyn_peak, band.dyn_db, band.dyn_ref) = dynamics;
             for c in 0..2 {
                 let r = self.ring(slot, c);
@@ -1461,7 +1403,6 @@ struct Eased {
     engage: f64,
     audible: f64,
     comp: f64,
-    trim: f64,
     /// The dynamics amount as it glides, and the gain's attack and release coefficients per
     /// sample.
     dyn_amount: f64,
@@ -1490,7 +1431,6 @@ impl Eased {
             engage: if b.bypass { 0.0 } else { 1.0 },
             audible: if audible { 1.0 } else { 0.0 },
             comp: 1.0,
-            trim: 1.0,
             dyn_amount: f64::from(b.dyn_amount),
             feedback: f64::from(b.feedback.clamp(0.0, 1.0)),
             feedback_ln: f64::from(b.feedback_hz.clamp(FEEDBACK_HZ.0, FEEDBACK_HZ.1)).ln(),
@@ -1594,7 +1534,6 @@ pub struct Saturator {
     switch_step: f64,
     model_step: f64,
     fade_step: f64,
-    level_k: f64,
     /// Each band's feedback band-pass at the high rate: the state-variable gains and its damping.
     fb_tune: [[f32; 4]; BANDS],
     /// Each band's Harmonic recipe as it glides, and Punch and Body's push now.
@@ -1605,17 +1544,13 @@ pub struct Saturator {
     fb_scale: [f64; BANDS],
     /// The recipe Harmonic's steepest slope was last measured for, and the slope.
     slope_of: [(Recipe, f32); BANDS],
-    trim_k: f64,
-    short_k: f64,
-    top_fall: f64,
     /// The dynamics detector's fall per sample, and its reference's step per sample.
     dyn_fall: f32,
     dyn_ref_k: f32,
     env_k: (f32, f32),
-    /// Tape's and Transformer's emphasis at the high rate, and (pre only) at the base rate for
-    /// the levels auto gain reads.
+    /// Tape's and Transformer's emphasis at the high rate, and its gain at auto gain's reference.
     emph: [(Tilt, Tilt); 2],
-    emph_base: [Tilt; 2],
+    emph_ref: [f32; 2],
     hp_k: f32,
     /// The values each control step ramps from and to, by band slot: gain, bias, share, post, fader.
     from: [[f32; 8]; BANDS],
@@ -1662,20 +1597,16 @@ impl Saturator {
             switch_step: 0.0,
             model_step: 0.0,
             fade_step: 0.0,
-            level_k: 0.0,
             fb_tune: [[0.0; 4]; BANDS],
             recipe_now: [[0.0; HARMONICS]; BANDS],
             push: [1.0; BANDS],
             fb_scale: [1.0; BANDS],
             slope_of: [([f32::NAN; HARMONICS], 1.0); BANDS],
-            trim_k: 0.0,
-            short_k: 0.0,
-            top_fall: 1.0,
             dyn_fall: 0.0,
             dyn_ref_k: 0.0,
             env_k: (0.0, 0.0),
             emph: [(Tilt::IDENTITY, Tilt::IDENTITY); 2],
-            emph_base: [Tilt::IDENTITY; 2],
+            emph_ref: [1.0; 2],
             hp_k: 0.0,
             from: [[0.0; 8]; BANDS],
             to: [[0.0; 8]; BANDS],
@@ -1715,15 +1646,11 @@ impl Saturator {
         self.switch_step = CONTROL as f64 * 1000.0 / (SWITCH_MS * self.fs);
         self.model_step = 1000.0 / (MODEL_MS * self.fs);
         self.fade_step = 1000.0 / (STRUCTURE_MS * self.fs);
-        self.level_k = per(LEVEL_MS);
         for core in &mut self.cores {
             for b in &mut core.bands {
                 b.hit.set_times(self.fs, PUSH_TRANSIENT_MS, 1.0);
             }
         }
-        self.trim_k = per(TRIM_SECONDS * 1000.0);
-        self.short_k = per(SHORT_MS);
-        self.top_fall = 1.0 - per(TOP_RELEASE_MS);
         self.dyn_fall = (1.0 - per(DYN_PEAK_MS)) as f32;
         self.dyn_ref_k = per(DYN_REF_MS) as f32;
         self.hp_k = (-std::f64::consts::TAU * HP_HZ / self.fs).exp() as f32;
@@ -1743,7 +1670,7 @@ impl Saturator {
         let hi_rate = self.fs * self.factor as f64;
         self.env_k = env_coefficients(hi_rate);
         self.emph = [emphasis(0, hi_rate as f32), emphasis(1, hi_rate as f32)];
-        self.emph_base = [emphasis(0, self.fs as f32).0, emphasis(1, self.fs as f32).0];
+        self.emph_ref = [0, 1].map(|w| self.emph[w].0.magnitude(f64::from(AUTO_REF_HZ), hi_rate) as f32);
         self.reset(s);
     }
 
@@ -1837,7 +1764,7 @@ impl Saturator {
         let e = &self.eased[b];
         let share = e.share();
         let auto = if auto_gain {
-            e.comp * e.trim.powf(share)
+            e.comp
         } else {
             1.0
         };
@@ -1924,14 +1851,6 @@ impl Saturator {
                 (*v - step).max(target)
             };
         };
-        let level = self.cores[self.active]
-            .bands
-            .each_ref()
-            .map(|b| (b.level, b.level_emph));
-        let trim_ms = self.cores[self.active]
-            .bands
-            .each_ref()
-            .map(|b| (b.trim_in, b.trim_out));
         for b in 0..BANDS {
             if !self.live[b] {
                 continue;
@@ -2030,44 +1949,23 @@ impl Saturator {
                     core.bands[b].magnet[other] = [Magnet::default(); 2];
                 }
             }
-            // Auto gain: the curve's predicted gain for a sine at the band's level, then a trim
-            // measured on the music.
+            // Auto gain, as Saturn 2 does it: from the settings alone, the curve's gain for a
+            // sine at the reference level taken back (no meters, so no memory: every playback
+            // comes out the same).
             let share = e.share();
             let model = e.lanes[e.lane];
-            // Tape and Transformer: the level their emphasis drives the core with (the inverse
-            // after it takes back about as much as it lifted).
-            let ms = model.magnet().map_or(level[b].0, |w| level[b].1[w]);
-            let amplitude = (2.0 * ms).sqrt() as f32;
+            let emphasis_gain = model.magnet().map_or(1.0, |w| self.emph_ref[w]);
             let predicted = f64::from(predicted_gain(
                 model,
-                amplitude,
+                AUTO_REF_AMPLITUDE * emphasis_gain,
                 e.drive_db as f32,
                 e.bias as f32,
                 share as f32,
             ))
             .max(1e-6);
             let limit = 10f64.powf(AUTO_LIMIT_DB / 20.0);
-            // Its inputs (level, eased settings) are smooth already: no lag of its own, so the
-            // level holds while drive or bypass move.
+            // Its inputs (eased settings) are smooth already: no lag of its own.
             e.comp = (1.0 / predicted).clamp(1.0 / limit, limit);
-            let (tin, tout) = trim_ms[b];
-            if s.auto_gain && tin > TRIM_GATE && tout > TRIM_GATE {
-                let lim = 10f64.powf(
-                    if model.magnet().is_some() {
-                        TRIM_LIMIT_MAGNET_DB
-                    } else {
-                        TRIM_LIMIT_DB
-                    } / 20.0,
-                );
-                ease(
-                    &mut e.trim,
-                    (tin / tout).sqrt().clamp(1.0 / lim, lim),
-                    self.trim_k * CONTROL as f64,
-                );
-            }
-            if !s.auto_gain {
-                e.trim = 1.0;
-            }
         }
         let fs = self.fs as f32;
         for b in 0..BANDS {
@@ -2278,12 +2176,6 @@ impl Saturator {
                 let ms = mode.mid_side();
                 let driven = mode.driven();
                 let driven = [driven[0], driven[1] && n_ch == 2];
-                // Mean square across what goes through the curves, going in and coming out (before
-                // the gains). Mid and side add up (M² + S² is the mean of L² and R²).
-                let mut power = [0.0f64; CHUNK];
-                let mut power_emph = [[0.0f64; CHUNK]; 2];
-                let mut power_out = [0.0f64; CHUNK];
-                let per_ch = if ms { 1.0 } else { 1.0 / n_ch as f64 };
                 // A: each channel's delayed band, the signals going in and their delayed selves
                 // (x_d), the wake-up pre-roll, and the stretch up to the high rate (signal c at
                 // `hi[c·HI_CH..]`).
@@ -2324,14 +2216,7 @@ impl Saturator {
                 }
                 for c in (0..n_ch).filter(|&c| driven[c]) {
                     for i in 0..n {
-                        let v = input[c][i];
-                        power[i] += f64::from(v) * f64::from(v) * per_ch;
-                        for (w, pe) in power_emph.iter_mut().enumerate() {
-                            let ve =
-                                f64::from(self.emph_base[w].process(&mut band.emph_state[w][c], v));
-                            pe[i] += ve * ve * per_ch;
-                        }
-                        peak_in = peak_in.max(v.abs());
+                        peak_in = peak_in.max(input[c][i].abs());
                     }
                     if engaged && band.idle && latency > 0 {
                         // Waking up: run the band's recent past (its ring) through the
@@ -2470,10 +2355,6 @@ impl Saturator {
                         band.hp[c] = (x1, y1);
                         band.tone[c] = tone;
                     }
-                    for i in 0..n {
-                        let pre = xde[c][i] + diff[c][i];
-                        power_out[i] += f64::from(pre) * f64::from(pre) * per_ch;
-                    }
                 }
                 // The dynamics: a peak detector on what goes into the curves (the band before
                 // drive), against the band's own average level (the threshold, in dB over a
@@ -2587,25 +2468,6 @@ impl Saturator {
                         dry_out[ci][c][i] += xds[c][i];
                     }
                 }
-                let comp2 = e.comp * e.comp;
-                let gate = 10f64.powf(-HIT_GATE_DB / 10.0);
-                for i in 0..n {
-                    band.short += self.short_k * (power[i] - band.short);
-                    band.top = band.short.max(band.top * self.top_fall);
-                    if band.short < band.top * gate {
-                        continue;
-                    }
-                    band.heard += 1.0;
-                    let first = 1.0 / band.heard;
-                    let level_k = self.level_k.max(first);
-                    band.level += level_k * (power[i] - band.level);
-                    for w in 0..2 {
-                        band.level_emph[w] += level_k * (power_emph[w][i] - band.level_emph[w]);
-                    }
-                    let trim_k = self.trim_k.max(first);
-                    band.trim_in += trim_k * (power[i] - band.trim_in);
-                    band.trim_out += trim_k * (power_out[i] * comp2 - band.trim_out);
-                }
                 if ci == shown {
                     telemetry.in_peak[b] = telemetry.in_peak[b].max(peak_in);
                     telemetry.out_peak[b] = telemetry.out_peak[b].max(peak_out);
@@ -2613,7 +2475,7 @@ impl Saturator {
                     telemetry.dynamics[b] = crate::db_to_gain(band.dyn_db);
                     telemetry.threshold[b] = band.dyn_ref.map_or(0.0, crate::db_to_gain);
                     telemetry.auto[b] = if s.auto_gain {
-                        (e.comp * e.trim.powf(e.share())) as f32
+                        e.comp as f32
                     } else {
                         1.0
                     };
@@ -3925,72 +3787,50 @@ mod tests {
     }
 
     #[test]
-    fn auto_gain_keeps_the_level() {
+    fn auto_gain_is_saturn_2s_static_law() {
+        // A tone at the reference level comes out as loud as it went in; quieter is lifted and
+        // louder pulled down, the more the harder it is driven (Saturn 2, measured).
         let rms = |v: &[f32]| {
             (v.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>() / v.len() as f64).sqrt()
         };
-        for m in [
-            Model::Tape,
-            Model::Tube,
-            Model::Transformer,
-            Model::Diode,
-            Model::Soft,
-            Model::Hard,
-            Model::Fold,
-        ] {
+        let gain = |m: Model, drive: f32, amp_db: f32| {
+            let input = tone(96_000, crate::db_to_gain(amp_db), K);
+            let mut s = band(m, drive);
+            s.auto_gain = true;
+            let mut sat = Saturator::new(FS, 2, &s);
+            let (y, _) = run(&mut sat, &input, &s, 512);
+            20.0 * (rms(&y[48_000..]) / rms(&input[48_000..])).log10()
+        };
+        for m in [Model::Tape, Model::Tube, Model::Transformer, Model::Diode, Model::Soft, Model::Hard, Model::Fold] {
             for drive in [6.0f32, 18.0, 36.0] {
-                // The trim settles over seconds (1.5 s time constant): judge the last two.
-                for input in [tone(288_000, 0.25, K), noise(288_000, 9, 0.3)] {
-                    let mut s = band(m, drive);
-                    s.auto_gain = true;
-                    let mut sat = Saturator::new(FS, 2, &s);
-                    let (y, _) = run(&mut sat, &input, &s, 512);
-                    let tail = 192_000..;
-                    let db = 20.0 * (rms(&y[tail.clone()]) / rms(&input[tail])).log10();
-                    assert!(db.abs() < 1.0, "{m:?} at {drive} dB: {db:.2} dB");
-                }
+                let at_ref = gain(m, drive, AUTO_REF_DB);
+                // The prediction is a sine's through the bare curve: Tape's and Transformer's
+                // emphasis and loop move them a little off it.
+                let tolerance = if m.magnet().is_some() { 1.0 } else { 0.3 };
+                assert!(at_ref.abs() < tolerance, "{m:?} at {drive} dB: {at_ref:.2} dB at the reference");
+                let (quiet, loud) = (gain(m, drive, -40.0), gain(m, drive, -2.0));
+                assert!(quiet >= at_ref - 0.3 && loud <= at_ref + 0.3, "{m:?} at {drive} dB: {quiet:.2} / {at_ref:.2} / {loud:.2}");
             }
         }
     }
 
     #[test]
-    fn auto_gain_matches_the_hits_not_the_gaps() {
-        // Sparse material: a 60 Hz hit a second decaying over 60 ms, over noise 40 dB down (a kick
-        // and its bleed). Saturation lifts the gaps by the whole drive; auto gain must match the
-        // hits, not the average they make with the gaps (that pulled the hits down by as much).
-        let n = 6 * FS as usize;
-        let period = FS as usize;
-        // The hit: until it has fallen 10 dB (69 ms of a 60 ms decay), what auto gain's gate
-        // hears as the hit. Saturation flattens a kick (with auto gain off its first 10 ms come out
-        // 6 dB under its tail), so a matched hit's attack is a little under the input and its tail
-        // over: a window of the attack alone read −2.7 dB with the energy matched.
-        let burst = |i: usize| i % period < period * 69 / 1000;
-        let bed = noise(n, 5, 0.01);
-        let x: Vec<f32> = (0..n)
-            .map(|i| {
-                let t = (i % period) as f64 / f64::from(FS);
-                bed[i] + (0.5 * (-t / 0.06).exp() * (std::f64::consts::TAU * 60.0 * t).sin()) as f32
-            })
-            .collect();
-        for m in [Model::Tube, Model::Hard, Model::Tape] {
-            let mut s = band(m, 60.0);
+    fn auto_gain_has_no_memory() {
+        // A quiet passage comes out the same whether a loud one played before it or not (the
+        // measured auto gain it replaced made it up to 3 dB louder for seconds).
+        let sec = FS as usize;
+        let loud = noise(4 * sec, 21, 0.8);
+        let quiet = noise(4 * sec, 22, 0.05);
+        for m in [Model::Tube, Model::Soft, Model::Hard] {
+            let mut s = band(m, 24.0);
             s.auto_gain = true;
-            let mut sat = Saturator::new(FS, 2, &s);
-            let lat = sat.latency();
-            let (y, _) = run(&mut sat, &x, &s, 512);
-            let (mut pin, mut pout, mut k) = (0.0f64, 0.0f64, 0usize);
-            for i in 3 * FS as usize..n - lat {
-                if burst(i) {
-                    pin += f64::from(x[i]).powi(2);
-                    pout += f64::from(y[i + lat]).powi(2);
-                    k += 1;
-                }
-            }
-            let db = 10.0 * (pout / pin).log10();
-            assert!(
-                k > 0 && db.abs() < 2.0,
-                "{m:?}: the hits come out {db:.2} dB off"
-            );
+            let mut both = loud.clone();
+            both.extend_from_slice(&quiet);
+            let (after, _) = run(&mut Saturator::new(FS, 2, &s), &both, &s, 512);
+            let (alone, _) = run(&mut Saturator::new(FS, 2, &s), &quiet, &s, 512);
+            let (a, b) = (&after[loud.len() + sec / 2..], &alone[sec / 2..]);
+            let worst = a.iter().zip(b).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+            assert!(worst < 1e-4, "{m:?}: {worst}");
         }
     }
 

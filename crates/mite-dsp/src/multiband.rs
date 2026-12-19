@@ -889,9 +889,9 @@ mod tests {
     }
 
     #[test]
-    fn auto_gain_brings_each_band_back_to_its_loudness() {
-        // Every band compressed hard: without auto gain the sum drops by many dB; with it the
-        // sum, and a tone alone in one band, come out as loud as they went in.
+    fn auto_gain_makes_up_each_band_like_comp() {
+        // Every band compressed hard: without auto gain the sum drops by many dB; with it each
+        // band gets Comp's fixed makeup, for noise and for a tone alone in one band.
         let mut s = three_bands();
         for b in &mut s.bands {
             b.stage = Stage {
@@ -928,7 +928,11 @@ mod tests {
             let (l_in, l_off, l_on) = (level(sig), level(&off), level(&on));
             println!("{name}: in {l_in:.2} off {l_off:.2} auto {l_on:.2} dB");
             assert!(l_off < l_in - 6.0, "{name}: compressed without auto gain");
-            assert!((l_on - l_in).abs() < 1.0, "{name}: {l_on} vs {l_in}");
+            // Comp's auto makeup per band: Pro-C 3's share of the cut at 0 dBFS, the same for
+            // every band here, so the sum moves by exactly that.
+            let want = crate::dynamics::auto_makeup_db(&[s.bands[0].stage, Stage::default(), Stage::default(), Stage::default()]);
+            assert!(want > 9.0, "{want}");
+            assert!((l_on - l_off - want as f64).abs() < 0.05, "{name}: {l_on} vs {l_off} + {want}");
         }
     }
 

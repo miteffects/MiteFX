@@ -208,6 +208,17 @@ fn plan() -> Vec<(Vendor, &'static str, Setting)> {
             }
         }
     }
+    // MITEFX_MAKEUP_MAP=1: Saturn 2's level against input level at each drive (the tone held at
+    // every level from −60 to 0 dBFS), so auto gain can follow the same law.
+    if std::env::var_os("MITEFX_MAKEUP_MAP").is_some() {
+        for (style, model) in STYLES {
+            if model.is_some() {
+                for d in FAB_REST {
+                    p.push((Vendor::Fab, "steps", set(style, d, true)));
+                }
+            }
+        }
+    }
     for k in 0..CPU_RUNS {
         for hq in [false, true] {
             p.push((Vendor::Fab, if k == 0 { "cpu" } else { leak(format!("cpu{k}")) }, set("Warm Tube", 50.0, hq)));
@@ -228,6 +239,7 @@ fn signal_file(work: &Path, sig: &str) -> Result<PathBuf, String> {
         "pink" => signal(work, "pink4", &|| signals::pink_noise(RATE, 4.0)),
         "bursts" => signal(work, "bursts", &|| bursts(RATE)),
         "alias" => signal(work, "sinealias", &|| signals::sine(RATE, ALIAS_F0, -6.0, 1.5)),
+        "steps" => signal(work, "stepped", &|| signals::stepped_tone(RATE)),
         _ => signal(work, "pink20", &|| signals::pink_noise(RATE, 20.0)),
     }
 }
@@ -238,6 +250,7 @@ fn input_name(sig: &str) -> &'static str {
         "pink" => "pink4",
         "bursts" => "bursts",
         "alias" => "sinealias",
+        "steps" => "stepped",
         _ => "pink20",
     }
 }

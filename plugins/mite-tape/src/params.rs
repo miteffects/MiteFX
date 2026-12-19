@@ -35,8 +35,8 @@ pub const HISS: ParamSpec = spec("hiss", "Hiss", "%", 0.0, 100.0, 0.0, ParamScal
 pub const MIX: ParamSpec = spec("mix", "Mix", "%", 0.0, 100.0, 100.0, ParamScale::Linear, 0, (5.0, 1.0), ParamDisplay::Number);
 pub const OUT_GAIN: ParamSpec = spec("out_gain", "Output", "dB", -24.0, 24.0, 0.0, ParamScale::Linear, 1, (0.5, 0.1), ParamDisplay::Number);
 pub const BYPASS: BoolSpec = BoolSpec { id: "bypass", name: "Bypass", default: false };
-/// The tape's output as loud as the input, measured (user, 2026-11-26: "tape doesnt have auto
-/// gain"): a hot LEVEL compresses, the head bump and the top's loss move the loudness too.
+/// User, 2026-11-26: "tape doesnt have auto gain". Since 2026-12-19 Saturn 2's law: a fixed
+/// makeup from the settings (`dsp::auto_makeup_db`), the same on every playback.
 pub const AUTO_GAIN: BoolSpec = BoolSpec { id: "auto_gain", name: "Auto Gain", default: true };
 
 const CONTINUOUS: [ParamSpec; 7] = [LEVEL, BIAS, WOW, FLUTTER, HISS, MIX, OUT_GAIN];

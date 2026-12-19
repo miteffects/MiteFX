@@ -390,7 +390,7 @@ impl SatView {
             FOOTER_TOP,
             (WIDTH, HEIGHT),
             vec![
-                FooterToggle { id: AUTO_GAIN.id, glyph: ToggleGlyph::Auto, words: "Auto gain — each band comes out as loud as it went in, however hard it is driven" },
+                FooterToggle { id: AUTO_GAIN.id, glyph: ToggleGlyph::Auto, words: "Auto gain — gives back what DRIVE takes, like Saturn: set by the controls alone, the same on every playback" },
                 FooterToggle { id: DELTA.id, glyph: ToggleGlyph::Delta, words: "Delta — hear only what the saturation adds and takes away" },
                 FooterToggle { id: BYPASS.id, glyph: ToggleGlyph::Bypass, words: "Bypass — the whole plugin, latency kept" },
             ],

@@ -139,7 +139,7 @@ The most reduction at 0 dBFS input (34 dB past the threshold, where the ratio al
 
 ### Auto makeup: threshold −20 dB, ratio 4:1
 
-The level change with auto makeup on, at a few input levels (0 dB: the output matches the input). Both are fixed estimates from the settings, not measured loudness (Pro-C 3's manual calls its own an educated guess); Mite Comp cancels its curve at −12 dBFS. Informational: no verdict.
+The level change with auto makeup on, at a few input levels (0 dB: the output matches the input). Both are fixed estimates from the settings, not measured loudness (Pro-C 3's manual calls its own an educated guess); Mite Comp follows Pro-C 3's own law since 2026-12-19 (0.324 × the cut at 0 dBFS; the Mite column below predates it). Informational: no verdict.
 
 | Input (dBFS) | Pro-C 3 | Mite Comp |
 |---|---|---|

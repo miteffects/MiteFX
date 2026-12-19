@@ -129,7 +129,7 @@ impl TapeView {
             FOOTER_TOP,
             (VIEW_W, VIEW_H),
             vec![
-                FooterToggle { id: AUTO_GAIN.id, glyph: ToggleGlyph::Auto, words: "Auto gain — the tape as loud as the input, measured over a few seconds (driven hard it compresses; the head bump and the top it loses move the loudness too), so Bypass and MIX compare fairly" },
+                FooterToggle { id: AUTO_GAIN.id, glyph: ToggleGlyph::Auto, words: "Auto gain — gives back what the tape takes at LEVEL, like Saturn: set by the controls alone, the same on every playback" },
                 FooterToggle { id: BYPASS.id, glyph: ToggleGlyph::Bypass, words: "Bypass — the input as it came (in time with the deck's latency)" },
             ],
             vec![

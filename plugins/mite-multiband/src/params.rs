@@ -37,7 +37,7 @@ pub const OUT_GAIN: ParamSpec = spec("out_gain", "Output", "dB", -24.0, 24.0, 0.
 pub const DELTA: BoolSpec = BoolSpec { id: "delta", name: "Delta", default: false };
 pub const BYPASS: BoolSpec = BoolSpec { id: "bypass", name: "Bypass", default: false };
 pub const SC_SOURCE: ChoiceSpec = ChoiceSpec { id: "sc_source", name: "Sidechain", choices: &["Internal", "External"], default: 0 };
-/// Each band's loudness out matched to its loudness in (Comp's auto makeup per band). Appended
+/// Comp's auto makeup per band (Pro-C 3's fixed share of the cut at 0 dBFS, from the settings). Appended
 /// in state 2.
 pub const AUTO_GAIN: BoolSpec = BoolSpec { id: "auto_gain", name: "Auto Gain", default: false };
 /// Hear the key (slice 2; monitoring).

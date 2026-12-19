@@ -40,7 +40,8 @@ pub const OVERSAMPLING: ChoiceSpec = ChoiceSpec { id: "oversampling", name: "Ove
 /// How the bands are split: LR4 crossovers (no latency; each band's phase turns around its
 /// crossovers) or linear-phase FIR bands (the same magnitudes, no phase shift; ~91 ms latency).
 pub const PHASE: ChoiceSpec = ChoiceSpec { id: "phase", name: "Phase", choices: &["Minimum Phase", "Linear Phase"], default: 0 };
-/// Each band matches its loudness to what goes in (sat-brief §1.1).
+/// Each band gives back what its drive takes from a −14 dBFS sine (Saturn 2's static law, since
+/// 2026-12-19; `mite_dsp::sat::AUTO_REF_DB`): from the settings alone, no meters.
 pub const AUTO_GAIN: BoolSpec = BoolSpec { id: "auto_gain", name: "Auto Gain", default: true };
 pub const MIX: ParamSpec = spec("mix", "Mix", "%", 0.0, 100.0, 100.0, ParamScale::Linear, 0, (5.0, 1.0), ParamDisplay::Number);
 pub const OUT_PAN: ParamSpec = spec("out_pan", "Output Pan", "%", -100.0, 100.0, 0.0, ParamScale::Linear, 0, (5.0, 1.0), ParamDisplay::Number);

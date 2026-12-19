@@ -457,7 +457,7 @@ impl CompView {
             FOOTER_TOP,
             (WIDTH, HEIGHT),
             vec![
-                FooterToggle { id: AUTO_MAKEUP.id, glyph: ToggleGlyph::Auto, words: "Auto makeup — follows the curve, so changing it doesn't change the level (never pumps)" },
+                FooterToggle { id: AUTO_MAKEUP.id, glyph: ToggleGlyph::Auto, words: "Auto makeup — set by the curve alone, like Pro-C: the same gain on every playback" },
                 FooterToggle { id: DELTA.id, glyph: ToggleGlyph::Delta, words: "Delta — hear only what the compressor takes away" },
                 FooterToggle { id: BYPASS.id, glyph: ToggleGlyph::Bypass, words: "Bypass — the whole compressor, latency kept" },
             ],

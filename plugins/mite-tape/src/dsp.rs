@@ -4,8 +4,8 @@
 
 use mite_core::{SpectrumTap, StereoMeter};
 use mite_dsp::analyzer::{Analyzer, LogSpectrum, SPECTRUM_POINTS};
-use mite_dsp::output::{DryDelay, LoudnessMatch};
-use mite_dsp::tape::{Machine, MachineSettings, MachineTelemetry, MAX_BLOCK};
+use mite_dsp::output::DryDelay;
+use mite_dsp::tape::{Machine, MachineSettings, MachineTelemetry, Speed, Standard, MAX_BLOCK};
 use mite_dsp::{db_to_gain, gain_to_db, LinearSmoother, MINUS_INFINITY_DB};
 
 use crate::params::TapeSettings;
@@ -15,7 +15,97 @@ pub const FACTOR: usize = 4;
 /// Peak meters: one reading per slice this long.
 const METER_SLICE_MS: f32 = 10.0;
 /// Auto gain gives back at most this much either way, dB.
-pub const AUTO_MAX_DB: f32 = 12.0;
+pub const AUTO_MAX_DB: f32 = 18.0;
+
+/// Auto gain, as FabFilter's Saturn 2 makes up its tape styles (user, 2026-12-19: "just implement
+/// same auto makeup that fabfilter has"; the loudness meter it replaced made a quiet section come
+/// out up to 6 dB louder after a loud one): from the settings alone, the deck's gain for a 1 kHz
+/// sine at this level taken back, so every playback is the same. Quieter material comes out a
+/// little louder, louder material quieter, as the tape compresses it.
+pub const AUTO_REF_DB: f32 = -14.0;
+const AUTO_REF_HZ: f32 = 1000.0;
+/// The deck's gain is measured (not modelled: the core, its emphasis and the heads all play a
+/// part) at these record levels and biases, per speed and equaliser, at this rate.
+const TABLE_DRIVE_STEP: f32 = 2.0;
+const TABLE_DRIVES: usize = ((mite_dsp::tape::DRIVE_DB.1 - mite_dsp::tape::DRIVE_DB.0) / TABLE_DRIVE_STEP) as usize + 1;
+const TABLE_BIASES: usize = 5;
+const TABLE_RATE: f32 = 48_000.0;
+/// The auto gain glide, ms (record level and bias glide over 20 ms in the deck).
+const AUTO_GLIDE_MS: f32 = 20.0;
+
+/// The deck's gain, dB, for the reference sine: by record level, then bias.
+type GainTable = [[f32; TABLE_BIASES]; TABLE_DRIVES];
+
+static TABLES: [std::sync::OnceLock<GainTable>; 8] = [const { std::sync::OnceLock::new() }; 8];
+static TABLES_REST: std::sync::Once = std::sync::Once::new();
+
+fn table_index(speed: Speed, standard: Standard) -> usize {
+    speed.index() * Standard::ALL.len() + standard.index()
+}
+
+/// Measures one speed and equaliser's table (about 0.25 s). Allocates.
+fn measure_table(speed: Speed, standard: Standard) -> GainTable {
+    let n = (0.06 * TABLE_RATE) as usize;
+    let tail = n / 3;
+    let amp = mite_dsp::db_to_gain(AUTO_REF_DB);
+    let input: Vec<f32> = (0..n).map(|i| amp * (std::f64::consts::TAU * f64::from(AUTO_REF_HZ) * i as f64 / f64::from(TABLE_RATE)).sin() as f32).collect();
+    let rms = |v: &[f32]| (v.iter().map(|a| f64::from(*a).powi(2)).sum::<f64>() / v.len() as f64).sqrt();
+    let reference = rms(&input[n - tail..]);
+    let mut t = [[0.0; TABLE_BIASES]; TABLE_DRIVES];
+    let mut x = vec![0.0f32; n];
+    for (d, row) in t.iter_mut().enumerate() {
+        for (b, cell) in row.iter_mut().enumerate() {
+            let s = MachineSettings {
+                on: true,
+                drive_db: mite_dsp::tape::DRIVE_DB.0 + d as f32 * TABLE_DRIVE_STEP,
+                bias: -1.0 + b as f32 * 2.0 / (TABLE_BIASES - 1) as f32,
+                speed,
+                standard,
+                wow: 0.0,
+                flutter: 0.0,
+                hiss: 0.0,
+            };
+            let mut m = Machine::new(TABLE_RATE, FACTOR, &s);
+            x.copy_from_slice(&input);
+            for c in x.chunks_mut(MAX_BLOCK) {
+                m.process(&mut [c], &s);
+            }
+            *cell = (20.0 * (rms(&x[n - tail..]) / reference).log10()) as f32;
+        }
+    }
+    t
+}
+
+/// Makes sure `speed` and `standard`'s table exists (measured here if not), and starts measuring
+/// the others on a thread of their own. Allocates: call it off the audio thread.
+pub fn prepare_tables(speed: Speed, standard: Standard) {
+    TABLES[table_index(speed, standard)].get_or_init(|| measure_table(speed, standard));
+    TABLES_REST.call_once(|| {
+        let _ = std::thread::Builder::new().name("mite-tape-auto-gain".into()).spawn(|| {
+            for speed in Speed::ALL {
+                for standard in Standard::ALL {
+                    TABLES[table_index(speed, standard)].get_or_init(|| measure_table(speed, standard));
+                }
+            }
+        });
+    });
+}
+
+/// The makeup auto gain gives the deck as `s` sets it, dB (what the deck takes from the reference
+/// sine, given back). A table still being measured reads as its speed's other equaliser, or the
+/// nearest speed's. Allocation-free.
+pub fn auto_makeup_db(s: &MachineSettings) -> f32 {
+    let index = table_index(s.speed, s.standard);
+    let table = TABLES[index].get().or_else(|| TABLES.iter().filter_map(|t| t.get()).next());
+    let Some(t) = table else { return 0.0 };
+    let x = ((s.drive_db.clamp(mite_dsp::tape::DRIVE_DB.0, mite_dsp::tape::DRIVE_DB.1) - mite_dsp::tape::DRIVE_DB.0) / TABLE_DRIVE_STEP).min((TABLE_DRIVES - 1) as f32);
+    let y = ((s.bias.clamp(-1.0, 1.0) + 1.0) / 2.0 * (TABLE_BIASES - 1) as f32).min((TABLE_BIASES - 1) as f32);
+    let (i, j) = ((x as usize).min(TABLE_DRIVES - 2), (y as usize).min(TABLE_BIASES - 2));
+    let (fx, fy) = (x - i as f32, y - j as f32);
+    let at = |ii: usize, jj: usize| t[ii][jj];
+    let g = (at(i, j) * (1.0 - fx) + at(i + 1, j) * fx) * (1.0 - fy) + (at(i, j + 1) * (1.0 - fx) + at(i + 1, j + 1) * fx) * fy;
+    (-g).clamp(-AUTO_MAX_DB, AUTO_MAX_DB)
+}
 
 pub struct TapeEngine {
     machine: Machine,
@@ -24,8 +114,8 @@ pub struct TapeEngine {
     mix: LinearSmoother,
     gain: LinearSmoother,
     bypass: LinearSmoother,
-    /// Auto gain: the tape's output (before its own gain) against the input, both in time.
-    auto: LoudnessMatch,
+    /// Auto gain: the makeup from the settings (linear), gliding.
+    auto: LinearSmoother,
     fs: f32,
     slice_len: usize,
     slice_pos: usize,
@@ -42,7 +132,7 @@ impl TapeEngine {
             mix: LinearSmoother::new(1.0),
             gain: LinearSmoother::new(1.0),
             bypass: LinearSmoother::new(0.0),
-            auto: LoudnessMatch::new(sample_rate, AUTO_MAX_DB),
+            auto: LinearSmoother::new(1.0),
             fs: sample_rate,
             slice_len: 1,
             slice_pos: 0,
@@ -55,7 +145,7 @@ impl TapeEngine {
     /// Sizes everything for `sample_rate`. Allocates.
     pub fn prepare(&mut self, sample_rate: f32, s: &TapeSettings) {
         self.fs = sample_rate;
-        self.auto = LoudnessMatch::new(sample_rate, AUTO_MAX_DB);
+        prepare_tables(s.machine.speed, s.machine.standard);
         self.machine.prepare(sample_rate, FACTOR, &s.machine);
         let latency = self.machine.latency();
         self.dry = DryDelay::new(latency, MAX_BLOCK);
@@ -63,6 +153,7 @@ impl TapeEngine {
         for sm in [&mut self.mix, &mut self.gain, &mut self.bypass] {
             sm.set_ramp(sample_rate, 20.0);
         }
+        self.auto.set_ramp(sample_rate, AUTO_GLIDE_MS);
         // Bypass and mix fade as S curves (a straight fade kinks where it starts and ends).
         self.bypass.set_s_curve(true);
         self.mix.set_s_curve(true);
@@ -77,7 +168,7 @@ impl TapeEngine {
         self.mix.reset(s.mix.clamp(0.0, 1.0));
         self.gain.reset(db_to_gain(s.out_db));
         self.bypass.reset(if s.bypass { 1.0 } else { 0.0 });
-        self.auto.reset(s.auto_gain);
+        self.auto.reset(Self::auto_target(s));
         self.slice_pos = 0;
         self.peaks = [0.0; 4];
     }
@@ -89,7 +180,12 @@ impl TapeEngine {
 
     /// What auto gain gives back now, dB (0 when off).
     pub fn auto_gain_db(&self) -> f32 {
-        self.auto.gain_db()
+        gain_to_db(self.auto.current())
+    }
+
+    /// The makeup `s` asks for, linear (1 with auto gain off).
+    fn auto_target(s: &TapeSettings) -> f32 {
+        if s.auto_gain { db_to_gain(auto_makeup_db(&s.machine)) } else { 1.0 }
     }
 
     pub fn telemetry(&self) -> MachineTelemetry {
@@ -108,6 +204,7 @@ impl TapeEngine {
         self.mix.set_target(s.mix.clamp(0.0, 1.0));
         self.gain.set_target(db_to_gain(s.out_db));
         self.bypass.set_target(if s.bypass { 1.0 } else { 0.0 });
+        self.auto.set_target(Self::auto_target(s));
         let mut start = 0;
         while start < len {
             let n = (len - start).min(MAX_BLOCK).min(self.slice_len - self.slice_pos);
@@ -129,11 +226,8 @@ impl TapeEngine {
             }
             for i in 0..n {
                 let (mix, g, bp) = (self.mix.next_value(), self.gain.next_value(), self.bypass.next_value());
-                // Auto gain meters the tape before its own gain (no loop) against the input in
-                // time with it, and gives back to the tape's side of the mix only.
-                let (d2, w2) = ([self.dry.read(0, i), self.dry.read(1, i)], [self.wet[0][i], self.wet[n_ch - 1][i]]);
-                let makeup = self.auto.gain();
-                self.auto.step(d2, w2, n_ch, s.auto_gain);
+                // Auto gain gives back to the tape's side of the mix only.
+                let makeup = self.auto.next_value();
                 for c in 0..n_ch {
                     let d = self.dry.read(c, i);
                     let w = self.wet[c][i] * makeup;
@@ -281,13 +375,6 @@ mod tests {
         assert!(m.iter().all(|v| v.is_finite()));
     }
 
-    /// K-weighted loudness of both channels, dB (BS.1770 without the gating).
-    fn loudness(l: &[f32], r: &[f32]) -> f64 {
-        let mut k = [mite_dsp::loudness::KWeighting::new(48_000.0); 2];
-        let e: f64 = l.iter().zip(r).map(|(a, b)| k[0].run(*a).powi(2) + k[1].run(*b).powi(2)).sum();
-        10.0 * (e / l.len() as f64).log10()
-    }
-
     /// Music-like: a bass and a chord, a hit every half second.
     fn program(n: usize) -> Vec<f32> {
         (0..n)
@@ -300,44 +387,40 @@ mod tests {
     }
 
     #[test]
-    fn auto_gain_brings_a_driven_tape_back_to_the_inputs_loudness() {
-        let x = program(48_000 * 12);
-        let settle = 48_000 * 8;
-        for (level, bias) in [(18.0, 0.0), (24.0, -0.6), (-12.0, 0.6)] {
-            let machine = MachineSettings { drive_db: level, bias, ..TapeSettings::default().machine };
-            let mut off = 0.0;
-            for auto_gain in [false, true] {
-                let s = TapeSettings { machine, auto_gain, ..TapeSettings::default() };
-                let (l, r, look) = run(&s, &x);
-                let right: Vec<f32> = x.iter().map(|v| -0.5 * v).collect();
-                let want = loudness(&x[settle - look..x.len() - look], &right[settle - look..x.len() - look]);
-                let got = loudness(&l[settle..], &r[settle..]);
-                println!("level {level:+} dB, bias {bias:+}: auto gain {}: {:+.2} dB against the input", if auto_gain { "on" } else { "off" }, got - want);
-                if auto_gain {
-                    assert!((got - want).abs() < 0.5, "level {level}: {got:.2} against the input's {want:.2} (off: {off:.2})");
-                } else {
-                    off = got - want;
-                }
-            }
+    fn auto_gain_gives_back_what_the_deck_takes_from_the_reference() {
+        // A 1 kHz sine at the reference level comes out as loud as it went in, at any record
+        // level, bias and speed (Saturn 2's law: a fixed makeup from the settings).
+        let fs = 48_000.0f32;
+        let amp = db_to_gain(AUTO_REF_DB);
+        let x: Vec<f32> = (0..fs as usize).map(|i| amp * (std::f32::consts::TAU * 1000.0 * i as f32 / fs).sin()).collect();
+        let rms = |v: &[f32]| 20.0 * (v.iter().map(|a| f64::from(*a).powi(2)).sum::<f64>() / v.len() as f64).sqrt().log10();
+        for (level, bias, speed) in [(18.0, 0.0, Speed::Ips15), (23.0, -0.6, Speed::Ips3_75), (-12.0, 0.6, Speed::Ips30), (7.0, 0.3, Speed::Ips7_5)] {
+            let machine = MachineSettings { drive_db: level, bias, speed, wow: 0.0, flutter: 0.0, ..TapeSettings::default().machine };
+            let s = TapeSettings { machine, ..TapeSettings::default() };
+            let (l, _, look) = run(&s, &x);
+            let db = rms(&l[fs as usize / 2..]) - rms(&x[fs as usize / 2 - look..x.len() - look]);
+            println!("level {level:+} dB, bias {bias:+}, {speed:?}: {db:+.2} dB (makeup {:+.2})", auto_makeup_db(&machine));
+            // Between table points the deck's gain is interpolated (2 dB of record level apart).
+            assert!(db.abs() < 0.3, "level {level}, bias {bias}, {speed:?}: {db:.2} dB");
         }
     }
 
     #[test]
-    fn auto_gain_neither_pumps_nor_rides_the_hits() {
-        // Once settled, the gain stays within 0.3 dB over two seconds of hits and gaps.
-        let x = program(48_000 * 10);
-        let s = TapeSettings { machine: MachineSettings { drive_db: 18.0, ..TapeSettings::default().machine }, ..TapeSettings::default() };
-        let mut e = TapeEngine::new(48_000.0, &s);
-        let (mut lo, mut hi) = (f32::MAX, f32::MIN);
-        for (k, block) in x.chunks(480).enumerate() {
-            let (mut l, mut r) = (block.to_vec(), block.to_vec());
-            e.process(&mut [&mut l, &mut r], &s, None, None);
-            if k * 480 > 48_000 * 8 {
-                lo = lo.min(e.auto_gain_db());
-                hi = hi.max(e.auto_gain_db());
-            }
-        }
-        assert!(hi - lo < 0.3, "the gain moved {lo:.2}…{hi:.2} dB");
+    fn auto_gain_has_no_memory() {
+        // A quiet passage comes out the same whether a loud one played before it or not (the
+        // loudness meter it replaced made it up to 6 dB louder for seconds).
+        let sec = 48_000;
+        let x = program(sec * 6);
+        let loud: Vec<f32> = x[..sec * 3].iter().map(|v| v * 4.0).collect();
+        let quiet: Vec<f32> = x[sec * 3..].iter().map(|v| v * 0.25).collect();
+        let s = TapeSettings { machine: MachineSettings { drive_db: 18.0, wow: 0.0, flutter: 0.0, ..TapeSettings::default().machine }, ..TapeSettings::default() };
+        let mut both = loud.clone();
+        both.extend_from_slice(&quiet);
+        let (after, _, _) = run(&s, &both);
+        let (alone, _, _) = run(&s, &quiet);
+        let (a, b) = (&after[loud.len() + sec..], &alone[sec..]);
+        let worst = a.iter().zip(b).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert!(worst < 1e-4, "{worst}");
     }
 
     #[test]
@@ -374,3 +457,4 @@ mod tests {
         assert!(at(&slow, 16_000.0) < at(&fast, 16_000.0) - 1.0, "slower tape loses more top: {} vs {}", at(&slow, 16_000.0), at(&fast, 16_000.0));
     }
 }
+

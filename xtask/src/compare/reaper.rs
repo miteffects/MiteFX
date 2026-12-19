@@ -202,6 +202,17 @@ pub fn render(cases: &[Case], work: &Path) -> Result<std::collections::BTreeMap<
     } else {
         Command::new("reaper")
     };
+    // yabridge's own host first, as a REAPER launcher sets it (`env PATH=~/.local/share/yabridge:…`):
+    // the packaged /usr/bin host does not match a yabridge built into ~/.local/share/yabridge,
+    // and every bridged plugin then crashes as it loads.
+    if let Some(home) = std::env::var_os("HOME") {
+        let own = Path::new(&home).join(".local/share/yabridge");
+        if own.is_dir() {
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            let joined = std::env::join_paths(std::iter::once(own).chain(std::env::split_paths(&path))).map_err(|e| e.to_string())?;
+            command.env("PATH", joined);
+        }
+    }
     command
         .args(["-newinst", "-nosplash", "-cfgfile"])
         .arg(res.join("reaper.ini"))
