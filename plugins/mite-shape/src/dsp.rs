@@ -1,5 +1,5 @@
 //! Mite Shape's engine: the shaper (`mite_dsp::shape`) and its output stage (mix and delta
-//! against the band sum, bypass against the latency-aligned dry signal, auto gain, output gain and
+//! against the band sum, bypass against the latency-aligned dry signal, output gain and
 //! balance), plus the history telemetry: one record per 5 ms slice, whatever the host's block size.
 //!
 //! Linear Phase (2026-11-26, user: the minimum-phase crossovers turned the kick's phase at each
@@ -51,13 +51,6 @@ const CHUNK: usize = 512;
 /// Switch fades (delta, bypass, the latency dip) and output glides (mix, gain, balance), ms.
 const SWITCH_MS: f32 = 10.0;
 const GLIDE_MS: f32 = 20.0;
-/// Auto gain: loudness in and out, measured over this long (s), and how far it may correct, dB.
-const AUTO_SECONDS: f32 = 1.5;
-const AUTO_LIMIT_DB: f32 = 12.0;
-/// Below this mean square (−70 dBFS) the loudness is not measured (silence keeps the gain).
-const AUTO_GATE: f32 = 1e-7;
-/// Auto gain retargets every this many samples (on the clock, not per host block).
-const AUTO_EVERY: usize = 64;
 /// The clip stage runs this many times oversampled (it is the one nonlinear step).
 const CLIP_OVERSAMPLING: usize = 4;
 
@@ -135,7 +128,6 @@ pub struct Output {
     pub mix: f32,
     pub delta: bool,
     pub bypass: bool,
-    pub auto_gain: bool,
     pub gain_db: f32,
     /// −1 … 1.
     pub pan: f32,
@@ -150,7 +142,7 @@ pub struct Output {
 
 impl Default for Output {
     fn default() -> Self {
-        Self { mix: 1.0, delta: false, bypass: false, auto_gain: false, gain_db: 0.0, pan: 0.0, clip: false, ceiling_db: -1.0, softness: 0.4, linear: false }
+        Self { mix: 1.0, delta: false, bypass: false, gain_db: 0.0, pan: 0.0, clip: false, ceiling_db: -1.0, softness: 0.4, linear: false }
     }
 }
 
@@ -179,12 +171,6 @@ pub struct ShapeEngine {
     /// after the clip stage.
     bypass_now: Vec<f32>,
     clip_now: Vec<(f32, f32, f32)>,
-    /// Auto gain: mean squares in and out, the correction, and their per-sample coefficient.
-    auto_in: f32,
-    auto_out: f32,
-    auto: LinearSmoother,
-    auto_k: f32,
-    auto_count: usize,
     slice_len: usize,
     slice_pos: usize,
     acc: [f32; record::WIDTH],
@@ -243,11 +229,6 @@ impl ShapeEngine {
             softness: LinearSmoother::new(0.4),
             bypass_now: Vec::new(),
             clip_now: Vec::new(),
-            auto_in: 0.0,
-            auto_out: 0.0,
-            auto: LinearSmoother::new(1.0),
-            auto_k: 0.0,
-            auto_count: 0,
             slice_len: 1,
             slice_pos: 0,
             acc: empty_record(),
@@ -301,10 +282,9 @@ impl ShapeEngine {
         for sm in [&mut self.delta, &mut self.bypass, &mut self.dip] {
             sm.set_ramp(sample_rate, SWITCH_MS);
         }
-        for sm in [&mut self.mix, &mut self.gain, &mut self.pan, &mut self.auto, &mut self.ceiling, &mut self.softness] {
+        for sm in [&mut self.mix, &mut self.gain, &mut self.pan, &mut self.ceiling, &mut self.softness] {
             sm.set_ramp(sample_rate, GLIDE_MS);
         }
-        self.auto_k = 1.0 - (-1.0 / (AUTO_SECONDS * sample_rate)).exp();
         self.shaper.prepare(sample_rate, &self.active(s));
         self.reset(s, out);
     }
@@ -330,10 +310,6 @@ impl ShapeEngine {
         self.gain.reset(db_to_gain(out.gain_db));
         self.pan.reset(out.pan);
         self.dip.reset(1.0);
-        self.auto_in = 0.0;
-        self.auto_out = 0.0;
-        self.auto.reset(1.0);
-        self.auto_count = 0;
         self.slice_pos = 0;
         self.acc = empty_record();
     }
@@ -461,15 +437,13 @@ impl ShapeEngine {
         if let Some([input, _]) = spectra {
             push_mono(input, channels);
         }
-        // Listen replaces the output with what the detector hears: no mix, delta, bypass or auto
-        // gain then.
+        // Listen replaces the output with what the detector hears: no mix, delta or bypass then.
         let (mix, delta, bypass) = if s.listen { (1.0, false, false) } else { (out.mix, out.delta, out.bypass) };
         self.mix.set_target(mix);
         self.delta.set_target(if delta { 1.0 } else { 0.0 });
         self.bypass.set_target(if bypass { 1.0 } else { 0.0 });
         self.gain.set_target(db_to_gain(out.gain_db));
         self.pan.set_target(if n_ch == 2 { out.pan } else { 0.0 });
-        let auto_on = out.auto_gain && !s.listen;
         self.ceiling.set_target(db_to_gain(out.ceiling_db));
         self.softness.set_target(out.softness.clamp(0.0, 1.0));
         // Listen hears the detector as it is: no clip then.
@@ -553,33 +527,13 @@ impl ShapeEngine {
             }
             let mut out_peak = [0.0f32; 2];
             for i in 0..n {
-                // Auto gain: the band sum's loudness against the result's, over seconds.
-                let (mut sum_in, mut sum_out) = (0.0f32, 0.0f32);
-                for c in 0..n_ch {
-                    sum_in += self.band_sum[c][i] * self.band_sum[c][i];
-                    sum_out += self.wet[c][i] * self.wet[c][i];
-                }
-                self.auto_in += self.auto_k * (sum_in - self.auto_in);
-                self.auto_out += self.auto_k * (sum_out - self.auto_out);
-                if self.auto_count == 0 {
-                    let target = if auto_on && self.auto_in > AUTO_GATE && self.auto_out > AUTO_GATE {
-                        (self.auto_in / self.auto_out).sqrt().clamp(db_to_gain(-AUTO_LIMIT_DB), db_to_gain(AUTO_LIMIT_DB))
-                    } else if auto_on {
-                        self.auto.target()
-                    } else {
-                        1.0
-                    };
-                    self.auto.set_target(target);
-                }
-                self.auto_count = (self.auto_count + 1) % AUTO_EVERY;
-                let auto = self.auto.next_value();
                 let (mix, delta, bypass) = (self.mix.next_value(), self.delta.next_value(), self.bypass.next_value());
                 let gain = self.gain.next_value() * self.dip.next_value();
                 let (pl, pr) = balance(self.pan.next_value());
                 self.bypass_now[i] = bypass;
                 self.clip_now[i] = (self.ceiling.next_value(), self.softness.next_value(), delta);
                 for c in 0..n_ch {
-                    let wet = self.wet[c][i] * auto;
+                    let wet = self.wet[c][i];
                     let bands = self.band_sum[c][i];
                     let dry = self.dry.read(c, i);
                     // Each blend as a·(1 − t) + b·t, so its ends are exact (mix 0 and bypass null).
@@ -834,7 +788,7 @@ mod tests {
         let mut reference = None;
         for block in [1, 7, 64, 128, 4096] {
             let mut e = ShapeEngine::new(FS, &s);
-            let y = run(&mut e, &input, &s, &Output { auto_gain: true, ..Output::default() }, block);
+            let y = run(&mut e, &input, &s, &Output::default(), block);
             match &reference {
                 None => reference = Some(y),
                 Some(r) => assert_eq!(&y, r, "block {block}"),
@@ -874,29 +828,5 @@ mod tests {
         s.lookahead_ms = 5.0;
         run(&mut e, &input, &s, &Output::default(), 480);
         assert_eq!(e.latency(), 240);
-    }
-
-    #[test]
-    fn auto_gain_brings_the_loudness_back() {
-        let mut s = ShapeSettings::default();
-        s.bands[0].attack_db = -9.0;
-        s.bands[0].sustain_db = -9.0;
-        // Bursts of noise, 8 per second: all onset and decay.
-        let mut x = 6u32;
-        let input: Vec<f32> = (0..96_000)
-            .map(|i| {
-                x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                ((x >> 8) as f32 / (1u32 << 24) as f32 - 0.5) * 0.5 * (-((i % 6000) as f32) / 1800.0).exp()
-            })
-            .collect();
-        let rms = |v: &[f32]| (v.iter().map(|x| x * x).sum::<f32>() / v.len() as f32).sqrt();
-        let mut plain = ShapeEngine::new(FS, &s);
-        let quiet = run(&mut plain, &input, &s, &Output::default(), 512);
-        let mut auto = ShapeEngine::new(FS, &s);
-        let level = run(&mut auto, &input, &s, &Output { auto_gain: true, ..Output::default() }, 512);
-        let tail = 48_000..;
-        let (a, b, c) = (rms(&input[tail.clone()]), rms(&quiet[tail.clone()]), rms(&level[tail]));
-        assert!(20.0 * (b / a).log10() < -2.0, "the cut is heard without it");
-        assert!((20.0 * (c / a).log10()).abs() < 1.0, "{} dB", 20.0 * (c / a).log10());
     }
 }

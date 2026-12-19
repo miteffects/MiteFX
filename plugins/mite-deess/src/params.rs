@@ -35,7 +35,12 @@ pub const LOOKAHEAD: ParamSpec = spec("lookahead_ms", "Lookahead", "ms", 0.0, mi
 pub const LISTEN: BoolSpec = BoolSpec { id: "listen", name: "Listen", default: false };
 pub const OUT_GAIN: ParamSpec = spec("out_gain", "Output", "dB", -24.0, 24.0, 0.0, ParamScale::Linear, 1, (0.5, 0.1), ParamDisplay::Number);
 pub const BYPASS: BoolSpec = BoolSpec { id: "bypass", name: "Bypass", default: false };
-/// Give back the loudness the reduction took (user, 2026-11-05: "also make auto gain for de-ess").
+/// Gave back the loudness the reduction took, measured over 3 s (user, 2026-11-05: "also make
+/// auto gain for de-ess"). Retired 2026-12-19 with every measured auto gain (user: "make it as
+/// fab filter has it so it doesnt break ever"): a meter made the level depend on what had played
+/// before, and a de-esser cuts only when there is sibilance, so no fixed law gives it back without
+/// lifting the rest; Pro-DS has none. The id is frozen: hidden, doing nothing, saved values load
+/// and save back unchanged.
 pub const AUTO_GAIN: BoolSpec = BoolSpec { id: "auto_gain", name: "Auto Gain", default: true };
 
 const CONTINUOUS: [ParamSpec; 7] = [THRESHOLD, RANGE, RELEASE, LO, HI, OUT_GAIN, LOOKAHEAD];
@@ -109,7 +114,7 @@ impl Default for DeEssParams {
             // An ordinary parameter, never the host's bypass (REAPER stops processing a
             // host-bypassed plugin, and then the editor could not turn it off).
             bypass: bool_param(&BYPASS, BYPASS.name.to_owned()),
-            auto_gain: bool_param(&AUTO_GAIN, AUTO_GAIN.name.to_owned()),
+            auto_gain: bool_param(&AUTO_GAIN, AUTO_GAIN.name.to_owned()).hide(),
             snapshots: std::sync::Arc::new(Snapshots::new()),
             preset: std::sync::Arc::new(CurrentPreset::default()),
         }
@@ -130,7 +135,6 @@ pub fn deess_settings(p: impl Fn(&str) -> f32) -> DeEssSettings {
         lookahead_ms: p(LOOKAHEAD.id),
         listen: p(LISTEN.id) >= 0.5,
         bypass: p(BYPASS.id) >= 0.5,
-        auto_gain: p(AUTO_GAIN.id) >= 0.5,
     }
 }
 

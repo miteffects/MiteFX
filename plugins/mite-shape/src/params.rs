@@ -43,6 +43,11 @@ pub const LISTEN: BoolSpec = BoolSpec { id: "listen", name: "Listen", default: f
 
 // ---- Output (as the EQ and Comp) ----------------------------------------------------------
 
+/// Kept the loudness where it was, measured over 1.5 s. Retired 2026-12-19 with every measured
+/// auto gain (user: "make it as fab filter has it so it doesnt break ever"): a meter made the level
+/// depend on what had played before, and how much a shaper changes the loudness depends on the
+/// material, so no fixed law stands in. The id is frozen: hidden, doing nothing, saved values load
+/// and save back unchanged.
 pub const AUTO_GAIN: BoolSpec = BoolSpec { id: "auto_gain", name: "Auto Gain", default: false };
 /// The clip stage after shaping (4× oversampled while on), so boosted attacks never pass the
 /// ceiling.
@@ -240,7 +245,7 @@ impl Default for ShapeParams {
             det_hp: float_param(&DET_HP),
             det_lp: float_param(&DET_LP),
             listen: flag(&LISTEN),
-            auto_gain: flag(&AUTO_GAIN),
+            auto_gain: flag(&AUTO_GAIN).hide(),
             clip: flag(&CLIP),
             clip_ceiling: float_param(&CLIP_CEILING),
             clip_soft: float_param(&CLIP_SOFT),

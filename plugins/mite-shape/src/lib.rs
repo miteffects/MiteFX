@@ -73,7 +73,6 @@ impl MiteShape {
             mix: p.mix.value() / 100.0,
             delta: p.delta.value(),
             bypass: p.bypass.value(),
-            auto_gain: p.auto_gain.value(),
             gain_db: p.out_gain.value(),
             pan: p.out_pan.value() / 100.0,
             clip: p.clip.value(),

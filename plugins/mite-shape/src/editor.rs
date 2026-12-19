@@ -371,7 +371,6 @@ impl ShapeView {
             FOOTER_TOP,
             (WIDTH, HEIGHT),
             vec![
-                FooterToggle { id: AUTO_GAIN.id, glyph: ToggleGlyph::Auto, words: "Auto gain — keeps the loudness where it was as the shaping changes it (measured over a second or two)" },
                 FooterToggle { id: CLIP.id, glyph: ToggleGlyph::Clip, words: "Clip — a soft clipper after the shaping, so boosted attacks never pass its ceiling (oversampled, so it adds under 2 ms of latency)" },
                 FooterToggle { id: DELTA.id, glyph: ToggleGlyph::Delta, words: "Delta — hear only what Shape adds or removes" },
                 FooterToggle { id: BYPASS.id, glyph: ToggleGlyph::Bypass, words: "Bypass — the whole plugin, latency kept" },
