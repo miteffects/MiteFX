@@ -263,6 +263,9 @@ impl SatEngine {
         for sm in [&mut self.mix, &mut self.gain, &mut self.pan] {
             sm.set_ramp(sample_rate, GLIDE_MS);
         }
+        // End to end, a pan takes one side from nothing to all of it: a straight ramp's corners
+        // read +6 dB in the step gate on a driven state (2026-12-19).
+        self.pan.set_s_curve(true);
         self.sat.prepare(sample_rate, factor, s);
         self.sat.set_filter(filter_for(linear), s);
         self.reset(s, out);

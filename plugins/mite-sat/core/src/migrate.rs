@@ -187,8 +187,114 @@ fn lift_snapshots(json: &str, drive_targets: &[usize]) -> Option<String> {
     serde_json::to_string(&v).ok()
 }
 
-/// A preset saved before state 5 (its values are plain), under the drive law of state 5.
+/// **9 → 10 (2026-12-19): Hard's and Fold's knees** (`mite_dsp::sat::knee_db`) moved 20 and
+/// 12 dB nearer, to drive as Saturn 2's Heavy Saturation and Foldback do at the same dial
+/// position (user: "nowhere near saturn, i have to crank up so much gain"). A Hard or Fold band
+/// keeps its sound: its drive comes down by the shift, and where auto gain is off, the level the
+/// drive above 24 dB added goes to the band's output. Under the shift plus the fade-in the drive
+/// cannot come down by the whole shift; it goes into the fade-in where the band's first
+/// distortion (the curve's cubic, times the fade-in's share) is what it was.
+pub fn v9_to_v10(state: &mut PluginState) {
+    let auto = !matches!(state.params.get("auto_gain"), Some(ParamValue::Bool(false)));
+    for b in 1..=BANDS {
+        let model = match state.params.get(&format!("b{b}_model")) {
+            Some(ParamValue::I32(i)) => *i as usize,
+            Some(ParamValue::F32(f)) => f.round() as usize,
+            _ => continue,
+        };
+        let Some(ParamValue::F32(d)) = state.params.get(&format!("b{b}_drive")).cloned() else { continue };
+        let (d2, lift) = knee_move(model, d);
+        state.params.insert(format!("b{b}_drive"), ParamValue::F32(d2));
+        if !auto && lift != 0.0 {
+            if let Some(ParamValue::F32(o)) = state.params.get_mut(&format!("b{b}_out")) {
+                *o = (*o + lift).min(OUT_MAX);
+            }
+        }
+    }
+    if let Some(json) = state.fields.get_mut(SNAPSHOTS_KEY) {
+        if let Some(lifted) = knee_snapshots(json) {
+            *json = lifted;
+        }
+    }
+}
+
+const BANDS: usize = 6;
+const OUT_MAX: f32 = 24.0;
+
+/// A band's drive (dB) of model `model` (its index) under the old knee, under the new one, and
+/// the level (dB) the old drive added over the new (`mite_dsp::sat::LEVEL_DB`).
+pub fn knee_move(model: usize, d: f32) -> (f32, f32) {
+    use mite_dsp::sat::{knee_db, Model, ENGAGE_DB, LEVEL_DB};
+    let Some(&m) = Model::ALL.get(model) else { return (d, 0.0) };
+    let shift = knee_db(m);
+    if shift == 0.0 {
+        return (d, 0.0);
+    }
+    let d2 = if d >= shift + ENGAGE_DB {
+        d - shift
+    } else if d <= 0.0 {
+        0.0
+    } else {
+        // Below, the push cannot come down by the whole shift: the drive goes into the fade-in
+        // where the curve's first distortion is what the old band made: its cubic, share × push²
+        // (the push cubed into the curve, once back off after it).
+        use mite_dsp::sat::engagement;
+        let made = |e: f32, db: f32| e.max(1e-9).log10() * 20.0 + 2.0 * db;
+        let want = made(engagement(d), d);
+        let (mut lo, mut hi) = (0.0f32, ENGAGE_DB);
+        for _ in 0..40 {
+            let mid = 0.5 * (lo + hi);
+            if made(engagement(mid), mid + shift) < want { lo = mid } else { hi = mid }
+        }
+        0.5 * (lo + hi)
+    };
+    (d2, (d - LEVEL_DB).max(0.0) - (d2 - LEVEL_DB).max(0.0))
+}
+
+fn knee_snapshots(json: &str) -> Option<String> {
+    let mut v: serde_json::Value = serde_json::from_str(json).ok()?;
+    let last_model = (mite_dsp::sat::Model::ALL.len() - 1) as f64;
+    for slot in v.get_mut("slots")?.as_array_mut()?.iter_mut() {
+        let Some(values) = slot.as_object_mut() else { continue };
+        let auto = values.get("auto_gain").and_then(serde_json::Value::as_f64).map_or(true, |n| n > 0.5);
+        for b in 1..=BANDS {
+            let model = values.get(&format!("b{b}_model")).and_then(serde_json::Value::as_f64).map_or(1, |n| (n * last_model).round() as usize);
+            let Some(n) = values.get(&format!("b{b}_drive")).and_then(serde_json::Value::as_f64) else { continue };
+            let (d2, lift) = knee_move(model, n as f32 * NEW_DRIVE_MAX);
+            values.insert(format!("b{b}_drive"), serde_json::json!(d2 / NEW_DRIVE_MAX));
+            if !auto && lift != 0.0 {
+                if let Some(x) = values.get_mut(&format!("b{b}_out")) {
+                    if let Some(o) = x.as_f64() {
+                        let o = (o as f32 * 2.0 * OUT_MAX - OUT_MAX + lift).min(OUT_MAX);
+                        *x = serde_json::json!((o + OUT_MAX) / (2.0 * OUT_MAX));
+                    }
+                }
+            }
+        }
+    }
+    serde_json::to_string(&v).ok()
+}
+
+/// A preset saved before state 10 (its values are plain), under today's drive law.
 pub fn lift_preset(values: &mut mite_core::presets::PresetValues, from: u32) {
+    if from < 10 {
+        lift_preset_v5(values, from);
+        let auto = values.get("auto_gain").map_or(true, |&v| v > 0.5);
+        for b in 1..=BANDS {
+            let model = values.get(&format!("b{b}_model")).map_or(1, |v| v.round() as usize);
+            let Some(&d) = values.get(&format!("b{b}_drive")) else { continue };
+            let (d2, lift) = knee_move(model, d);
+            values.insert(format!("b{b}_drive"), d2);
+            if !auto && lift != 0.0 {
+                let o = values.get(&format!("b{b}_out")).copied().unwrap_or(0.0);
+                values.insert(format!("b{b}_out"), (o + lift).min(OUT_MAX));
+            }
+        }
+    }
+}
+
+/// A preset saved before state 5 (its values are plain), under the drive law of state 5.
+fn lift_preset_v5(values: &mut mite_core::presets::PresetValues, from: u32) {
     if from >= 5 {
         return;
     }
@@ -246,6 +352,42 @@ mod tests {
         assert_eq!(slot["b2_drive"].as_f64(), Some(0.0));
         assert!((slot["m1_amt"].as_f64().unwrap() - 0.8).abs() < 1e-6, "+100 % on Band 1 Drive → +60 %");
         assert_eq!(slot["m2_amt"].as_f64(), Some(1.0), "Band 1 Bias untouched");
+    }
+
+    #[test]
+    fn a_hard_or_fold_band_keeps_its_sound_under_the_new_knee() {
+        use mite_dsp::sat::{curve, engagement, out_scale, transfer, Model, CALIBRATION, ENGAGE_DB};
+        // The old band, by hand: the curve at CALIBRATION alone.
+        let old = |m: Model, x: f32, d: f32| {
+            let g = mite_dsp::db_to_gain(d);
+            x + engagement(d) * (curve(m, CALIBRATION * g * x) / CALIBRATION * out_scale(d) - x)
+        };
+        for (m, i) in [(Model::Hard, 5), (Model::Fold, 6)] {
+            for d in [26.0f32, 32.0, 38.0, 44.0, 60.0] {
+                let (d2, lift) = knee_move(i, d);
+                for x in [0.01f32, 0.05, 0.1, 0.3, 0.7, 1.0] {
+                    let (a, b) = (old(m, x, d), transfer(m, x, d2, 0.0) * mite_dsp::db_to_gain(lift));
+                    // Fold folds through `sin` of up to ~60 rad here: f32 rounding of the argument, no more.
+                    assert!((a - b).abs() <= (1e-4 * a.abs()).max(2e-5), "{m:?} at {d} dB, x {x}: {a} → {b}");
+                }
+            }
+        }
+        // Under the shift: Fold's quiet distortion (sin's cubic) as it was.
+        for d in [1.0f32, 3.0, 6.0, 9.0, 14.0] {
+            let (d2, lift) = knee_move(6, d);
+            assert!(d2 < ENGAGE_DB + 1e-3 && lift == 0.0);
+            let x = 0.2f32; // loud enough for f32 to hold the distortion, quiet enough to be the cubic
+            let (a, b) = (old(Model::Fold, x, d) - x, transfer(Model::Fold, x, d2, 0.0) - x);
+            assert!((b / a - 1.0).abs() < 0.05, "Fold at {d} dB: {a} → {b} ({d2} dB)");
+        }
+        assert_eq!(knee_move(5, 0.0), (0.0, 0.0), "off stays off");
+        assert_eq!(knee_move(1, 30.0), (30.0, 0.0), "Tube untouched");
+        let snap = r#"{"active":0,"slots":[{"auto_gain":0.0,"b1_model":0.625,"b1_drive":0.7333333,"b1_out":0.5,"b2_model":0.125,"b2_drive":0.5},null,null,null]}"#;
+        let new: serde_json::Value = serde_json::from_str(&knee_snapshots(snap).expect("lifted")).expect("JSON");
+        let slot = &new["slots"][0];
+        assert!((slot["b1_drive"].as_f64().unwrap() * 60.0 - 24.0).abs() < 1e-3, "Hard 44 → 24 dB");
+        assert!((slot["b1_out"].as_f64().unwrap() * 48.0 - 24.0 - 20.0).abs() < 1e-3, "the 20 dB it added, to the output");
+        assert!((slot["b2_drive"].as_f64().unwrap() - 0.5).abs() < 1e-6, "Tube untouched");
     }
 
     #[test]

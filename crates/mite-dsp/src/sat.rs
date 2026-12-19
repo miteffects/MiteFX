@@ -270,6 +270,31 @@ pub fn out_scale(drive_db: f32) -> f32 {
     crate::db_to_gain(-drive_db.clamp(0.0, LEVEL_DB))
 }
 
+/// How much nearer its knee each model sits than [`CALIBRATION`] puts it, dB (2026-12-19, state
+/// 10). Measured against Saturn 2 (`cargo xtask compare sat`, a 1 kHz tone at −18 and −12 dBFS,
+/// THD read at the same dial position, 20…60 % of travel): Tube, Tape, Transformer and Soft were
+/// already as driven as Warm Tube, Warm Tape, Warm Transformer and Gentle Saturation, but Hard
+/// stayed a wire to half the dial (a −18 dBFS track first touched its knee at 30 dB) where Heavy
+/// Saturation already clips, and Fold folded 12 dB later than Foldback. Quiet signals are not
+/// moved: the knee comes off after the curve as [`CALIBRATION`] does.
+pub fn knee_db(model: Model) -> f32 {
+    match model {
+        Model::Hard => 20.0,
+        Model::Fold => 12.0,
+        _ => 0.0,
+    }
+}
+
+/// [`CALIBRATION`] with the model's [`knee_db`]: what a band's input is scaled by into the curve.
+#[inline]
+pub fn calibration(model: Model) -> f32 {
+    match model {
+        Model::Hard => CALIBRATION * 10.0,
+        Model::Fold => CALIBRATION * 3.981_071_7,
+        _ => CALIBRATION,
+    }
+}
+
 /// The share of the saturation heard at `drive_db` (0 at 0 dB, 1 from [`ENGAGE_DB`], S-shaped).
 #[inline]
 pub fn engagement(drive_db: f32) -> f32 {
@@ -449,9 +474,11 @@ pub fn env_coefficients(rate: f64) -> (f32, f32) {
 /// at 0.
 #[inline]
 fn static_lane(model: Model, u0: f32, bias: f32, a: &Recipe) -> f32 {
-    (curve_with(model, u0 + operating_point(model, bias, u0), a)
+    let k = calibration(model) / CALIBRATION;
+    let u = k * u0;
+    (curve_with(model, u + operating_point(model, bias, u), a)
         - curve_with(model, bias_point(bias), a))
-        / CALIBRATION
+        / (CALIBRATION * k)
 }
 
 /// The band's static transfer at input `x`: `x + a·(F(x) − x)` with `a` = [`engagement`] (before
@@ -543,7 +570,7 @@ fn gain_tables() -> &'static [GainTable; 9] {
 /// between them.
 pub fn predicted_gain(model: Model, amplitude: f32, drive_db: f32, bias: f32, a: f32) -> f32 {
     let g = f64::from(crate::db_to_gain(drive_db));
-    let u_db = 20.0 * (f64::from(CALIBRATION) * g * f64::from(amplitude).max(1e-9)).log10();
+    let u_db = 20.0 * (f64::from(calibration(model)) * g * f64::from(amplitude).max(1e-9)).log10();
     let x =
         ((u_db - TABLE_U_DB.0).clamp(0.0, TABLE_U_DB.1 - TABLE_U_DB.0)).min((TABLE_U - 1) as f64);
     let y = ((f64::from(bias) + 1.0) / 2.0 * (TABLE_B - 1) as f64).clamp(0.0, (TABLE_B - 1) as f64);
@@ -1952,20 +1979,32 @@ impl Saturator {
             // Auto gain, as Saturn 2 does it: from the settings alone, the curve's gain for a
             // sine at the reference level taken back (no meters, so no memory: every playback
             // comes out the same).
+            // While a new model fades in, the gain moves with the fade (in dB, as the fade's
+            // S curve), so it lands on the new model's as the lanes swap: models differ by tens of
+            // dB here (Hard at 30 dB against Tape), and a jump at the swap clicks.
             let share = e.share();
-            let model = e.lanes[e.lane];
-            let emphasis_gain = model.magnet().map_or(1.0, |w| self.emph_ref[w]);
-            let predicted = f64::from(predicted_gain(
-                model,
-                AUTO_REF_AMPLITUDE * emphasis_gain,
-                e.drive_db as f32,
-                e.bias as f32,
-                share as f32,
-            ))
-            .max(1e-6);
             let limit = 10f64.powf(AUTO_LIMIT_DB / 20.0);
+            let comp_of = |model: Model| {
+                let emphasis_gain = model.magnet().map_or(1.0, |w| self.emph_ref[w]);
+                let predicted = f64::from(predicted_gain(
+                    model,
+                    AUTO_REF_AMPLITUDE * emphasis_gain,
+                    e.drive_db as f32,
+                    e.bias as f32,
+                    share as f32,
+                ))
+                .max(1e-6);
+                (1.0 / predicted).clamp(1.0 / limit, limit)
+            };
+            let heard = comp_of(e.lanes[e.lane]);
             // Its inputs (eased settings) are smooth already: no lag of its own.
-            e.comp = (1.0 / predicted).clamp(1.0 / limit, limit);
+            e.comp = match e.lane_fade {
+                Some(t) => {
+                    let w = t * t * (3.0 - 2.0 * t);
+                    heard * (comp_of(e.lanes[1 - e.lane]) / heard).powf(w)
+                }
+                None => heard,
+            };
         }
         let fs = self.fs as f32;
         for b in 0..BANDS {
@@ -3586,7 +3625,8 @@ mod tests {
         cases.push((Model::Tube, -0.3));
         for (m, bias) in cases {
             // At 36 dB (well driven; at 24 a gentle Soft makes too little of anything to judge).
-            let h2 = h2_db(m, 36.0, bias);
+            // Hard's knee sits 20 dB nearer (`knee_db`): the same push is 20 dB less drive.
+            let h2 = h2_db(m, 36.0 - knee_db(m), bias);
             assert!(h2 > -38.0, "{m:?} bias {bias}: H2 {h2:.1} dB at 36");
         }
         for bias in [0.0, 0.3] {

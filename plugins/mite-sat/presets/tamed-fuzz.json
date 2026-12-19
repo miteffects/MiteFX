@@ -4,7 +4,7 @@
   "name": "Tamed Fuzz",
   "params": {
     "b1_model": 6.0,
-    "b1_drive": 38.0,
+    "b1_drive": 26.0,
     "b1_mix": 60.0,
     "b1_tone": -3.0,
     "b1_dyn": -70.0,
@@ -12,5 +12,5 @@
     "b1_dyn_rel": 80.0,
     "b1_out": -1.0
   },
-  "state": 5
+  "state": 10
 }

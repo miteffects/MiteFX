@@ -25,7 +25,9 @@ use nih_plug::prelude::*;
 ///   version 3 state gets Minimum Phase, what it was.
 /// - 9 (2026-11-25): the tape machine (`tape_*`) appended; a version 8 state gets it off. Unused
 ///   and hidden since 2026-11-26 (the deck is Mite Tape now).
-pub const STATE_VERSION: u32 = 9;
+/// - 10 (2026-12-19): Hard's and Fold's knees 20 and 12 dB nearer (`mite_dsp::sat::knee_db`);
+///   such a band's drive comes down to keep its sound ([`crate::migrate::v9_to_v10`]).
+pub const STATE_VERSION: u32 = 10;
 
 #[allow(clippy::too_many_arguments)] // one line per parameter reads best
 const fn spec(id: &'static str, name: &'static str, unit: &'static str, min: f32, max: f32, default: f32, scale: ParamScale, decimals: u8, wheel: (f32, f32), display: ParamDisplay) -> ParamSpec {
