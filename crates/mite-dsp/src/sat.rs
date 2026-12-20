@@ -1276,8 +1276,13 @@ struct BandCore {
     /// the curve does, so `clear` leaves them.
     dyn_peak: f32,
     dyn_db: f32,
-    /// The automatic threshold, dB, once the band has been heard.
+    /// The automatic threshold, dB, once the band has been heard (a reset clears it: §5.14).
     dyn_ref: Option<f32>,
+    /// Newly learned, the threshold is the plain mean of the readings so far, for its first
+    /// second: samples heard. (Seeded from the first reading alone, it was learned from Linear
+    /// Phase's latency fading the music in, 33 dB low: after every stop and play the lifted bands
+    /// came back up to 10 dB louder and took 3 s to settle. User, 2026-12-20.)
+    dyn_seed: u32,
     /// Nothing runs: the oversampler and filters are clear.
     idle: bool,
     /// The L/R and M/S balance as it glides (`BandSat::lr`, `ms`).
@@ -1299,6 +1304,7 @@ impl BandCore {
             dyn_peak: 0.0,
             dyn_db: 0.0,
             dyn_ref: None,
+            dyn_seed: 0,
             idle: true,
             balance: [0.0; 2],
         }
@@ -1330,6 +1336,7 @@ impl BandCore {
         self.dyn_peak = other.dyn_peak;
         self.dyn_db = other.dyn_db;
         self.dyn_ref = other.dyn_ref;
+        self.dyn_seed = other.dyn_seed;
         self.idle = other.idle;
     }
 }
@@ -1367,6 +1374,7 @@ impl Core {
             b.dyn_peak = 0.0;
             b.dyn_db = 0.0;
             b.dyn_ref = None;
+            b.dyn_seed = 0;
         }
         self.rings.fill(0.0);
     }
@@ -1574,6 +1582,8 @@ pub struct Saturator {
     /// The dynamics detector's fall per sample, and its reference's step per sample.
     dyn_fall: f32,
     dyn_ref_k: f32,
+    /// How long a newly learned threshold is a plain mean, samples (the average's own length).
+    dyn_seed_len: u32,
     env_k: (f32, f32),
     /// Tape's and Transformer's emphasis at the high rate, and its gain at auto gain's reference.
     emph: [(Tilt, Tilt); 2],
@@ -1631,6 +1641,7 @@ impl Saturator {
             slope_of: [([f32::NAN; HARMONICS], 1.0); BANDS],
             dyn_fall: 0.0,
             dyn_ref_k: 0.0,
+            dyn_seed_len: 0,
             env_k: (0.0, 0.0),
             emph: [(Tilt::IDENTITY, Tilt::IDENTITY); 2],
             emph_ref: [1.0; 2],
@@ -1680,6 +1691,7 @@ impl Saturator {
         }
         self.dyn_fall = (1.0 - per(DYN_PEAK_MS)) as f32;
         self.dyn_ref_k = per(DYN_REF_MS) as f32;
+        self.dyn_seed_len = (DYN_REF_MS * 0.001 * self.fs) as u32;
         self.hp_k = (-std::f64::consts::TAU * HP_HZ / self.fs).exp() as f32;
         self.set_oversampling(factor, s);
     }
@@ -2435,7 +2447,14 @@ impl Saturator {
                 let level = 20.0 * loudest.max(1e-6).log10();
                 if level > DYN_FLOOR_DB {
                     band.dyn_ref = Some(match band.dyn_ref {
-                        None => level,
+                        None => {
+                            band.dyn_seed = n as u32;
+                            level
+                        }
+                        Some(r) if band.dyn_seed < self.dyn_seed_len => {
+                            band.dyn_seed += n as u32;
+                            r + (level - r) * n as f32 / band.dyn_seed as f32
+                        }
                         Some(r) => r + (1.0 - (1.0 - self.dyn_ref_k).powi(n as i32)) * (level - r),
                     });
                 }
@@ -4033,6 +4052,43 @@ mod tests {
             before < -10.0 && (0.25..0.45).contains(&r),
             "release: {r} from {before}"
         );
+    }
+
+    /// Stop and play (user, 2026-12-20: "first more treble, which fades into the full sound"):
+    /// the host resets on play, and the automatic threshold was learned again from its first
+    /// reading, taken while the music came in (Linear Phase's latency fades it in): far too low,
+    /// so the lifted bands came back up to 10 dB louder and took seconds to settle. A reset still
+    /// plays as a fresh start (§5.14); the fresh start learns it as the mean of what it heard.
+    #[test]
+    fn the_threshold_is_right_at_once_after_a_stop_and_play() {
+        let mut s = band(Model::Soft, 6.0);
+        s.bands[0].dyn_amount = 1.0;
+        let x = hits(4 * FS as usize, 0.5);
+        // The music comes in over 50 ms, as out of a convolver that starts empty.
+        let fade = (0.05 * FS) as usize;
+        let faded: Vec<f32> = x.iter().enumerate().map(|(i, v)| v * (i.min(fade) as f32 / fade as f32)).collect();
+        let thresholds = |sat: &mut Saturator, x: &[f32]| -> Vec<f32> {
+            let mut y = x.to_vec();
+            y.chunks_mut(CHUNK).map(|c| 20.0 * sat.process(&mut [c], &mut [], &s).threshold[0].log10()).collect()
+        };
+        let at = |t: &[f32], ms: f64| t[(ms * f64::from(FS) / 1000.0) as usize / CHUNK];
+        // Straight through: the song, then the same again without a stop.
+        let mut straight = Saturator::new(FS, 1, &s);
+        thresholds(&mut straight, &x);
+        let on = thresholds(&mut straight, &x);
+        // Played from a stop: what a fresh engine does, whatever came before.
+        let mut fresh = Saturator::new(FS, 1, &s);
+        let first = thresholds(&mut fresh, &faded);
+        let mut used = Saturator::new(FS, 1, &s);
+        thresholds(&mut used, &hits(2 * FS as usize, 0.05));
+        used.reset(&s);
+        assert_eq!(thresholds(&mut used, &faded), first, "a reset is not a fresh start");
+        // (Seeded from the fade's first reading it was 33 dB low at 100 ms and still 2 dB low
+        // after 3 s. A mean of the first hits starts above, as they are all it has heard.)
+        for ms in [1000.0, 2000.0, 3000.0] {
+            assert!((at(&first, ms) - at(&on, ms)).abs() < 1.5, "at {ms} ms: {:.1} against {:.1} dB", at(&first, ms), at(&on, ms));
+        }
+        assert!(at(&first, 100.0) > at(&on, 100.0) - 1.0, "starts low: {:.1} against {:.1} dB", at(&first, 100.0), at(&on, 100.0));
     }
 
     #[test]
