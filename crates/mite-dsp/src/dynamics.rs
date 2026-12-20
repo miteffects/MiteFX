@@ -72,6 +72,30 @@ pub const AUTO_MAKEUP_SHARE: f32 = 0.324;
 pub fn auto_makeup_db(stages: &[Stage; STAGES]) -> f32 {
     (-AUTO_MAKEUP_SHARE * curve_db(stages, 0.0, 0.0)).clamp(-24.0, 24.0)
 }
+
+/// Pro-C 3's Vocal style makes up more: [`VOCAL_MAKEUP_SHARE`] of the threshold's depth, or of
+/// the range when that is shorter, whatever the level (measured over thresholds −60…−10 dB and
+/// ranges 6 and 12 dB, within 0.01 dB: `cargo xtask compare comp` with `MITEFX_MAKEUP_MAP=1`,
+/// cases `*vocal*`). With the share above, a deep threshold in Vocal came out up to 16 dB under
+/// Pro-C 3's (user, 2026-12-20: "deep down with threshold … with ours I get almost silence").
+pub const VOCAL_MAKEUP_SHARE: f32 = 0.5913;
+
+/// Auto makeup for a compressor's settings, dB: Pro-C 3's law, its Vocal style's for the stages
+/// Smart · Vocal plays (a compressing stage), the share of the curve's cut for the others.
+pub fn comp_auto_makeup_db(s: &CompSettings) -> f32 {
+    let played = s.played();
+    let vocal = |st: &Stage| s.smart.sets_ratio_and_knee() && st.on && st.quadrant == Quadrant::Compress && st.ratio > 1.001;
+    let mut rest = played.stages;
+    let mut vocal_db = 0.0;
+    for (st, r) in s.stages.iter().zip(&mut rest) {
+        if vocal(st) {
+            vocal_db += VOCAL_MAKEUP_SHARE * (-st.threshold_db).min(st.range_db).max(0.0);
+            r.on = false;
+        }
+    }
+    let rest_db = if rest.iter().any(|st| st.on) { auto_makeup_db(&rest) } else { 0.0 };
+    (vocal_db + rest_db).clamp(-24.0, 48.0)
+}
 /// Smart: crest factor that leaves the release alone, dB; programme below this level is silence.
 const CREST_REF_DB: f32 = 10.0;
 const PROGRAM_GATE_DB: f32 = -50.0;
@@ -1002,7 +1026,7 @@ impl Compressor {
         self.sib_guard = 0.0;
         self.offset_db = 0.0;
         self.clock = 0;
-        self.auto_db = if s.auto_makeup { auto_makeup_db(&s.played().stages) } else { 0.0 };
+        self.auto_db = if s.auto_makeup { comp_auto_makeup_db(s) } else { 0.0 };
         self.levels_valid = false;
         self.makeup.reset(s.makeup_total_db(self.auto_db));
     }
@@ -1204,7 +1228,7 @@ impl Compressor {
         };
         let program_gate = db_to_gain(PROGRAM_GATE_DB);
         // Auto makeup: from the settings alone (Pro-C 3's law), so every playback is the same.
-        self.auto_db = if s.auto_makeup { auto_makeup_db(&s.stages) } else { 0.0 };
+        self.auto_db = if s.auto_makeup { comp_auto_makeup_db(s) } else { 0.0 };
         self.makeup.set_target(s.makeup_total_db(self.auto_db));
 
         let uses = |d: Detector| s.stages.iter().any(|st| st.on && st.detector == d);
@@ -2093,6 +2117,25 @@ mod tests {
         for (a, b) in a.iter().zip(&b).skip(FS as usize) {
             assert!((a - b * db_to_gain(3.0)).abs() < 1e-5);
         }
+    }
+
+    #[test]
+    fn vocal_auto_makeup_is_pro_c_3s_vocal_law() {
+        // Pro-C 3, Vocal style, auto gain (measured 2026-12-20, the same at every level):
+        // threshold −60 → 35.47 dB, −40 → 23.65, −20 → 11.83, −10 → 5.92; −40 with range 12 →
+        // 7.10, range 6 → 3.55.
+        for (threshold, range, pro_c) in [(-60.0, 60.0, 35.47), (-40.0, 60.0, 23.65), (-20.0, 60.0, 11.83), (-10.0, 60.0, 5.92), (-40.0, 12.0, 7.10), (-40.0, 6.0, 3.55)] {
+            let st = Stage { range_db: range, ..stage(Quadrant::Compress, threshold, 4.0) };
+            let s = CompSettings { auto_makeup: true, smart: Smart::Vocal, ..settings(&[st]) };
+            let makeup = comp_auto_makeup_db(&s);
+            assert!((makeup - pro_c).abs() < 0.05, "{threshold} dB range {range}: {makeup:.2} against Pro-C 3's {pro_c}");
+            // Heard: far under the threshold, the level comes out lifted by exactly that.
+            let heard = steady_gain(&s, threshold - 60.0, 0.2);
+            assert!((heard - makeup).abs() < 0.05, "{heard} against {makeup}");
+        }
+        // Off Vocal, the other styles' law holds.
+        let s = CompSettings { auto_makeup: true, ..settings(&[stage(Quadrant::Compress, -40.0, 4.0)]) };
+        assert_eq!(comp_auto_makeup_db(&s), auto_makeup_db(&s.stages));
     }
 
     #[test]

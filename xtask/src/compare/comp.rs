@@ -13,7 +13,9 @@ const FAB: &str = "VST3:Pro-C 3 (FabFilter)";
 const MITE: &str = "VST3:Mite Comp (MiteFX)";
 const RATE: u32 = 44_100;
 /// Pro-C 3 style ↔ Mite Comp Character.
-const PAIRS: &[(&str, &str)] = &[("Clean", "Clean"), ("Punch", "Punch"), ("Opto", "Opto"), ("Bus", "Bus"), ("Vari-Mu", "Vari-Mu")];
+const PAIRS: &[(&str, &str)] = &[("Clean", "Clean"), ("Punch", "Punch"), ("Opto", "Opto"), ("Bus", "Bus"), ("Vari-Mu", "Vari-Mu"), ("Vocal", "Clean")];
+/// Pro-C 3's Vocal style is Mite Comp's Smart · Vocal (on Clean).
+const VOCAL: usize = 5;
 /// The timing test: the tone at −40, −10, then −40 dBFS.
 const TIMING_STEPS: &[(f64, f64)] = &[(-200.0, 0.5), (-40.0, 1.0), (-10.0, 1.0), (-40.0, 2.0)];
 
@@ -79,7 +81,7 @@ fn params(v: Vendor, s: &Setting, m: &Manifest) -> Vec<(String, Value)> {
         }
         Vendor::Mite => vec![
             m.choice("character", mite_char),
-            m.choice("smart", "Off"),
+            m.choice("smart", if s.style == VOCAL { "Vocal" } else { "Off" }),
             m.choice("topology", "Feed-forward"),
             m.choice("stereo", "L/R"),
             m.num("link", s.link),
@@ -154,7 +156,7 @@ fn plan(work: &Path) -> Result<Vec<(String, Setting, std::path::PathBuf)>, Strin
     // (render with MITEFX_COMPARE_FILTER=fab-mk; the gain below every knee is the makeup alone).
     if std::env::var_os("MITEFX_MAKEUP_MAP").is_some() {
         let stepped = sig("stepped", &|| signals::stepped_tone(RATE))?;
-        for t in [-40.0, -30.0, -20.0, -10.0, 0.0] {
+        for t in [-60.0, -50.0, -40.0, -30.0, -20.0, -10.0, 0.0] {
             for r in [1.5, 2.0, 4.0, 10.0, 100.0] {
                 for k in [0.0, 12.0, 24.0] {
                     p.push((format!("mk_t{t}_r{r}_k{k}"), Setting { threshold: t, ratio: r, knee: k, auto_makeup: true, ..BASE }, stepped.clone()));
@@ -166,6 +168,15 @@ fn plan(work: &Path) -> Result<Vec<(String, Setting, std::path::PathBuf)>, Strin
         }
         for style in 1..PAIRS.len() {
             p.push((format!("mk_t-30_r4_k0_style{style}"), Setting { threshold: -30.0, ratio: 4.0, style, auto_makeup: true, ..BASE }, stepped.clone()));
+        }
+        // Vocal sets its own ratio and knee: only the threshold counts.
+        for t in [-60.0, -50.0, -40.0, -30.0, -20.0, -10.0] {
+            p.push((format!("mkvocal_t{t}"), Setting { threshold: t, style: VOCAL, auto_makeup: true, ..BASE }, stepped.clone()));
+            p.push((format!("vocal_t{t}"), Setting { threshold: t, style: VOCAL, ..BASE }, stepped.clone()));
+        }
+        for range in [6.0, 12.0] {
+            p.push((format!("mkvocalrange_t-40_range{range}"), Setting { threshold: -40.0, range, style: VOCAL, auto_makeup: true, ..BASE }, stepped.clone()));
+            p.push((format!("vocalrange_t-40_range{range}"), Setting { threshold: -40.0, range, style: VOCAL, ..BASE }, stepped.clone()));
         }
     }
     // Timed three times (a render's time swings with the host): the fastest counts.
