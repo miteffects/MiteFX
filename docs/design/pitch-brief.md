@@ -90,6 +90,15 @@ snaps to semitones, Alt free; double-click: centre on the nearest note), timing 
 edges: length), drift (drag: less or more of the wobble), formant, level; scale and key with
 "snap all to scale"; selection by click, drag box and Shift; undo. A waveform lane under it.
 
+**Readable pitch axis (2026-12-24, user: "too packed vertically", notes on the left not clear as in
+Melodyne):** the view opens on at most 18 semitones (a row about 29 px) around what is sung in the
+time shown, instead of the whole take's range; Ctrl+wheel zooms in pitch around the pointer (4 to 72
+semitones, as REAPER's vertical zoom), Shift+wheel or the wheel over the piano scrolls, dragging the
+piano scrolls, a double-click on it shows every note. The left side is a real piano with a name on
+every key (out of the key: fainter), the pointed key tinted and the playing one lit; the row under
+the pointer is tinted, each row's middle (in tune) is a dotted line, blobs grow with the rows, and
+notes above or below the view leave a bar at that edge.
+
 ## 4. Slices
 
 1. The engine on its own: analysis, notes, pitch marks, resynthesis with every edit; tests on a

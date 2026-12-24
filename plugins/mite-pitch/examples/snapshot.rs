@@ -4,7 +4,9 @@
 //!     cargo run -p mite_pitch --example snapshot -- out.png [scale] [dark|light|hc|cb]
 //!
 //! SNAPSHOT_EMPTY=1: no take. SNAPSHOT_ARA=1: bound to an ARA document (a Rust host) with two
-//! clips on the track, the second being edited, the first faint beside it.
+//! clips on the track, the second being edited, the first faint beside it. SNAPSHOT_F32=file: that
+//! take (raw mono f32, 48 kHz) as it opens, instead of the sung one. SNAPSHOT_PITCH_ZOOM=n: n wheel steps of pitch zoom
+//! (negative: out), the pointer in the middle of the notes.
 
 #[path = "common/take.rs"]
 mod common;
@@ -55,6 +57,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         s.set_edit(1, NoteEdit { shift_cents: -100.0, ..NoteEdit::default() });
         s.wait_idle(std::time::Duration::from_secs(30));
         _ara_host = Some(host);
+    } else if let Ok(file) = std::env::var("SNAPSHOT_F32") {
+        let x: Vec<f32> = std::fs::read(file)?.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+        let mut e = PitchEngine::new(common::FS as f32);
+        common::transfer(&mut e, &s, &x, 0);
     } else if std::env::var("SNAPSHOT_EMPTY").is_err() {
         let mut e = PitchEngine::new(common::FS as f32);
         common::transfer(&mut e, &s, &common::take(), 0);
@@ -79,9 +85,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     render_view(&mut view, &host, &theme_obj, 1.0)?;
     if _ara_host.is_some() {
         // Zoomed out over both clips, the pointer over the faint one.
-        let mods = mite_ui::Modifiers { shift: false, alt: false, ctrl: true, meta: false };
+        let mods = mite_ui::Modifiers { shift: false, alt: false, ctrl: false, meta: false };
         view.event(&mite_ui::UiEvent::Wheel { pos: mite_ui::kurbo::Point::new(1100.0, 300.0), lines: -6.0, mods }, &host);
         view.event(&mite_ui::UiEvent::PointerMove { pos: mite_ui::kurbo::Point::new(view.x_of(-1.5), 300.0), mods: mite_ui::Modifiers::default() }, &host);
+    }
+    if let Some(lines) = std::env::var("SNAPSHOT_PITCH_ZOOM").ok().and_then(|v| v.parse().ok()) {
+        let mods = mite_ui::Modifiers { ctrl: true, ..Default::default() };
+        let pos = mite_ui::kurbo::Point::new(500.0, 300.0);
+        view.event(&mite_ui::UiEvent::Wheel { pos, lines, mods }, &host);
+        view.event(&mite_ui::UiEvent::PointerMove { pos, mods }, &host);
     }
     let image = render_view(&mut view, &host, &theme_obj, scale)?;
     let file = std::io::BufWriter::new(std::fs::File::create(&path)?);

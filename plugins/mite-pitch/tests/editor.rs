@@ -646,7 +646,7 @@ fn the_attack_tool_sharpens_and_softens_a_notes_start() {
 }
 
 /// The wheel as in REAPER: plain zooms in time around the pointer, Alt scrolls in time, Ctrl
-/// (or Shift) scrolls in pitch.
+/// zooms in pitch around the pointer, Shift scrolls in pitch.
 #[test]
 fn the_wheel_zooms_and_alt_scrolls_as_in_reaper() {
     let (mut view, host, shared) = ready("ed-wheel");
@@ -660,8 +660,42 @@ fn the_wheel_zooms_and_alt_scrolls_as_in_reaper() {
     assert!(view.t_of(at.x) > t0, "Alt: later in time");
     assert_eq!(view.y_of(6000.0), y0, "Alt leaves the pitch");
     let t1 = view.t_of(at.x);
+    let (c0, z0) = (view.cents_of(at.y), view.cents_per_px());
     view.event(&UiEvent::Wheel { pos: at, lines: 1.0, mods: Modifiers { ctrl: true, ..MODS } }, &host);
-    assert_ne!(view.y_of(6000.0), y0, "Ctrl: pitch scrolled");
-    assert_eq!(view.t_of(at.x), t1, "Ctrl leaves the time");
+    assert!((view.cents_of(at.y) - c0).abs() < 1e-6, "Ctrl: zoomed around the pointer");
+    assert!(view.cents_per_px() < z0, "Ctrl: zoomed in");
+    let z1 = view.cents_per_px();
+    view.event(&UiEvent::Wheel { pos: at, lines: 1.0, mods: Modifiers { shift: true, ..MODS } }, &host);
+    assert!((view.cents_of(at.y) - c0 - 100.0).abs() < 1e-6, "Shift: a semitone up");
+    assert!((view.cents_per_px() - z1).abs() < 1e-9, "Shift keeps the zoom");
+    assert_eq!(view.t_of(at.x), t1, "the time stays");
+    settle(&shared);
+}
+
+/// The piano: a drag scrolls in pitch with the pointer, a double-click shows every note; zoom
+/// and scroll stop at their bounds.
+#[test]
+fn the_piano_scrolls_and_shows_every_note() {
+    let (mut view, host, shared) = ready("ed-piano");
+    let keys = view.keys();
+    let at = keys.center();
+    let (c0, z0) = (view.cents_of(at.y), view.cents_per_px());
+    drag(&mut view, &host, at, at + (0.0, 120.0), MODS);
+    assert!((view.cents_of(at.y + 120.0) - c0).abs() < 1e-6, "the key stays under the pointer");
+    assert!((view.cents_per_px() - z0).abs() < 1e-9);
+    assert!(view.selected().is_empty());
+    for lines in [80.0, -80.0] {
+        for mods in [Modifiers { ctrl: true, ..MODS }, Modifiers { shift: true, ..MODS }] {
+            view.event(&UiEvent::Wheel { pos: at, lines, mods }, &host);
+            draw(&mut view, &host);
+            let (lo, hi) = (view.cents_of(keys.y1), view.cents_of(keys.y0));
+            assert!(lo >= 1200.0 - 1e-6 && hi <= 12000.0 + 1e-6 && hi - lo >= 400.0 - 1e-6, "{lo} {hi}");
+        }
+    }
+    view.event(&UiEvent::DoubleClick { pos: at, mods: MODS }, &host);
+    for i in 0..shared.session.analysis().expect("analysis").notes.len() {
+        let r = view.note_rect(i).expect("note");
+        assert!(r.y0 > keys.y0 && r.y1 < keys.y1, "note {i} in view: {r:?}");
+    }
     settle(&shared);
 }

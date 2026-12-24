@@ -10,7 +10,9 @@
 //! them). Every tool acts on the selection: click, Shift-click, drag a box, Ctrl+A. The footer:
 //! TRANSFER, the snap (semitones, the key's scale, free), the key, and the Correct macro (Centre:
 //! the selection, or every note, pulled onto the snap; Drift: their slow drift taken out).
-//! Wheel: scroll in time (Ctrl: zoom, Shift: pitch). Ctrl+Z / Ctrl+Shift+Z: undo, redo.
+//! Wheel: zoom in time (Alt: scroll in time, Ctrl: zoom in pitch, Shift or over the piano: scroll
+//! in pitch). The piano: drag to scroll in pitch, double-click to show every note.
+//! Ctrl+Z / Ctrl+Shift+Z: undo, redo.
 //!
 //! Bound to ARA, the editor shows the whole track: the other clips on it sit in their places on
 //! the song, faint; a click on one makes it the clip being edited (each clip keeps its own undo).
@@ -23,13 +25,13 @@ use mite_core::{BoolSpec, ParamDisplay, ParamScale, ParamSpec};
 use mite_dsp::melody::{attack_gain, legato, pitch_offset, Analysis, Note, NoteEdit, ATTACK_SHARP_S, ATTACK_SOFT_S, READING_MOVES, TRANSITION_MAX_MS};
 use mite_ui::kurbo::{Affine, BezPath, Circle, Line, Point, Rect, RoundedRect, Stroke, Vec2};
 use mite_ui::paint::glow_stroke;
-use mite_ui::peniko::Fill;
+use mite_ui::peniko::{Color, Fill};
 use mite_ui::widgets::brand::{draw_mark, draw_title};
 use mite_ui::widgets::dropdown::{Dropdown, DropdownEvent};
 use mite_ui::widgets::footer::draw_dropdown_button;
 use mite_ui::widgets::rail::draw_glyph;
 use mite_ui::widgets::{Footer, FooterToggle, Help, ToggleGlyph};
-use mite_ui::{Align, DrawCx, Key, Modifiers, MouseButton, ParamHost, TextStyle, UiEvent, View};
+use mite_ui::{Align, DrawCx, Key, Modifiers, MouseButton, ParamHost, TextStyle, ThemeKind, UiEvent, View};
 
 use crate::params::BYPASS;
 use crate::session::{OtherClip, Snap, Snapshot, Status};
@@ -47,11 +49,14 @@ const FOOTER_TOP: f64 = HELP_TOP + 28.0;
 const LANE_H: f64 = 64.0;
 /// The time ruler, over the notes.
 const RULER_H: f64 = 26.0;
-const RULER: Rect = Rect::new(64.0, DISPLAY_TOP, VIEW_W, DISPLAY_TOP + RULER_H);
-const KEYS: Rect = Rect::new(0.0, DISPLAY_TOP + RULER_H, 64.0, HELP_TOP - LANE_H);
-const ROLL: Rect = Rect::new(64.0, DISPLAY_TOP + RULER_H, VIEW_W, HELP_TOP - LANE_H);
+/// The piano down the left: a name on every key, the black keys this long.
+const KEYS_W: f64 = 84.0;
+const BLACK_W: f64 = 50.0;
+const RULER: Rect = Rect::new(KEYS_W, DISPLAY_TOP, VIEW_W, DISPLAY_TOP + RULER_H);
+const KEYS: Rect = Rect::new(0.0, DISPLAY_TOP + RULER_H, KEYS_W, HELP_TOP - LANE_H);
+const ROLL: Rect = Rect::new(KEYS_W, DISPLAY_TOP + RULER_H, VIEW_W, HELP_TOP - LANE_H);
 /// The waveform lane: what plays, under the notes.
-const LANE: Rect = Rect::new(64.0, HELP_TOP - LANE_H, VIEW_W, HELP_TOP);
+const LANE: Rect = Rect::new(KEYS_W, HELP_TOP - LANE_H, VIEW_W, HELP_TOP);
 const TRANSFER: Rect = Rect::new(16.0, FOOTER_TOP + 14.0, 156.0, FOOTER_TOP + 42.0);
 /// The snap's three buttons, from here, each this wide.
 const SNAP_X: f64 = 176.0;
@@ -77,6 +82,13 @@ const SPAN_RANGE_S: (f64, f64) = (0.5, 600.0);
 /// The pitch shown around the notes, cents.
 const PITCH_PAD: f64 = 400.0;
 const MIN_PITCH_SPAN: f64 = 1200.0;
+/// The most shown at first, cents (a semitone about 29 px high): a wider take is scrolled.
+const MAX_PITCH_SPAN: f64 = 1800.0;
+/// The bounds of zooming in pitch, cents, and the pitches the view stays over.
+const PITCH_SPAN_RANGE: (f64, f64) = (400.0, 7200.0);
+const PITCH_LIMITS: (f64, f64) = (1200.0, 12000.0);
+/// A row at least this high, px, shows its middle (the note in tune).
+const TUNE_LINE_PX: f64 = 20.0;
 /// The beat grid's lines no closer than this, px, and its labels.
 const GRID_LINE_PX: f64 = 12.0;
 const GRID_LABEL_PX: f64 = 48.0;
@@ -195,6 +207,8 @@ enum Hot {
     Drift,
     Time,
     Ruler,
+    /// The piano.
+    Keys,
     Play,
     Loop,
     /// Another clip on the track (ARA), by its playback region: a click edits it.
@@ -284,6 +298,8 @@ pub struct PitchView {
         key_menu: Option<Dropdown>,
     /// A press on the ruler: where (s); a drag from it sets the loop.
     ruler_from: Option<f64>,
+    /// The piano being dragged: where from (y), and the pitch range then.
+    keys_from: Option<(f64, (f64, f64))>,
     hot: Option<Hot>,
     pointer: Option<Point>,
     undo: Vec<Snapshot>,
@@ -330,6 +346,7 @@ impl PitchView {
             time: 0.0,
                         key_menu: None,
             ruler_from: None,
+            keys_from: None,
             hot: None,
             pointer: None,
             undo: Vec::new(),
@@ -423,16 +440,106 @@ impl PitchView {
             return;
         }
         self.fitted = true;
-        let lo = a.notes.iter().map(|n| n.cents).fold(f64::MAX, f64::min) - PITCH_PAD;
-        let hi = a.notes.iter().map(|n| n.cents).fold(f64::MIN, f64::max) + PITCH_PAD;
-        let mid = 0.5 * (lo + hi);
-        let half = (0.5 * (hi - lo)).max(0.5 * MIN_PITCH_SPAN);
-        self.pitch = (mid - half, mid + half);
         let clip: Vec<&Note> = a.notes.iter().filter(|n| self.in_clip(n)).collect();
         let (Some(first), Some(last)) = (clip.first(), clip.last()) else { return };
         self.t0 = (first.start as f64 / a.fs - 0.5).max(self.extent().0);
         let last = last.end as f64 / a.fs;
         self.span = (last + 0.5 - self.t0).clamp(2.0, SPAN_S);
+        // The pitches: every note when they fit in rows of a readable height, else around the
+        // middle of what is sung in the time shown (the piano scrolls to the rest).
+        let (lo, hi) = Self::pitches_of(&clip);
+        let end = self.t0 + self.span;
+        let shown: Vec<&Note> = clip.iter().copied().filter(|n| (n.start as f64) < end * a.fs).collect();
+        if hi - lo <= MAX_PITCH_SPAN {
+            self.show_pitches(0.5 * (lo + hi), hi - lo);
+            return;
+        }
+        let (slo, shi) = Self::pitches_of(&shown);
+        let mid = if shi - slo <= MAX_PITCH_SPAN {
+            0.5 * (slo + shi)
+        } else {
+            // The median pitch by time sung.
+            let mut by: Vec<(f64, usize)> = shown.iter().map(|n| (n.cents, n.end - n.start)).collect();
+            by.sort_by(|p, q| p.0.total_cmp(&q.0));
+            let half = by.iter().map(|n| n.1).sum::<usize>() / 2;
+            let mut sum = 0;
+            by.iter().find(|n| { sum += n.1; sum >= half }).map_or(0.5 * (slo + shi), |n| n.0)
+        };
+        self.show_pitches(mid, MAX_PITCH_SPAN);
+    }
+
+    /// The notes' pitch range as sung, with room around it.
+    fn pitches_of(notes: &[&Note]) -> (f64, f64) {
+        let lo = notes.iter().map(|n| n.cents).fold(f64::MAX, f64::min) - PITCH_PAD;
+        let hi = notes.iter().map(|n| n.cents).fold(f64::MIN, f64::max) + PITCH_PAD;
+        (lo, hi)
+    }
+
+    /// The pitch range `span` cents high around `mid`, within the bounds.
+    fn show_pitches(&mut self, mid: f64, span: f64) {
+        let span = span.clamp(MIN_PITCH_SPAN, PITCH_SPAN_RANGE.1);
+        self.set_pitch(mid - 0.5 * span, span);
+    }
+
+    fn set_pitch(&mut self, lo: f64, span: f64) {
+        let lo = lo.clamp(PITCH_LIMITS.0, PITCH_LIMITS.1 - span);
+        self.pitch = (lo, lo + span);
+    }
+
+    /// Every note of the clip in view, as edited (a double-click on the piano).
+    fn show_every_pitch(&mut self) {
+        let s = self.shared.session.clone();
+        let Some(a) = s.analysis() else { return };
+        let edits = s.edits();
+        let cents: Vec<f64> = self.clip_notes().into_iter().map(|i| a.notes[i].cents + edits.get(i).map_or(0.0, |e| e.shift_cents)).collect();
+        if cents.is_empty() {
+            return;
+        }
+        let lo = cents.iter().copied().fold(f64::MAX, f64::min) - 0.5 * PITCH_PAD;
+        let hi = cents.iter().copied().fold(f64::MIN, f64::max) + 0.5 * PITCH_PAD;
+        self.show_pitches(0.5 * (lo + hi), hi - lo);
+    }
+
+    /// The pitch at `y`, cents.
+    pub fn cents_of(&self, y: f64) -> f64 {
+        self.pitch.0 + (ROLL.y1 - y) * self.cents_per_px()
+    }
+
+    /// The piano down the left.
+    pub fn keys(&self) -> Rect {
+        KEYS
+    }
+
+    /// The semitone to light on the piano under the pointer: the note's being dragged, else the
+    /// hovered note's, else the pointer's row.
+    fn pointed_semitone(&self) -> Option<i64> {
+        let s = &self.shared.session;
+        let of = |i: usize| {
+            let a = s.analysis()?;
+            let e = s.edits().get(i).copied().unwrap_or_default();
+            Some(((a.notes.get(i)?.cents + e.shift_cents) / 100.0).round() as i64)
+        };
+        if let Some(d) = &self.drag {
+            return of(d.grab);
+        }
+        if let Some(Hot::Note(i) | Hot::Edge(i, _)) = self.hot {
+            return of(i);
+        }
+        let p = self.pointer.filter(|p| self.box_from.is_none() && (ROLL.contains(*p) || KEYS.contains(*p)))?;
+        Some((self.cents_of(p.y) / 100.0).round() as i64)
+    }
+
+    /// The semitone of the note playing now.
+    fn playing_semitone(&self) -> Option<i64> {
+        let at = self.playing_at()?;
+        let s = &self.shared.session;
+        let a = s.analysis()?;
+        let edits = s.edits();
+        a.notes.iter().enumerate().filter(|(_, n)| self.in_clip(n)).find_map(|(i, n)| {
+            let e = edits.get(i).copied().unwrap_or_default();
+            let (from, to) = Self::span_of(n, &e, a.fs);
+            (from..to).contains(&at).then(|| ((n.cents + e.shift_cents) / 100.0).round() as i64)
+        })
     }
 
     /// A note's rectangle as drawn (its edit applied).
@@ -456,7 +563,7 @@ impl PitchView {
         let (s, t) = Self::span_of(n, e, fs);
         let (s, t) = (s + shift, t + shift);
         let yc = self.y_of(n.cents + e.shift_cents);
-        let h = (self.row_h() * 0.8).clamp(6.0, 22.0);
+        let h = (self.row_h() * 0.8).clamp(6.0, 44.0);
         Rect::new(self.x_of(s), yc - h / 2.0, self.x_of(t).max(self.x_of(s) + 3.0), yc + h / 2.0)
     }
 
@@ -557,6 +664,9 @@ impl PitchView {
         }
         if TIME_SLIDER.inflate(8.0, 10.0).contains(p) {
             return Some(Hot::Time);
+        }
+        if KEYS.contains(p) {
+            return Some(Hot::Keys);
         }
         if !ROLL.contains(p) {
             return None;
@@ -757,12 +867,87 @@ impl PitchView {
         cx.text.draw(cx.scene, &words, VIEW_W - 20.0, 20.0, TextStyle::BODY, theme.text_mid, Align::Right);
     }
 
+    /// The piano: white keys meeting as on a real one, the black ones over them, every key named
+    /// when there is room; the key under the pointer tinted, the one playing lit.
+    fn draw_keys(&self, cx: &mut DrawCx<'_>, pointed: Option<i64>) {
+        let theme = cx.theme;
+        let light = theme.kind == ThemeKind::Light;
+        let rgb = |c: [u8; 3]| Color::from_rgba8(c[0], c[1], c[2], 255);
+        let white = rgb(if light { [0xFB, 0xFC, 0xFD] } else { [0xB9, 0xBF, 0xCA] });
+        let black = rgb(if light { [0x3A, 0x40, 0x4C] } else { [0x1A, 0x1D, 0x24] });
+        let on_white = rgb([0x1A, 0x1D, 0x24]);
+        let on_black = rgb([0xD5, 0xDA, 0xE3]);
+        let gap = on_white.multiply_alpha(0.35);
+        let scale = self.shared.session.scale();
+        let playing = self.playing_semitone();
+        let rh = self.row_h();
+        let size = (rh * 0.5).clamp(9.0, 13.0);
+        let (first, last) = ((self.pitch.0 / 100.0).floor() as i64 - 1, (self.pitch.1 / 100.0).ceil() as i64 + 1);
+        let y_at = |semitone: f64| self.y_of(semitone * 100.0);
+        cx.begin_clip(&KEYS);
+        cx.scene.fill(Fill::NonZero, Affine::IDENTITY, white, None, &KEYS);
+        for pass_black in [false, true] {
+            for note in first..=last {
+                let k = note.rem_euclid(12) as usize;
+                if BLACK[k] != pass_black {
+                    continue;
+                }
+                let n = note as f64;
+                let key = if BLACK[k] {
+                    Rect::new(KEYS.x0 - 4.0, y_at(n + 0.5) + 0.5, KEYS.x0 + BLACK_W, y_at(n - 0.5) - 0.5)
+                } else {
+                    // White keys reach under the black ones, to the middle of their rows.
+                    let up = if BLACK[(k + 1) % 12] { 1.0 } else { 0.5 };
+                    let down = if BLACK[(k + 11) % 12] { 1.0 } else { 0.5 };
+                    Rect::new(KEYS.x0, y_at(n + up), KEYS.x1, y_at(n - down))
+                };
+                let shape = RoundedRect::from_rect(key, if BLACK[k] { 3.0 } else { 0.0 });
+                if BLACK[k] {
+                    cx.scene.fill(Fill::NonZero, Affine::IDENTITY, black, None, &shape);
+                }
+                let tint = if playing == Some(note) { 0.75 } else if pointed == Some(note) { 0.4 } else { 0.0 };
+                if tint > 0.0 {
+                    cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.accent.multiply_alpha(tint), None, &shape);
+                }
+                if !BLACK[k] {
+                    cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, gap, None, &Line::new((KEYS.x0, key.y1), (KEYS.x1, key.y1)));
+                }
+                let named = k == 0 || rh >= 15.0 || (rh >= 10.0 && !BLACK[k]) || (rh >= 9.0 && pointed == Some(note));
+                // Not where the edge would cut it.
+                let whole = y_at(n) - 0.6 * size > KEYS.y0 && y_at(n) + 0.6 * size < KEYS.y1;
+                if !named || !whole {
+                    continue;
+                }
+                let ink = if BLACK[k] { on_black } else { on_white };
+                // Out of the key: fainter.
+                let ink = ink.multiply_alpha(if scale.contains(k) || pointed == Some(note) { 1.0 } else { 0.5 });
+                let x = if BLACK[k] { KEYS.x0 + BLACK_W - 7.0 } else { KEYS.x1 - 7.0 };
+                let style = TextStyle::BODY.sized(size as _).weighted(if k == 0 { 800.0 } else { 600.0 });
+                cx.text.draw(cx.scene, &note_name(n * 100.0), x, y_at(n) - size * 0.68, style, ink, Align::Right);
+            }
+        }
+        cx.end_clip();
+    }
+
+    /// Notes above or below the pitches shown: a bar at that edge, where each is in time.
+    fn draw_beyond(&self, cx: &mut DrawCx<'_>, r: Rect) {
+        let y = if r.y1 < ROLL.y0 {
+            ROLL.y0 + 2.0
+        } else if r.y0 > ROLL.y1 {
+            ROLL.y1 - 5.0
+        } else {
+            return;
+        };
+        let bar = RoundedRect::new(r.x0, y, r.x1, y + 3.0, 1.5);
+        cx.scene.fill(Fill::NonZero, Affine::IDENTITY, cx.theme.accent.multiply_alpha(0.75), None, &bar);
+    }
+
     fn draw_grid(&self, cx: &mut DrawCx<'_>) {
         let theme = cx.theme;
         cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.display, None, &ROLL);
-        cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.well, None, &KEYS);
         let scale = self.shared.session.scale();
         let rh = self.row_h();
+        let pointed = self.pointed_semitone();
         let first = (self.pitch.0 / 100.0).floor() as i64;
         let last = (self.pitch.1 / 100.0).ceil() as i64;
         for note in first..=last.min(first + 400) {
@@ -776,24 +961,31 @@ impl PitchView {
             if !scale.contains(k) {
                 let a = if scale.snap == Snap::Scale { 0.75 } else { 0.4 };
                 cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.well.multiply_alpha(a), None, &row);
-            }
-            if BLACK[k] {
-                cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.display, None, &Rect::new(KEYS.x0, row.y0, KEYS.x0 + 38.0, row.y1));
+            } else if theme.kind != ThemeKind::Light {
+                // The dark display and well are close: the key's rows a little lighter.
+                cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.text_hi.multiply_alpha(0.04), None, &row);
             }
             if k == scale.tonic {
                 cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.accent.multiply_alpha(0.05), None, &row);
             }
-            if k == 0 {
-                cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, theme.grid_major, None, &Line::new((KEYS.x0, y1), (ROLL.x1, y1)));
-            } else if rh >= 8.0 {
-                cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, theme.grid_minor.multiply_alpha(0.5), None, &Line::new((ROLL.x0, y1), (ROLL.x1, y1)));
+            if pointed == Some(note) {
+                cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.accent.multiply_alpha(0.07), None, &row);
             }
+            // The note in tune: the row's middle.
             let mid = (y0 + y1) / 2.0;
-            if (k == 0 || (rh >= 13.0 && !BLACK[k])) && mid > KEYS.y0 + 6.0 && mid < KEYS.y1 - 6.0 {
-                let name = format!("{}{}", NAMES[k], note.div_euclid(12) - 1);
-                cx.text.draw(cx.scene, &name, KEYS.x1 - 6.0, mid - 6.0, TextStyle::LABEL.sized(9.0), if k == 0 { theme.text_hi } else { theme.text_lo }, Align::Right);
+            if rh >= TUNE_LINE_PX && ROLL.y0 < mid && mid < ROLL.y1 {
+                cx.scene.stroke(&Stroke::new(1.0).with_dashes(0.0, [2.0, 6.0]), Affine::IDENTITY, theme.grid_major.multiply_alpha(0.7), None, &Line::new((ROLL.x0, mid), (ROLL.x1, mid)));
+            }
+            if !(ROLL.y0..=ROLL.y1).contains(&y1) {
+                continue;
+            }
+            if k == 0 {
+                cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, theme.grid_major, None, &Line::new((ROLL.x0, y1), (ROLL.x1, y1)));
+            } else if rh >= 8.0 {
+                cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, theme.grid_minor, None, &Line::new((ROLL.x0, y1), (ROLL.x1, y1)));
             }
         }
+        self.draw_keys(cx, pointed);
         cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, theme.line, None, &Line::new((ROLL.x0 - 0.5, ROLL.y0), (ROLL.x0 - 0.5, ROLL.y1)));
         // The ruler: seconds from the take's start (a step that keeps labels apart).
         cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.well, None, &Rect::new(0.0, RULER.y0, RULER.x1, RULER.y1));
@@ -872,7 +1064,6 @@ impl PitchView {
         let accent = theme.accent;
         let s = self.shared.session.clone();
         let Some(a) = s.analysis() else { return };
-        self.fit(&a);
         let edits = s.edits();
         let loud = a.notes.iter().map(|n| n.db).fold(f64::MIN, f64::max);
         cx.begin_clip(&ROLL);
@@ -889,6 +1080,7 @@ impl PitchView {
                 continue;
             }
             let r = self.rect_of(n, &e, a.fs);
+            self.draw_beyond(cx, r);
             // Its consonants (unpitched: they move with it, unstretched, at no pitch of their
             // own): a faint, thinner lead-in and tail.
             let thin = (r.height() * 0.32).max(3.0);
@@ -1079,7 +1271,7 @@ impl PitchView {
 
     /// One take's waveform in the lane: `peaks` of a take starting `shift` s after the shown one,
     /// over its samples `from..to`.
-    fn draw_peaks(&self, cx: &mut DrawCx<'_>, peaks: &[(f32, f32)], fs: f64, shift: f64, (from, to): (usize, usize), ink: mite_ui::peniko::Color) {
+    fn draw_peaks(&self, cx: &mut DrawCx<'_>, peaks: &[(f32, f32)], fs: f64, shift: f64, (from, to): (usize, usize), ink: Color) {
         if peaks.is_empty() {
             return;
         }
@@ -1276,6 +1468,7 @@ impl PitchView {
         match self.hot {
                         Some(Hot::Seam(_)) => Help::default().text("Click to join these two notes"),
             Some(Hot::Ruler) => Help::default().text("Click: the play cursor here; drag: a loop range"),
+            Some(Hot::Keys) => Help::default().text("Drag or wheel: scroll in pitch; Ctrl+wheel: zoom in pitch; double-click: show every note"),
             Some(Hot::Clip(_)) => Help::default().text("Another clip on this track — click to edit its notes (off a note: the play cursor goes there too)"),
                         Some(Hot::Play) if self.shared.session.ara().is_some() => Help::default().text("Play from the cursor, or stop (Space) — the host's transport"),
             Some(Hot::Play) => Help::default().text("Play from the cursor, or stop (Space) — the plugin plays the take itself while the host is stopped"),
@@ -1500,6 +1693,10 @@ impl PitchView {
                     self.drag_to(pos, mods);
                     return true;
                 }
+                if let Some((y, from)) = self.keys_from {
+                    self.set_pitch(from.0 + (pos.y - y) * self.cents_per_px(), from.1 - from.0);
+                    return true;
+                }
                 if let Some(m) = &self.macro_drag {
                     let r = m.kind.slider();
                     self.macro_to(((pos.x - r.x0) / r.width()).clamp(0.0, 1.0));
@@ -1542,6 +1739,10 @@ impl PitchView {
                 }
                 Some(Hot::Ruler) => {
                     self.ruler_from = Some(self.t_of(pos.x));
+                    true
+                }
+                Some(Hot::Keys) => {
+                    self.keys_from = Some((pos.y, self.pitch));
                     true
                 }
                 Some(Hot::Clip(region)) => {
@@ -1629,6 +1830,10 @@ impl PitchView {
                 None => false,
             },
                         UiEvent::PointerUp { pos, button: MouseButton::Left, .. } => {
+                if self.keys_from.take().is_some() {
+                    self.hot = self.hot_at(pos);
+                    return true;
+                }
                 if let Some(from) = self.ruler_from.take() {
                     let to = self.t_of(pos.x);
                     if (self.x_of(from) - pos.x).abs() > 4.0 {
@@ -1673,6 +1878,11 @@ impl PitchView {
                 false
             }
             UiEvent::DoubleClick { pos, mods } => match self.hot_at(pos) {
+                Some(Hot::Keys) => {
+                    self.keys_from = None;
+                    self.show_every_pitch();
+                    true
+                }
                 Some(Hot::Note(i) | Hot::Edge(i, _)) if self.tool == Tool::Reading => {
                     // As the tracker read it.
                     self.drag = None;
@@ -1727,12 +1937,17 @@ impl PitchView {
             },
             UiEvent::Wheel { pos, lines, mods } if ROLL.contains(pos) || RULER.contains(pos) || KEYS.contains(pos) || LANE.contains(pos) => {
                 // As REAPER's arrange view (user, 2026-11-26): the wheel zooms in time around the
-                // pointer, Alt+wheel scrolls in time, Ctrl or Shift+wheel (or over the keys)
-                // scrolls in pitch.
+                // pointer, Alt+wheel scrolls in time, Ctrl+wheel zooms in pitch around the pointer,
+                // Shift or Ctrl+Alt+wheel (or over the keys) scrolls in pitch.
                 let (lo, hi) = self.extent();
-                if mods.ctrl || mods.shift || KEYS.contains(pos) {
-                    let d = f64::from(lines) * 100.0;
-                    self.pitch = (self.pitch.0 + d, self.pitch.1 + d);
+                let height = self.pitch.1 - self.pitch.0;
+                if mods.ctrl && !mods.alt && !mods.shift {
+                    let y = pos.y.clamp(ROLL.y0, ROLL.y1);
+                    let at = self.cents_of(y);
+                    let to = (height * 0.85f64.powf(f64::from(lines))).clamp(PITCH_SPAN_RANGE.0, PITCH_SPAN_RANGE.1);
+                    self.set_pitch(at - (ROLL.y1 - y) / ROLL.height() * to, to);
+                } else if mods.ctrl || mods.shift || KEYS.contains(pos) {
+                    self.set_pitch(self.pitch.0 + f64::from(lines) * 100.0, height);
                 } else if mods.alt {
                     self.t0 = (self.t0 - f64::from(lines) * 0.1 * self.span).clamp(lo, (hi - 0.5 * self.span).max(lo));
                 } else {
@@ -1771,6 +1986,9 @@ impl View for PitchView {
     }
 
     fn draw(&mut self, cx: &mut DrawCx<'_>) {
+        if let Some(a) = self.shared.session.analysis() {
+            self.fit(&a);
+        }
         let theme = cx.theme;
         self.draw_header(cx);
         cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.display, None, &Rect::new(0.0, DISPLAY_TOP, VIEW_W, HELP_TOP));
