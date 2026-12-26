@@ -152,9 +152,10 @@ pub fn audible(s: &MbSettings, layout: &Layout<BANDS>) -> [bool; BANDS] {
 }
 
 /// The music auto gain is worked out for: its level over the whole range, dBFS RMS, and the
-/// corner its spectrum falls away above (pink below it), Hz.
-const PROGRAM_DB: f32 = -20.0;
-const PROGRAM_CORNER_HZ: f32 = 1700.0;
+/// corner its spectrum falls away above (pink below it), Hz. A mix before its limiter: fitted to
+/// the user's own, which reach the plugin at −23 to −26 dBFS (at −20 they came out 3 dB louder).
+const PROGRAM_DB: f32 = -26.0;
+const PROGRAM_CORNER_HZ: f32 = 3500.0;
 /// Where the power of such music lies about its RMS level: a normal spread, dB. (Power sits in the
 /// loud moments, so its mean is above the RMS level by `0.115·σ²`.)
 const PROGRAM_SPREAD_DB: f32 = 4.5;
