@@ -810,6 +810,39 @@ given the hit too. Kick in + sub, snare top + bottom: every hit kept on both, pr
 up, identical regions. A hit kept or cut by hand on one mic is on all of them (at the same song
 time). The lane says "with Kick Sub".
 
+### 19. Mite Leveler. Rival: clip gain by hand, Melodyne's levelling macro, Vocal Rider
+
+**Started and built 2026-12-26** (user: "automatic clip gain function which I would use for vocals
+mostly … in some existing plugin or make a brand new one"). A plugin of its own: Pitch works on
+notes (not breaths, consonants, spoken word), Comp in real time and after the fact. An ARA plugin
+(over VST3, the Mite Pitch pattern; CLAP ARA off unless `MITE_LEVELER_CLAP_ARA`): it reads the
+whole take, so a phrase's gain never depends on what played before it, and there is no latency.
+Accent coral. It goes before the compressor.
+
+**Engine (`mite_dsp::leveler`):** `analyse` (no settings in it, 0.15 s for a 4-minute take): 10 ms
+frames of K-weighted energy and periodicity, the take's floor and loud level, *words* (voiced
+sound with its consonants; loud unpitched singing too; scraps far under the voice dropped),
+*breaths*, the pause before each word. `plan` (about 5 ms): words closer than Detail's pause
+(1 s … 40 ms, 200 ms at the middle) are one phrase; a phrase's loudness is its gated mean; its
+gain is Amount of the way to the target, +18/−24 dB at most, a trim by hand on top. Rules: one
+steady gain a phrase, moving only in the pauses; breaths and pauses are never raised; more Detail
+only adds borders; the same audio, settings and edits always give the same gains; Amount 0 is the
+take, bit for bit. The target is automatic (the loudness the track's voice already has, all its
+clips together) until set by hand. Tuned on six real takes, not only made-up ones
+(`examples/leveler_probe.rs`): the phrases' spread of 2–6 dB goes to 0 at Amount 100.
+
+**Plugin (`plugins/mite-leveler`):** settings live with the track, edits (trims, splits, joins,
+breath or voice) with the clip, in the ARA archive, at their place in the audio; an edit on one
+half of an item split in the host lands on the other half too. A take is read once a process.
+Overlapping items add up; stereo stays stereo (`mite_ara::AudioSource::side`, new; Cut and Pitch
+still play the mono mix); an offline render waits for the first gains. An untouched clip does not
+claim to be unchanged (`FactoryInfo::untouched_preserves`). Editor (1100×640): the waveform as it
+plays with the take's outline and the gain line; each phrase's loudness before and after against
+the target line, which drags; a phrase drags up and down, double-click is automatic, Alt-click
+splits or joins, Ctrl-click tells breath from voice, Ctrl+Z undoes; dials TARGET, AMOUNT, DETAIL,
+BREATHS. 1.2 ms a frame at 2× on a 4-minute take (`examples/drag_bench.rs`, `preview.rs`).
+Not in it: a real-time mode for hosts without ARA.
+
 ## 7. Shared UX system (Claude Design brief)
 
 ### 7.1 What we want to beat

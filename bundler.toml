@@ -58,3 +58,6 @@ name = "Mite Tape"
 
 [mite_cut]
 name = "Mite Cut"
+
+[mite_leveler]
+name = "Mite Leveler"

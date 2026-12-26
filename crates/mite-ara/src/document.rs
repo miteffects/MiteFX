@@ -26,6 +26,9 @@ pub struct FactoryInfo {
     pub factory_id: &'static CStr,
     /// The archives' format id: change it only with a migration.
     pub archive_id: &'static CStr,
+    /// Whether a clip without edits plays exactly as recorded (a host may then skip the
+    /// plug-in for it). Not so for a plug-in that works from its defaults.
+    pub untouched_preserves: bool,
 }
 
 struct Factory(ARAFactory);
@@ -80,6 +83,9 @@ pub struct AudioSource {
     pub sample_count: i64,
     /// Its audio, mono, once read.
     pub audio: Option<Arc<Vec<f32>>>,
+    /// Half the difference of its two channels (left is `audio + side`, right `audio - side`);
+    /// `None` for a mono source and for two channels that are the same.
+    pub side: Option<Arc<Vec<f32>>>,
     host_ref: usize,
     access: bool,
 }
@@ -389,6 +395,7 @@ impl Document {
         let doc = Arc::clone(self);
         let _ = std::thread::Builder::new().name("mite-ara-reader".into()).spawn(move || {
             let mut mono = vec![0.0f32; count as usize];
+            let mut side = if channels == 2 { vec![0.0f32; count as usize] } else { Vec::new() };
             let mut bufs: Vec<Vec<f32>> = vec![vec![0.0f32; READ_CHUNK as usize]; channels];
             let mut pos = 0i64;
             let mut ok = true;
@@ -409,11 +416,17 @@ impl Document {
                 for (k, m) in mono[pos as usize..(pos + n) as usize].iter_mut().enumerate() {
                     *m = bufs.iter().map(|b| b[k]).sum::<f32>() / channels as f32;
                 }
+                if let [l, r] = &bufs[..] {
+                    for (k, s) in side[pos as usize..(pos + n) as usize].iter_mut().enumerate() {
+                        *s = 0.5 * (l[k] - r[k]);
+                    }
+                }
                 pos += n;
             }
             if ok {
                 if let Some(s) = doc.lock().sources.get_mut(&id) {
                     s.audio = Some(Arc::new(mono));
+                    s.side = side.iter().any(|v| *v != 0.0).then(|| Arc::new(side));
                 }
                 doc.touch();
             }
@@ -738,7 +751,7 @@ unsafe extern "C" fn dc_create_source(r: ARADocumentControllerRef, h: ARAAudioSo
     let Some(p) = source_props(p) else { return std::ptr::null_mut() };
     let mut m = d.lock();
     let id = m.id();
-    m.sources.insert(id, AudioSource { id, name: string(p.name), persistent_id: string(p.persistentID), sample_rate: p.sampleRate, channels: p.channelCount.max(1) as u32, sample_count: p.sampleCount, audio: None, host_ref: h as usize, access: false });
+    m.sources.insert(id, AudioSource { id, name: string(p.name), persistent_id: string(p.persistentID), sample_rate: p.sampleRate, channels: p.channelCount.max(1) as u32, sample_count: p.sampleCount, audio: None, side: None, host_ref: h as usize, access: false });
     drop(m);
     d.touch();
     ref_of(id)
@@ -754,6 +767,7 @@ unsafe extern "C" fn dc_update_source(r: ARADocumentControllerRef, s: ARAAudioSo
         // New audio format: what was read is stale (access is off while properties change).
         if src.sample_count != p.sampleCount || src.sample_rate != p.sampleRate || src.channels != p.channelCount.max(1) as u32 {
             src.audio = None;
+            src.side = None;
         }
         src.sample_count = p.sampleCount;
         src.sample_rate = p.sampleRate;
@@ -772,6 +786,7 @@ unsafe extern "C" fn dc_update_source_content(r: ARADocumentControllerRef, s: AR
             let mut m = d.lock();
             m.sources.get_mut(&id).map(|src| {
                 src.audio = None;
+                src.side = None;
                 src.access
             })
         };
@@ -822,7 +837,7 @@ unsafe extern "C" fn dc_create_modification(r: ARADocumentControllerRef, s: ARAA
     let (name, persistent_id) = modification_props(p);
     let mut m = d.lock();
     let id = m.id();
-    m.modifications.insert(id, AudioModification { id, source: id_of(s), name, persistent_id, state: String::new(), preserving: true, host_ref: h as usize });
+    m.modifications.insert(id, AudioModification { id, source: id_of(s), name, persistent_id, state: String::new(), preserving: INFO.get().is_none_or(|i| i.untouched_preserves), host_ref: h as usize });
     drop(m);
     d.touch();
     ref_of(id)

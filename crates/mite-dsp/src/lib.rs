@@ -18,6 +18,7 @@ pub mod gain;
 pub mod gate;
 pub mod hits;
 pub mod hysteresis;
+pub mod leveler;
 pub mod limit;
 pub mod linear_phase;
 pub mod loudness;

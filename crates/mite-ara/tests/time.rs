@@ -12,6 +12,7 @@ static INFO: FactoryInfo = FactoryInfo {
     version: c"0.1.0",
     factory_id: c"io.github.ansabic.mitefx.time.ara",
     archive_id: c"io.github.ansabic.mitefx.time.archive.1",
+    untouched_preserves: true,
 };
 
 #[test]
