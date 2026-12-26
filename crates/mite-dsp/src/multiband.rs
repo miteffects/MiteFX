@@ -18,7 +18,7 @@
 //! Nothing allocates outside [`Multiband::new`].
 
 use crate::crossover::{Cross, FREQ_MAX, FREQ_MIN, Layout, Split};
-use crate::dynamics::{CompSettings, Compressor, Stage, Style};
+use crate::dynamics::{CompSettings, Compressor, Detector, Stage, Style, stage_gain_db};
 use crate::eq::{BandSettings, MAX_SECTIONS, Sections, design};
 use crate::filter::Tdf2;
 use crate::output::DryDelay;
@@ -31,6 +31,9 @@ pub const DEFAULT_CROSSOVERS: [f32; CROSSOVERS] = [120.0, 500.0, 2000.0, 6000.0,
 pub const KEY_BANDS: usize = 6;
 /// Longest chunk processed at once.
 const CHUNK: usize = 256;
+/// A band's gain glides this long: auto gain moves it by up to 24 dB with the threshold, and in
+/// Comp's 20 ms that clicked.
+const MAKEUP_MS: f32 = 60.0;
 /// Crossover glide per sample (log frequency), output glides and switch fades.
 const GLIDE: f64 = 0.002;
 const GLIDE_MS: f32 = 20.0;
@@ -82,8 +85,8 @@ pub struct MbSettings {
     pub bypass: bool,
     /// Hear the EQ'd sidechain instead (monitoring).
     pub listen: bool,
-    /// Each band's auto makeup (Comp's: its loudness out matched to its loudness in), so the
-    /// bands, and their sum, stay as loud as they came in.
+    /// Each band's auto makeup: what its dynamics take from music at a working level, given back
+    /// ([`band_makeup_db`]; a function of the settings alone).
     pub auto_gain: bool,
 }
 
@@ -148,6 +151,54 @@ pub fn audible(s: &MbSettings, layout: &Layout<BANDS>) -> [bool; BANDS] {
     })
 }
 
+/// The music auto gain is worked out for: its level over the whole range, dBFS RMS, and the
+/// corner its spectrum falls away above (pink below it), Hz.
+const PROGRAM_DB: f32 = -20.0;
+const PROGRAM_CORNER_HZ: f32 = 1700.0;
+/// Where the power of such music lies about its RMS level: a normal spread, dB. (Power sits in the
+/// loud moments, so its mean is above the RMS level by `0.115·σ²`.)
+const PROGRAM_SPREAD_DB: f32 = 4.5;
+/// What a peak detector reads above an RMS one on it, dB.
+const PROGRAM_CREST_DB: f32 = 3.0;
+
+/// The level such music has between `lo` and `hi` Hz, dBFS RMS.
+pub fn program_level_db(lo: f32, hi: f32) -> f32 {
+    // Power per ln f is 1 / (1 + (f/corner)²), whose integral is −½·ln(1 + (corner/f)²).
+    let integral = |f: f32| -0.5 * (PROGRAM_CORNER_HZ / f.max(1.0)).powi(2).ln_1p();
+    let share = (integral(hi) - integral(lo)) / (integral(FREQ_MAX) - integral(FREQ_MIN));
+    PROGRAM_DB + 10.0 * share.max(1e-6).log10()
+}
+
+/// Auto gain for a band playing `stage` between `lo` and `hi` Hz, dB: the power its curve takes
+/// from music at a working level there. Comp's law (a share of the cut at 0 dBFS) is wrong for a
+/// band: one never gets near 0 dBFS, so bands that lost 1 dB were lifted by 5 to 9 (user,
+/// 2026-12-26). Fixed, as every auto gain here: the same passage always sounds the same.
+pub fn band_makeup_db(stage: &Stage, lo: f32, hi: f32) -> f32 {
+    if !stage.on {
+        return 0.0;
+    }
+    let crest = if stage.detector == Detector::Peak { PROGRAM_CREST_DB } else { 0.0 };
+    let mean = program_level_db(lo, hi) + 0.115 * PROGRAM_SPREAD_DB * PROGRAM_SPREAD_DB + crest;
+    let (mut kept, mut all) = (0.0f32, 0.0f32);
+    for k in -4..=4 {
+        let z = 0.5 * k as f32;
+        let w = (-0.5 * z * z).exp();
+        kept += w * db_to_gain(stage_gain_db(stage, mean + z * PROGRAM_SPREAD_DB, 0.0)).powi(2);
+        all += w;
+    }
+    (-10.0 * (kept / all).max(1e-9).log10()).clamp(-24.0, 24.0)
+}
+
+/// What auto gain adds to band `b` with these settings, dB.
+fn band_auto_db(s: &MbSettings, b: usize) -> f32 {
+    if !s.auto_gain || s.bands[b].bypass {
+        return 0.0;
+    }
+    let layout = Layout::<BANDS>::new(&s.crossovers);
+    let (lo, hi) = layout.region(b, &s.crossovers).unwrap_or((FREQ_MIN, FREQ_MAX));
+    band_makeup_db(&s.bands[b].stage, lo, hi)
+}
+
 /// The band's compressor settings: its stage (off while bypassed), its gain as makeup.
 fn comp_settings(s: &MbSettings, b: usize) -> CompSettings {
     comp_settings_at(s, b, s.lookahead_ms)
@@ -165,8 +216,7 @@ fn comp_settings_at(s: &MbSettings, b: usize, lookahead_ms: f32) -> CompSettings
         style: Style::default(),
         link: s.link,
         lookahead_ms,
-        makeup_db: if band.bypass { 0.0 } else { band.gain_db },
-        auto_makeup: s.auto_gain && !band.bypass,
+        makeup_db: if band.bypass { 0.0 } else { band.gain_db + band_auto_db(s, b) },
         external_key: band.external,
         ..CompSettings::default()
     }
@@ -279,6 +329,7 @@ impl Multiband {
         let s = MbSettings::default();
         for (b, c) in m.comps.iter_mut().enumerate() {
             c.prepare(sample_rate, &comp_settings(&s, b));
+            c.set_makeup_ramp(MAKEUP_MS);
         }
         m.reset(&s);
         m
@@ -576,7 +627,7 @@ impl Multiband {
                 );
                 t.band_det_db[slot] = t.band_det_db[slot]
                     .max(tel.detector_levels_db[s.bands[slot].stage.detector as usize]);
-                t.band_auto_db[slot] = self.comps[slot].auto_db();
+                t.band_auto_db[slot] = cs.makeup_db - if s.bands[slot].bypass { 0.0 } else { s.bands[slot].gain_db };
                 for c in 0..n_ch {
                     let (cut, lift) = (tel.cut_db[c], tel.lift_db[c]);
                     let g = if -cut >= lift { cut } else { lift };
@@ -888,52 +939,68 @@ mod tests {
         assert!(l.iter().all(|v| v.is_finite() && v.abs() < 2.0));
     }
 
-    #[test]
-    fn auto_gain_makes_up_each_band_like_comp() {
-        // Every band compressed hard: without auto gain the sum drops by many dB; with it each
-        // band gets Comp's fixed makeup, for noise and for a tone alone in one band.
-        let mut s = three_bands();
-        for b in &mut s.bands {
-            b.stage = Stage {
-                on: true,
-                quadrant: Quadrant::Compress,
-                threshold_db: -36.0,
-                ratio: 6.0,
-                ..Stage::default()
-            };
-        }
-        let level = |v: &[f32]| {
-            10.0 * (v[v.len() / 2..]
-                .iter()
-                .map(|s| f64::from(*s).powi(2))
-                .sum::<f64>()
-                / (v.len() / 2) as f64)
-                .log10()
-        };
-        let x = noise(6 * 48000, -12.0);
-        let tone: Vec<f32> = (0..6 * 48000)
-            .map(|i| 0.3 * (std::f32::consts::TAU * 80.0 * i as f32 / FS).sin())
+    /// Music-like: noise with the reference's spectrum whose level wanders, at `db` RMS.
+    fn program(n: usize, db: f32) -> Vec<f32> {
+        // Pink (Kellet), then two poles' worth of falling highs, then a slow swell of the level.
+        let (mut b, mut y) = ([0.0f32; 3], 0.0f32);
+        let pole = (-std::f32::consts::TAU * PROGRAM_CORNER_HZ / FS).exp();
+        let mut out: Vec<f32> = noise(n, -12.0)
+            .into_iter()
+            .enumerate()
+            .map(|(i, w)| {
+                b[0] = 0.99765 * b[0] + 0.0990460 * w;
+                b[1] = 0.96300 * b[1] + 0.2965164 * w;
+                b[2] = 0.57000 * b[2] + 1.0526913 * w;
+                y = pole * y + (1.0 - pole) * (b[0] + b[1] + b[2] + 0.1848 * w);
+                y * db_to_gain(6.0 * (std::f32::consts::TAU * 0.7 * i as f32 / FS).sin())
+            })
             .collect();
-        for (name, sig) in [("noise", &x), ("80 Hz tone", &tone)] {
+        let rms = (out.iter().map(|v| v * v).sum::<f32>() / n as f32).sqrt();
+        out.iter_mut().for_each(|v| *v *= db_to_gain(db) / rms);
+        out
+    }
+
+    fn rms_db(v: &[f32]) -> f32 {
+        10.0 * (v.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() / v.len() as f64).log10() as f32
+    }
+
+    #[test]
+    fn auto_gain_keeps_the_level_of_music() {
+        // The user's own bands (2026-12-26: "it explodes with like +5 db"), and gentler ones.
+        let hard = [(-28.6, 1.9, 0.0), (-22.9, 3.7, 9.0), (-20.2, 5.1, 15.1), (-36.2, 4.8, 14.8)];
+        let soft = [(-24.0, 2.0, 6.0), (-22.0, 1.8, 6.0), (-26.0, 1.6, 6.0), (-30.0, 2.0, 6.0)];
+        let x = program(8 * 48000, PROGRAM_DB);
+        for bands in [hard, soft] {
+            let mut s = MbSettings { auto_gain: true, ..Default::default() };
+            s.crossovers[0] = Some(159.0);
+            s.crossovers[1] = Some(505.0);
+            s.crossovers[2] = Some(2971.0);
+            for (b, (threshold_db, ratio, knee_db)) in s.bands.iter_mut().zip(bands) {
+                b.stage = Stage { on: true, quadrant: Quadrant::Compress, threshold_db, ratio, knee_db, range_db: 60.0, ..Stage::default() };
+            }
             let mut m = Multiband::new(FS);
             m.reset(&s);
-            let off = run(&mut m, &s, sig, 256);
-            let on_s = MbSettings {
-                auto_gain: true,
-                ..s
-            };
-            let mut m = Multiband::new(FS);
-            m.reset(&on_s);
-            let on = run(&mut m, &on_s, sig, 256);
-            let (l_in, l_off, l_on) = (level(sig), level(&off), level(&on));
-            println!("{name}: in {l_in:.2} off {l_off:.2} auto {l_on:.2} dB");
-            assert!(l_off < l_in - 6.0, "{name}: compressed without auto gain");
-            // Comp's auto makeup per band: Pro-C 3's share of the cut at 0 dBFS, the same for
-            // every band here, so the sum moves by exactly that.
-            let want = crate::dynamics::auto_makeup_db(&[s.bands[0].stage, Stage::default(), Stage::default(), Stage::default()]);
-            assert!(want > 9.0, "{want}");
-            assert!((l_on - l_off - want as f64).abs() < 0.05, "{name}: {l_on} vs {l_off} + {want}");
+            let change = rms_db(&run(&mut m, &s, &x, 256)[48000..]) - rms_db(&x[48000..]);
+            println!("{change:+.2} dB");
+            assert!(change.abs() < 1.5, "{change}");
         }
+    }
+
+    #[test]
+    fn auto_gain_adds_nothing_to_a_band_whose_threshold_music_stays_under() {
+        // A top band (5.5 kHz up) under a −12 dB threshold: hardly touched, so hardly lifted.
+        let stage = |threshold_db| Stage { on: true, quadrant: Quadrant::Compress, threshold_db, ratio: 4.0, knee_db: 6.0, range_db: 60.0, ..Stage::default() };
+        assert!(band_makeup_db(&stage(-12.0), 5526.0, FREQ_MAX) < 0.05);
+        // Deeper always gives more, and an upward band is turned down.
+        let mut last = 0.0;
+        for t in 0..=60 {
+            let g = band_makeup_db(&stage(-t as f32), 159.0, 505.0);
+            assert!(g >= last && g < 24.1, "{t}: {g} after {last}");
+            last = g;
+        }
+        let up = Stage { quadrant: Quadrant::UpCompress, ..stage(-20.0) };
+        assert!(band_makeup_db(&up, 159.0, 505.0) < -0.5);
+        assert_eq!(band_makeup_db(&Stage { on: false, ..stage(-60.0) }, 20.0, 159.0), 0.0);
     }
 
     #[test]

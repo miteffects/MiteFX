@@ -960,6 +960,11 @@ impl Compressor {
         self.retune(1, s);
     }
 
+    /// How long a change of makeup glides, ms (after [`Self::prepare`], which sets 20 ms).
+    pub fn set_makeup_ramp(&mut self, ms: f32) {
+        self.makeup.set_ramp(self.sample_rate, ms);
+    }
+
     /// Runs at `multiple` (1, 2 or 4) × the host's rate from now on: the filters and time
     /// constants redesigned for it, the state cleared, `s` snapped. Allocation-free.
     pub fn retune(&mut self, multiple: usize, s: &CompSettings) {

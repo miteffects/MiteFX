@@ -273,6 +273,8 @@ Measured against Pro-C 3 feature by feature in [`docs/compare/pro-c-3.md`](docs/
 
 **Status (2026-11-03): designed in-house** (user decision): `docs/design/multiband-brief.md`. Accent mint. Scope: Pro-MB baseline plus sidechain (six bands on the shared crossover and rail, Comp's dynamics per band, solo, mute, bypass, Delta, external sidechain with the shared sidechain EQ). DSP in `mite_dsp::multiband`. Auto gain (2026-11-04): each band's own loudness-matched makeup (Comp's, whose trim became a closed loop the same day).
 
+**Auto gain at a band's own level (2026-12-26, user: "i turn on auto gain and it explodes with like +5 db"):** Comp's law (below) gives back 32 % of the cut at 0 dBFS, but one band of a mix never gets near 0 dBFS: with the user's bands it added 4.4 to 9.3 dB whatever they lost. `multiband::band_makeup_db` now works out the power each band's curve takes from music at −20 dBFS RMS (pink to 1.7 kHz, falling above; levels spread by 4.5 dB) between its crossovers, and gives that back. Still a function of the settings alone, no meter and no memory, so material much louder or quieter than that comes out a little quieter or louder. The user's mix and settings, 6 dB down: +3.0 dB before, +1.0 dB now.
+
 **Auto gain from the settings (2026-12-19):** each band takes Comp's auto makeup (Pro-C 3's law, §2), so it no longer measures loudness. Comp's makeup glide is now an S curve: with a band GAIN jump of 48 dB on top of the makeup, a straight 20 ms ramp's corners read as a +12.9 dB click in the step gate.
 
 ### 5. Mite Verb. Rival: FabFilter Pro-R 2
