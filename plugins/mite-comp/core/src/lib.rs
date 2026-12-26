@@ -32,6 +32,8 @@ pub struct CompShared {
     pub preset: Arc<CurrentPreset>,
     /// The history's level range picked by hand (0: Auto; the parameters' store).
     pub display_range: Arc<AtomicF32>,
+    /// The gain-reduction gauge's scale (0: Auto; the parameters' store).
+    pub gr_range: Arc<AtomicF32>,
     /// The editor shows every stage (the strip, pulling the line makes more); off, it is one
     /// compressor (the parameters' store, saved with the session).
     pub multi_stage: Arc<std::sync::atomic::AtomicBool>,
@@ -52,7 +54,8 @@ impl CompShared {
             audition: AtomicF32::new(-1.0),
             snapshots,
             preset,
-            display_range: Arc::new(AtomicF32::new(0.0)),
+            display_range: Arc::new(AtomicF32::new(params::LEVEL_RANGE_DEFAULT)),
+            gr_range: Arc::new(AtomicF32::new(params::GR_RANGE_DEFAULT)),
             multi_stage: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             focus_mode: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }

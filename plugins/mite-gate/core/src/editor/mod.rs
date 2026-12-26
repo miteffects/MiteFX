@@ -20,7 +20,7 @@ use mite_ui::session::{Session, SessionConfig};
 use mite_ui::widgets::brand::{draw_mark, draw_title};
 use mite_ui::widgets::footer::draw_dropdown_button;
 use mite_ui::widgets::history::{self, HistoryLane};
-use mite_ui::widgets::{ease_range, Dropdown, DropdownEvent, Footer, FooterDial, FooterToggle, Help, KeyEq, Knob, KnobKind, RangePicker, ToggleGlyph};
+use mite_ui::widgets::{ease_range, Dropdown, DropdownEvent, Footer, FooterDial, FooterToggle, Help, KeyEq, Knob, KnobKind, GrGauge, RangePicker, Readout, ToggleGlyph, READOUT_FLOOR_DB};
 use mite_ui::{write_if_changed, Align, DrawCx, Key, Modifiers, MouseButton, ParamHost, RecordingHost, TextStyle, UiEvent, View};
 
 mod midi;
@@ -65,9 +65,13 @@ const DIAL_D: f64 = 52.0;
 const DIAL_ROWS: [f64; 2] = [STRIP_TOP + 104.0, STRIP_TOP + 190.0];
 const DIAL_XS: [f64; 4] = [SQ_X + 42.0, SQ_X + 125.0, SQ_X + 208.0, SQ_X + 292.0];
 
-const WELLS: [f64; 3] = [1194.0, 1220.0, 1246.0];
+const WELLS: [f64; 3] = [1152.0, 1198.0, 1240.0];
 const METER_TOP: f64 = DISPLAY_TOP + 20.0;
-const METER_BOTTOM: f64 = DISPLAY_TOP + 592.0;
+const METER_BOTTOM: f64 = DISPLAY_TOP + 576.0;
+/// The reduction gauge's pill, at the history's top right, and where the wheel steps it: the GR
+/// meter and its numbers.
+const GAUGE_PILL: Rect = Rect::new(GRIP_X - 54.0, DISPLAY_TOP + 4.0, GRIP_X - 6.0, DISPLAY_TOP + 22.0);
+const GAUGE_WHEEL: Rect = Rect::new(WELLS[1] - 18.0, METER_TOP, WELLS[1] + 26.0, METER_BOTTOM);
 const METER_RELEASE_DB_S: f32 = 20.0;
 const SILENT: f32 = -150.0;
 
@@ -259,6 +263,9 @@ pub struct GateView {
     session: Session,
     footer: Footer,
     range: RangePicker,
+    gauge: GrGauge,
+    /// The figures under the meters: IN, GR, OUT, their peaks held.
+    readouts: [Readout; 3],
     range_shown: f32,
     range_target: f32,
     headroom: f32,
@@ -317,6 +324,8 @@ impl GateView {
             session: Session::new(SessionConfig { plugin: PLUGIN, factory: FACTORY, sound_ids: preset_ids(), snapshot_ids: preset_ids() }, shared.snapshots.clone(), shared.preset.clone()),
             footer,
             range,
+            gauge: GrGauge::new(GAUGE_PILL, GAUGE_WHEEL, shared.gr_range.clone(), (DISPLAY_TOP, HELP_TOP)),
+            readouts: [Readout::new(SILENT, READOUT_FLOOR_DB), Readout::new(0.0, f32::NEG_INFINITY), Readout::new(SILENT, READOUT_FLOOR_DB)],
             range_shown: 60.0,
             range_target: 60.0,
             headroom: 0.0,
@@ -356,6 +365,7 @@ impl GateView {
     /// Lets the range settle at once (tools render a single frame).
     pub fn settle(&mut self) {
         self.range_shown = self.range_target;
+        self.gauge.settle();
         set_scale(self.range_shown, self.headroom);
     }
 
@@ -544,7 +554,7 @@ impl GateView {
             let look = history::LevelLook { fill: [out_color.multiply_alpha(a), out_color.multiply_alpha(0.01)], span: (DISPLAY_TOP, HELP_TOP), edge: out_color, width: 1.8, glow: 2.4 };
             history::draw_level(cx, &cols, &output, HELP_TOP, look);
             if cols.iter().any(|c| c.low[record::GAIN].min(c.low[record::GAIN + 1]) < -0.05) {
-                let edge = line(&|c| DISPLAY_TOP + (f64::from(-c.low[record::GAIN].min(c.low[record::GAIN + 1])) * px_per_db()).clamp(0.0, HELP_TOP - DISPLAY_TOP));
+                let edge = line(&|c| DISPLAY_TOP + (f64::from(-c.low[record::GAIN].min(c.low[record::GAIN + 1])) * LEVEL_SPAN_PX / f64::from(self.gauge.range())).clamp(0.0, HELP_TOP - DISPLAY_TOP));
                 history::draw_reduction(cx, &cols, &edge, DISPLAY_TOP, 0.5 * LEVEL_SPAN_PX);
             }
             if Self::detector_differs(cx.host) {
@@ -564,6 +574,8 @@ impl GateView {
         cx.end_clip();
         self.draw_thresholds(cx);
         self.range.draw(cx, self.range_shown);
+        self.gauge.draw_scale(cx, DISPLAY_TOP, LEVEL_SPAN_PX, false, Some((GRIP_X - 14.0, Align::Right)), (GRIP_X - 4.0, GRIP_X - 12.0));
+        self.gauge.draw(cx);
     }
 
     fn draw_thresholds(&self, cx: &mut DrawCx<'_>) {
@@ -673,6 +685,16 @@ impl GateView {
         }
     }
 
+    /// The figures under the meters as shown, dB: IN and OUT peaks, and the reduction (negative).
+    pub fn readout_values(&self) -> [f32; 3] {
+        std::array::from_fn(|i| self.readouts[i].value())
+    }
+
+    /// The reduction gauge's scale, dB.
+    pub fn gr_scale(&self) -> f32 {
+        self.gauge.target()
+    }
+
     fn draw_meters(&self, cx: &mut DrawCx<'_>) {
         let theme = cx.theme;
         cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, theme.line, None, &Line::new((HIST_W + 0.5, DISPLAY_TOP), (HIST_W + 0.5, HELP_TOP)));
@@ -684,7 +706,7 @@ impl GateView {
         let span = bottom - top;
         let (range, head) = (level_range(), headroom());
         let level_y = |db: f32| bottom - ((f64::from(db) + range).clamp(0.0, range + head) / (range + head) * span / 4.0).round() * 4.0;
-        let gr_y = |g: f32| top + (f64::from(-g).clamp(0.0, range + head) / (range + head) * span).min(span);
+        let gr_y = |g: f32| top + self.gauge.px(g.min(0.0), span);
         for (i, x) in WELLS.iter().flat_map(|&w| [w + 5.0, w + 15.0]).enumerate() {
             cx.scene.stroke(&seg, Affine::IDENTITY, theme.meter_off, None, &Line::new((x, top), (x, bottom)));
             let v = self.meters[i];
@@ -706,7 +728,12 @@ impl GateView {
             cx.scene.stroke(&Stroke::new(w), Affine::IDENTITY, theme.accent, None, &Line::new((WELLS[0] - 2.0, y), (WELLS[0] + 22.0, y)));
         }
         for (x, t) in [(WELLS[0], "IN"), (WELLS[1], "GR"), (WELLS[2], "OUT")] {
-            cx.text.draw(cx.scene, t, x + 10.0, DISPLAY_TOP + 596.0, TextStyle::LABEL.sized(9.0), theme.text_lo, Align::Center);
+            cx.text.draw(cx.scene, t, x + 10.0, METER_BOTTOM + 4.0, TextStyle::LABEL.sized(9.0), theme.text_lo, Align::Center);
+        }
+        self.gauge.draw_scale(cx, top, span, false, Some((WELLS[1] - 4.0, Align::Right)), (WELLS[1] + 20.0, WELLS[1] + 26.0));
+        for (i, r) in self.readouts.iter().enumerate() {
+            let ink = if i == 1 && r.value() < -0.05 { theme.gain_reduction } else { theme.text_hi };
+            r.draw(cx, WELLS[i] + 10.0, METER_BOTTOM + 18.0, if i == 1 { 10.0 } else { 9.0 }, ink);
         }
     }
 
@@ -807,6 +834,9 @@ impl GateView {
             Some(Hot::MidiButton) => return Help::default().text(if self.midi_open { "MIDI trigger — click to close" } else { "MIDI trigger — send a note at each opening (drum replacement, a sampler keyed by the gate)" }),
             Some(Hot::MidiPanel) => return self.midi.help(host).or_else(|| self.midi.knob_help(host, self.pointer)).unwrap_or_default(),
             None => {}
+        }
+        if let Some(h) = self.gauge.help() {
+            return h;
         }
         if self.range.menu_open() {
             return Help::default().text("Level range — how many dB under full scale the history and the square show");
@@ -1036,7 +1066,7 @@ impl GateView {
         if let Some(answer) = self.session.event(event, host) {
             return answer;
         }
-        if self.range.event(event, self.range_shown) {
+        if self.gauge.event(event) || self.range.event(event, self.range_shown) {
             return true;
         }
         if self.footer.event(event, host) {
@@ -1188,6 +1218,7 @@ impl View for GateView {
         self.help_text(cx.host).draw(cx, Rect::new(0.0, HELP_TOP, WIDTH, FOOTER_TOP));
         self.draw_footer(cx);
         self.range.draw_menu(cx);
+        self.gauge.draw_menu(cx);
         self.key_eq.draw_menu(cx);
         self.session.draw_menu(cx);
     }
@@ -1222,7 +1253,7 @@ impl View for GateView {
             self.last_fresh = Instant::now();
         }
         // The range: Auto fits the music (its quiet tenth) and the close threshold and range
-        // with room; a picked range is kept, never narrower than the close threshold needs.
+        // with room; a picked range stays as picked. The reduction has its own scale.
         let need = -Self::close(host) + 6.0;
         let mut levels: Vec<f32> = self.history.iter().rev().take(1200).map(|r| r[record::IN].max(r[record::IN + 1])).filter(|&l| l > -100.0).collect();
         let content = if levels.len() > 50 {
@@ -1232,9 +1263,10 @@ impl View for GateView {
             60.0
         };
         let auto = content.max(need).clamp(24.0, 84.0);
-        let fit = LEVEL_RANGES.iter().copied().find(|&v| v >= need).unwrap_or(LEVEL_RANGES[LEVEL_RANGES.len() - 1]);
-        self.range_target = self.range.target(auto).max(fit);
-        let moved = ease_range(&mut self.range_shown, self.range_target, dt);
+        self.range_target = self.range.target(auto);
+        let deepest = self.history.iter().rev().take(1200).map(|r| -r[record::GAIN].min(r[record::GAIN + 1])).fold(0.0f32, f32::max);
+        let rescaled = self.gauge.update(deepest, dt);
+        let moved = ease_range(&mut self.range_shown, self.range_target, dt) || rescaled;
         let head = history::headroom_db(&self.history, 1200, &[record::IN, record::IN + 1, record::OUT, record::OUT + 1]);
         let before = self.headroom;
         self.headroom += (head - self.headroom) * (1.0 - (-dt / 0.12).exp());
@@ -1249,8 +1281,15 @@ impl View for GateView {
                 *m = if i == 2 || i == 3 { if t < *m { t } else { (*m + fall).min(t) } } else if t > *m { t } else { (*m - fall).max(t) };
             }
         }
+        self.readouts[0].follow(self.meters[0].max(self.meters[1]), dt, Readout::level);
+        self.readouts[1].follow_gain(self.meters[2].min(self.meters[3]), 0.0, dt);
+        self.readouts[2].follow(self.meters[4].max(self.meters[5]), dt, Readout::level);
+        let mut rewritten = false;
+        for r in &mut self.readouts {
+            rewritten |= std::mem::take(&mut r.changed);
+        }
         let spectrum = self.eq_open && self.key_spectrum.update(&self.shared.key_spectrum, f64::from(self.shared.sample_rate.load()), f64::from(dt));
         let flowing = self.last_fresh.elapsed().as_secs_f32() < 0.25 || self.midi_open && self.note_flash().is_some_and(|(_, f)| f > 0.0);
-        fresh || flowing || spectrum || moved || busy || self.headroom != before || self.meters.iter().enumerate().any(|(i, &m)| if i == 2 || i == 3 { m < -0.01 } else { m > SILENT + 1.0 })
+        fresh || flowing || rewritten || spectrum || moved || busy || self.headroom != before || self.meters.iter().enumerate().any(|(i, &m)| if i == 2 || i == 3 { m < -0.01 } else { m > SILENT + 1.0 })
     }
 }

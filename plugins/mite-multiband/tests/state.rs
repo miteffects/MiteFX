@@ -55,3 +55,19 @@ fn a_saved_state_carries_the_current_version() {
     let state = normalized_state_json(&instance().save());
     assert_eq!(state["fields"]["mitefx_state"], json!(STATE_VERSION.to_string()));
 }
+
+#[test]
+fn the_reduction_scale_is_saved_and_older_states_get_the_default() {
+    use nih_plug::prelude::Params;
+    use mite_multiband::params::{MbParams, GR_RANGE_DEFAULT};
+    let p = MbParams::default();
+    let q = MbParams::default();
+    for v in [6.0, 0.0, 48.0, GR_RANGE_DEFAULT] {
+        p.gr_range.store(v);
+        q.deserialize_fields(&p.serialize_fields());
+        assert_eq!(q.gr_range.load(), v);
+    }
+    q.gr_range.store(6.0);
+    q.deserialize_fields(&Default::default());
+    assert_eq!(q.gr_range.load(), GR_RANGE_DEFAULT);
+}

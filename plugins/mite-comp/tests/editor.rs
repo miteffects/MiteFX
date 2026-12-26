@@ -305,30 +305,54 @@ fn the_multiple_stages_option_shows_the_strip_and_deleting_down_to_one_leaves_it
 }
 
 #[test]
-fn a_range_picked_by_hand_never_hides_a_deeper_threshold() {
-    // The user's case: 24 dB picked by hand and the threshold pulled under it. Every threshold must
-    // still be drawn where it is (it used to sit at the floor, so −30 and −50 looked alike).
+fn a_picked_range_stays_whatever_the_threshold_does() {
+    // User, 2026-12-26: "if i say i need -24db scale it should stay that way".
     let (mut view, host, shared) = setup();
     shared.display_range.store(24.0);
-    for (threshold, range) in [(-12.0, 24.0), (-24.0, 36.0), (-35.0, 48.0), (-50.0, 60.0)] {
+    for threshold in [-12.0, -24.0, -35.0, -50.0] {
         host.set_plain(&stage_id(0, S_THRESH.id), threshold);
         view.tick(&host);
         draw(&mut view, &host);
-        assert_eq!(view.level_range(), range, "threshold {threshold}");
+        assert_eq!(view.level_range(), 24.0, "threshold {threshold}");
     }
-    // And the history's grip keeps going: dragged down from −20 dB, the threshold follows past −24.
+    // The threshold still goes under the scale from its grip, and comes back.
     host.set_plain(&stage_id(0, S_THRESH.id), -20.0);
-    // The displays glide to a new range (120 ms): let them settle before aiming at the grip.
     for _ in 0..80 {
         std::thread::sleep(std::time::Duration::from_millis(15));
         view.tick(&host);
     }
     draw(&mut view, &host);
-    let r = f64::from(view.level_range());
-    let y = 80.0 + 20.0 / r * 572.0;
-    drag(&mut view, &host, Point::new(755.0, y), Point::new(755.0, y + 15.0 / r * 572.0));
+    let y = |db: f64| 80.0 + db / 24.0 * 572.0;
+    drag(&mut view, &host, Point::new(755.0, y(20.0)), Point::new(755.0, y(35.0)));
     let after = stages(&host)[0].threshold_db;
     assert!((after + 35.0).abs() < 0.5, "dragged to {after}");
+    drag(&mut view, &host, Point::new(755.0, y(24.0)), Point::new(755.0, y(4.0)));
+    let after = stages(&host)[0].threshold_db;
+    assert!((after + 15.0).abs() < 0.5, "back to {after}");
+}
+
+#[test]
+fn the_reduction_scale_follows_neither_the_threshold_nor_the_input() {
+    let (mut view, host, shared) = setup();
+    host.set_plain("auto_makeup", 0.0);
+    assert_eq!(view.gr_scale(), 24.0);
+    // Both displays as they load: quiet music under a low threshold moves neither.
+    for (threshold, level) in [(-12.0, -6.0f32), (-50.0, -40.0), (-60.0, -55.0)] {
+        host.set_plain(&stage_id(0, S_THRESH.id), threshold);
+        let amp = 10f32.powf(level / 20.0);
+        let input: Vec<f32> = (0..48_000).map(|i| amp * (std::f32::consts::TAU * 1000.0 * i as f32 / 48_000.0).sin()).collect();
+        run_engine(&host, &shared, &input);
+        view.tick(&host);
+        assert_eq!((view.gr_scale(), view.level_range()), (24.0, 60.0), "threshold {threshold}, level {level}");
+    }
+    // Picked: kept. Auto: the reduction's size alone.
+    shared.gr_range.store(6.0);
+    view.tick(&host);
+    assert_eq!(view.gr_scale(), 6.0);
+    shared.gr_range.store(0.0);
+    view.tick(&host);
+    let deepest = view.readouts()[1].abs();
+    assert!(view.gr_scale() >= deepest && view.gr_scale() <= 24.0, "{} for {deepest}", view.gr_scale());
 }
 
 #[test]

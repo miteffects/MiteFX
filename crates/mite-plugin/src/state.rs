@@ -83,6 +83,21 @@ pub fn display_range(fields: &BTreeMap<String, String>) -> f32 {
     fields.get(DISPLAY_RANGE_KEY).and_then(|v| v.parse().ok()).unwrap_or(0.0)
 }
 
+/// The gain-reduction gauge's scale.
+pub const GR_RANGE_KEY: &str = "gr_range";
+
+/// Adds a view's range to `fields` when it is not the plugin's `default` (0, Auto, is written too).
+pub fn add_view_range(fields: &mut BTreeMap<String, String>, key: &str, range: f32, default: f32) {
+    if range != default {
+        fields.insert(key.to_owned(), range.to_string());
+    }
+}
+
+/// The view range saved under `key`, or the plugin's `default`.
+pub fn view_range(fields: &BTreeMap<String, String>, key: &str, default: f32) -> f32 {
+    fields.get(key).and_then(|v| v.parse().ok()).filter(|v: &f32| v.is_finite() && *v >= 0.0).unwrap_or(default)
+}
+
 /// Restores what [`session_fields`] saved.
 pub fn load_session_fields(fields: &BTreeMap<String, String>, snapshots: &Snapshots, preset: &CurrentPreset) {
     if let Some(json) = fields.get(SNAPSHOTS_KEY) {

@@ -24,7 +24,7 @@ use mite_ui::session::{Session, SessionConfig};
 use mite_ui::widgets::brand::{draw_mark, draw_title};
 use mite_ui::widgets::footer::draw_dropdown_button;
 use mite_ui::widgets::history::{self, HistoryLane};
-use mite_ui::widgets::{ease_range, Dropdown, DropdownEvent, Footer, FooterDial, FooterToggle, Help, Knob, KnobKind, RangePicker, ToggleGlyph};
+use mite_ui::widgets::{ease_range, Dropdown, DropdownEvent, Footer, FooterDial, FooterToggle, Help, Knob, KnobKind, GrGauge, RangePicker, Readout, ToggleGlyph, READOUT_FLOOR_DB};
 use mite_ui::{write_if_changed, Align, DrawCx, Key, Modifiers, MouseButton, ParamHost, RecordingHost, TextStyle, UiEvent, View};
 
 use crate::dsp::{platform, record, FACTORS, HISTORY_RECORDS, HISTORY_SLICE_MS};
@@ -80,8 +80,12 @@ const DIAL_D: f64 = 54.0;
 /// The meter column and the loudness column.
 const COLUMN_X: f64 = HIST_W;
 const METER_TOP: f64 = DISPLAY_TOP + 20.0;
-const METER_BOTTOM: f64 = DISPLAY_TOP + 592.0;
-const WELLS: [f64; 3] = [952.0, 980.0, 1008.0];
+const METER_BOTTOM: f64 = DISPLAY_TOP + 576.0;
+/// The reduction gauge's pill, at the history's top right, and where the wheel steps it: the GR
+/// meter and its numbers.
+const GAUGE_PILL: Rect = Rect::new(CLIP_GRIP_X - 54.0, DISPLAY_TOP + 4.0, CLIP_GRIP_X - 6.0, DISPLAY_TOP + 22.0);
+const GAUGE_WHEEL: Rect = Rect::new(WELLS[1] - 18.0, METER_TOP, WELLS[1] + 26.0, METER_BOTTOM);
+const WELLS: [f64; 3] = [942.0, 980.0, 1012.0];
 const LOUD_X0: f64 = 1050.0;
 const LOUD_X1: f64 = 1264.0;
 /// Meter release (tokens.json `meter.releaseDbPerSec`).
@@ -258,6 +262,9 @@ pub struct LimitView {
     session: Session,
     footer: Footer,
     range: RangePicker,
+    gauge: GrGauge,
+    /// The figures under the meters: IN, GR, OUT, their peaks held.
+    readouts: [Readout; 3],
     range_shown: f32,
     range_target: f32,
     /// The history's reach over 0 dB, as drawn, and where it goes.
@@ -317,6 +324,8 @@ impl LimitView {
             session: Session::new(SessionConfig { plugin: PLUGIN, factory: FACTORY, sound_ids: preset_ids(), snapshot_ids: preset_ids() }, shared.snapshots.clone(), shared.preset.clone()),
             footer,
             range,
+            gauge: GrGauge::new(GAUGE_PILL, GAUGE_WHEEL, shared.gr_range.clone(), (DISPLAY_TOP, HELP_TOP)),
+            readouts: [Readout::new(SILENT, READOUT_FLOOR_DB), Readout::new(0.0, f32::NEG_INFINITY), Readout::new(SILENT, READOUT_FLOOR_DB)],
             range_shown: 24.0,
             range_target: 24.0,
             headroom: 0.0,
@@ -360,6 +369,7 @@ impl LimitView {
     /// Lets the range settle at once (tools render a single frame).
     pub fn settle(&mut self) {
         self.range_shown = self.range_target;
+        self.gauge.settle();
         self.headroom = self.headroom_target;
         set_level_range(self.range_shown);
         set_headroom(self.headroom);
@@ -619,9 +629,9 @@ impl LimitView {
             let a = if delta { 0.3 } else { 0.12 };
             let look = history::LevelLook { fill: [theme.curve.multiply_alpha(a), theme.curve.multiply_alpha(0.01)], span: (DISPLAY_TOP, HIST_BOTTOM), edge: theme.curve, width: 1.8, glow: 2.4 };
             history::draw_level(cx, &cols, &output, HIST_BOTTOM, look);
-            // GR from the top, at the levels' scale.
+            // GR from the top, at its own scale.
             if cols.iter().any(|c| c.low[record::GR].min(c.low[record::GR + 1]) < -0.05) {
-                let edge = line(&|c| DISPLAY_TOP + (f64::from(-c.low[record::GR].min(c.low[record::GR + 1])) * px_per_db()).clamp(0.0, HIST_BOTTOM - DISPLAY_TOP));
+                let edge = line(&|c| DISPLAY_TOP + (f64::from(-c.low[record::GR].min(c.low[record::GR + 1])) * LEVEL_SPAN_PX / f64::from(self.gauge.range())).clamp(0.0, HIST_BOTTOM - DISPLAY_TOP));
                 history::draw_reduction(cx, &cols, &edge, DISPLAY_TOP, 0.5 * LEVEL_SPAN_PX);
             }
             // What the clipper shaved: from the input's peak down by what it took, in the accent.
@@ -655,6 +665,8 @@ impl LimitView {
         self.draw_clip_line(cx);
         self.draw_ceiling(cx);
         self.range.draw(cx, self.range_shown);
+        self.gauge.draw_scale(cx, DISPLAY_TOP, LEVEL_SPAN_PX, false, Some((CLIP_GRIP_X - 14.0, Align::Right)), (CLIP_GRIP_X - 4.0, CLIP_GRIP_X - 12.0));
+        self.gauge.draw(cx);
     }
 
     fn draw_ceiling(&self, cx: &mut DrawCx<'_>) {
@@ -716,6 +728,16 @@ impl LimitView {
         }
     }
 
+    /// The figures under the meters as shown, dB: IN and OUT peaks, and the reduction (negative).
+    pub fn readout_values(&self) -> [f32; 3] {
+        std::array::from_fn(|i| self.readouts[i].value())
+    }
+
+    /// The reduction gauge's scale, dB.
+    pub fn gr_scale(&self) -> f32 {
+        self.gauge.target()
+    }
+
     fn draw_meters(&self, cx: &mut DrawCx<'_>) {
         let theme = cx.theme;
         cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, theme.line, None, &Line::new((COLUMN_X + 0.5, DISPLAY_TOP), (COLUMN_X + 0.5, HELP_TOP)));
@@ -725,10 +747,10 @@ impl LimitView {
         let seg = Stroke::new(8.0).with_dashes(0.0, [2.0, 2.0]);
         let (top, bottom) = (METER_TOP + 4.0, METER_BOTTOM - 4.0);
         let span = bottom - top;
-        // The history's scale: levels over the range, gain reduction at the same dB per pixel.
+        // The levels at the history's scale; the reduction at the gauge's own.
         let (range, head) = (level_range(), headroom());
         let level_y = |db: f32| bottom - ((f64::from(db) + range).clamp(0.0, range + head) / (range + head) * span / 4.0).round() * 4.0;
-        let gr_y = |g: f32| top + (f64::from(-g).clamp(0.0, range + head) / (range + head) * span).min(span);
+        let gr_y = |g: f32| top + self.gauge.px(g.min(0.0), span);
         let ceiling = Self::plain(cx.host, CEILING.id);
         for (i, x) in WELLS.iter().flat_map(|&w| [w + 5.0, w + 15.0]).enumerate() {
             cx.scene.stroke(&seg, Affine::IDENTITY, theme.meter_off, None, &Line::new((x, top), (x, bottom)));
@@ -750,7 +772,12 @@ impl LimitView {
         let y = level_y(ceiling).min(bottom);
         cx.scene.stroke(&Stroke::new(2.0), Affine::IDENTITY, theme.accent, None, &Line::new((WELLS[2] - 2.0, y), (WELLS[2] + 22.0, y)));
         for (x, t) in [(WELLS[0], "IN"), (WELLS[1], "GR"), (WELLS[2], "OUT")] {
-            cx.text.draw(cx.scene, t, x + 10.0, DISPLAY_TOP + 596.0, TextStyle::LABEL.sized(9.0), theme.text_lo, Align::Center);
+            cx.text.draw(cx.scene, t, x + 10.0, METER_BOTTOM + 4.0, TextStyle::LABEL.sized(9.0), theme.text_lo, Align::Center);
+        }
+        self.gauge.draw_scale(cx, top, span, false, Some((WELLS[1] - 4.0, Align::Right)), (WELLS[1] + 20.0, WELLS[1] + 26.0));
+        for (i, r) in self.readouts.iter().enumerate() {
+            let ink = if i == 1 && r.value() < -0.05 { theme.gain_reduction } else { theme.text_hi };
+            r.draw(cx, WELLS[i] + 10.0, METER_BOTTOM + 18.0, if i == 1 { 10.0 } else { 9.0 }, ink);
         }
     }
 
@@ -973,6 +1000,9 @@ impl LimitView {
                     format!("the limiter runs {} times faster, so its fast gain changes fold back far less; {ms:.2} ms of latency in all", FACTORS[i])
                 });
             }
+        }
+        if let Some(h) = self.gauge.help() {
+            return h;
         }
         if self.range.menu_open() || self.pointer.is_some_and(|p| Rect::new(8.0, DISPLAY_TOP + 4.0, 54.0, DISPLAY_TOP + 22.0).contains(p)) {
             return Help::default().text("Level range — how many dB under full scale the history shows (Auto fits the music)");
@@ -1267,7 +1297,7 @@ impl LimitView {
         if Self::custom(host) && self.custom_knob.event(event, host) {
             return true;
         }
-        if self.range.event(event, self.range_shown) {
+        if self.gauge.event(event) || self.range.event(event, self.range_shown) {
             return true;
         }
         if self.footer.event(event, host) {
@@ -1449,6 +1479,7 @@ impl View for LimitView {
             list.draw(cx, theme.accent, |_, _, _, _| {});
         }
         self.range.draw_menu(cx);
+        self.gauge.draw_menu(cx);
         self.session.draw_menu(cx);
     }
 
@@ -1483,7 +1514,7 @@ impl View for LimitView {
             self.last_fresh = Instant::now();
         }
         // The level range: Auto fits the music (its quiet tenth, silence aside), never so narrow
-        // that the ceiling falls off it; a picked range is kept. It glides.
+        // that the ceiling falls off it; a picked range stays as picked. It glides.
         let ceiling = -Self::plain(host, CEILING.id) + 3.0;
         // The quieter of what goes in and what comes out (the preview can play it lower).
         let mut levels: Vec<f32> = self.history.iter().rev().take(1200).map(|r| r[record::IN].max(r[record::IN + 1]).min(r[record::OUT].max(r[record::OUT + 1]))).filter(|&l| l > -80.0).collect();
@@ -1494,9 +1525,10 @@ impl View for LimitView {
             24.0
         };
         let auto = content.max(ceiling).clamp(12.0, 48.0);
-        let fit = LEVEL_RANGES.iter().copied().find(|&v| v >= ceiling).unwrap_or(LEVEL_RANGES[LEVEL_RANGES.len() - 1]);
-        self.range_target = self.range.target(auto).max(fit);
-        let moved = ease_range(&mut self.range_shown, self.range_target, dt);
+        self.range_target = self.range.target(auto);
+        let deepest = self.history.iter().rev().take(1200).map(|r| -r[record::GR].min(r[record::GR + 1])).fold(0.0f32, f32::max);
+        let rescaled = self.gauge.update(deepest, dt);
+        let moved = ease_range(&mut self.range_shown, self.range_target, dt) || rescaled;
         set_level_range(self.range_shown);
         // Headroom over 0 dB while the input (after the gain) goes over (eased, 120 ms).
         self.headroom_target = history::headroom_db(&self.history, (HIST_SECONDS * 1000.0 / f64::from(HISTORY_SLICE_MS)) as usize, &[record::IN, record::IN + 1]);
@@ -1517,9 +1549,16 @@ impl View for LimitView {
                 *m = if i == 2 || i == 3 { if t < *m { t } else { (*m + fall).min(t) } } else if t > *m { t } else { (*m - fall).max(t) };
             }
         }
+        self.readouts[0].follow(self.meters[0].max(self.meters[1]), dt, Readout::level);
+        self.readouts[1].follow_gain(self.meters[2].min(self.meters[3]), 0.0, dt);
+        self.readouts[2].follow(self.meters[4].max(self.meters[5]), dt, Readout::level);
+        let mut rewritten = false;
+        for r in &mut self.readouts {
+            rewritten |= std::mem::take(&mut r.changed);
+        }
         let ghost = self.ghost_style(host);
         let reshaped = self.shape.update(&Self::core(host, None), Self::plain(host, LOOKAHEAD.id), ghost);
         let flowing = self.last_fresh.elapsed().as_secs_f32() < 0.25;
-        fresh || flowing || moved || busy || reshaped || self.meters.iter().enumerate().any(|(i, &m)| if i == 2 || i == 3 { m < -0.01 } else { m > SILENT + 1.0 })
+        fresh || flowing || rewritten || moved || busy || reshaped || self.meters.iter().enumerate().any(|(i, &m)| if i == 2 || i == 3 { m < -0.01 } else { m > SILENT + 1.0 })
     }
 }

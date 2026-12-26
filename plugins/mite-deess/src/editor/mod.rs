@@ -21,7 +21,7 @@ use mite_ui::peniko::{Color, Fill};
 use mite_ui::session::{Session, SessionConfig};
 use mite_ui::widgets::brand::{draw_mark, draw_title};
 use mite_ui::widgets::history::{self, HistoryLane};
-use mite_ui::widgets::{Footer, FooterDial, FooterToggle, Help, Knob, KnobKind, ToggleGlyph};
+use mite_ui::widgets::{GrGauge, Readout, READOUT_FLOOR_DB, Footer, FooterDial, FooterToggle, Help, Knob, KnobKind, ToggleGlyph};
 use mite_ui::{write_if_changed, Align, DrawCx, MouseButton, ParamHost, RecordingHost, TextStyle, UiEvent, View};
 
 use crate::dsp::{record, HEAT_ROWS, HISTORY_RECORDS, HISTORY_SLICE_MS};
@@ -40,13 +40,12 @@ const DISPLAY_TOP: f64 = HEADER;
 const HELP_TOP: f64 = DISPLAY_TOP + 620.0;
 const FOOTER_TOP: f64 = HELP_TOP + 28.0;
 
-/// The spectrum, with the reduction's response on its own scale (0 dB near the top, −24 under).
+/// The spectrum, with the reduction's response on its own scale (0 dB near the top, the reduction gauge's range under).
 const SPEC: Rect = Rect::new(0.0, DISPLAY_TOP, 1180.0, DISPLAY_TOP + 280.0);
 pub(crate) const PLOT_X0: f64 = 28.0;
 pub(crate) const PLOT_W: f64 = 1124.0;
 const RESP_TOP: f64 = SPEC.y0 + 46.0;
 const RESP_BOTTOM: f64 = SPEC.y1 - 28.0;
-const RESP_DB: f64 = 24.0;
 const EDGE_HANDLE: (f64, f64) = (14.0, 30.0);
 const CURVE_POINTS: usize = 200;
 
@@ -66,7 +65,14 @@ const PILL_H: f64 = 26.0;
 
 const WELLS: [f64; 2] = [1206.0, 1238.0];
 const METER_TOP: f64 = DISPLAY_TOP + 20.0;
-const METER_BOTTOM: f64 = DISPLAY_TOP + 592.0;
+const METER_BOTTOM: f64 = DISPLAY_TOP + 576.0;
+/// The reduction's group: its pill under the name, the bar down the middle, the figure under it.
+const GAUGE_PILL: Rect = Rect::new(GROUP_COLS[1].0 + 25.0, GROUP_ROWS[0].0 + 26.0, GROUP_COLS[1].1 - 25.0, GROUP_ROWS[0].0 + 46.0);
+
+fn gauge_bar() -> Rect {
+    let x = 0.5 * (GROUP_COLS[1].0 + GROUP_COLS[1].1);
+    Rect::new(x - 14.0, GAUGE_PILL.y1 + 8.0, x + 14.0, GROUP_ROWS[1].1 - 40.0)
+}
 const METER_RANGE: f64 = 60.0;
 const SILENT: f32 = -150.0;
 
@@ -74,8 +80,8 @@ fn x_freq(x: f64) -> f64 {
     20.0 * 1000f64.powf((x - PLOT_X0) / PLOT_W)
 }
 
-fn resp_y(db: f64) -> f64 {
-    RESP_TOP + (-db).clamp(0.0, RESP_DB) / RESP_DB * (RESP_BOTTOM - RESP_TOP)
+fn resp_y(range: f64, db: f64) -> f64 {
+    RESP_TOP + (-db).clamp(0.0, range) / range * (RESP_BOTTOM - RESP_TOP)
 }
 
 /// A level's y on the history (0…−72 dBFS).
@@ -178,6 +184,9 @@ pub struct DeEssView {
     gr: f32,
     gr_peak: f32,
     gr_peak_at: Instant,
+    gauge: GrGauge,
+    /// The figures under the IN and OUT meters.
+    readouts: [Readout; 2],
 }
 
 impl DeEssView {
@@ -223,6 +232,8 @@ impl DeEssView {
             gr: 0.0,
             gr_peak: 0.0,
             gr_peak_at: Instant::now(),
+            gauge: GrGauge::new(GAUGE_PILL, gauge_bar().inflate(20.0, 0.0), shared.gr_range.clone(), (DISPLAY_TOP, HELP_TOP)),
+            readouts: [Readout::new(SILENT, READOUT_FLOOR_DB), Readout::new(SILENT, READOUT_FLOOR_DB)],
             shared,
         }
     }
@@ -326,6 +337,7 @@ impl DeEssView {
         let theme = cx.theme;
         let host = cx.host;
         let accent = theme.accent;
+        let rr = f64::from(self.gauge.range());
         cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.well, None, &SPEC);
         let (lo, hi) = (f64::from(s.lo_hz), f64::from(s.hi_hz));
         let (xl, xh) = (freq_x(lo), freq_x(hi));
@@ -335,9 +347,12 @@ impl DeEssView {
         self.spectrum.draw(cx, SPEC);
         // The reduction's response: dashed at the full range, lit at the reduction now.
         let label = TextStyle { tabular: true, ..TextStyle::BODY.sized(10.0).weighted(600.0) };
-        for (db, t) in [(0.0, "0 dB"), (-12.0, "−12"), (-24.0, "−24")] {
-            cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, if db == 0.0 { theme.grid_major } else { theme.grid_minor }, None, &Line::new((PLOT_X0, resp_y(db)), (SPEC.x1, resp_y(db))));
-            cx.text.draw(cx.scene, t, 6.0, resp_y(db) - 6.0, label, theme.text_lo, Align::Left);
+        let quarter = -f64::from(self.gauge.target()) / 4.0;
+        for k in 0..=4 {
+            let db = quarter * f64::from(k);
+            let t = if k == 0 { "0 dB".to_owned() } else if db.fract() == 0.0 { format!("−{:.0}", -db) } else { format!("−{:.1}", -db) };
+            cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, if db == 0.0 { theme.grid_major } else { theme.grid_minor }, None, &Line::new((PLOT_X0, resp_y(rr, db)), (SPEC.x1, resp_y(rr, db))));
+            cx.text.draw(cx.scene, &t, 6.0, resp_y(rr, db) - 6.0, label, theme.text_lo, Align::Left);
         }
         let fs = self.fs();
         // The filter designed once per curve, its response read at every point.
@@ -348,7 +363,7 @@ impl DeEssView {
                     let x = PLOT_X0 + PLOT_W * i as f64 / (CURVE_POINTS - 1) as f64;
                     let f = x_freq(x).min(0.49 * f64::from(fs));
                     let db = if s.reduce == Reduce::Wide { -f64::from(gr) } else { sections.iter().map(|c| c.response_db(f, f64::from(fs))).sum() };
-                    Point::new(x, resp_y(db))
+                    Point::new(x, resp_y(rr, db))
                 })
                 .collect();
             history::smooth_path(&pts)
@@ -358,12 +373,12 @@ impl DeEssView {
             // allows across the band.
             let full = {
                 let mut p = BezPath::new();
-                p.move_to((PLOT_X0, resp_y(0.0)));
-                p.line_to((xl, resp_y(0.0)));
-                p.line_to((xl, resp_y(-f64::from(s.range_db))));
-                p.line_to((xh, resp_y(-f64::from(s.range_db))));
-                p.line_to((xh, resp_y(0.0)));
-                p.line_to((SPEC.x1, resp_y(0.0)));
+                p.move_to((PLOT_X0, resp_y(rr, 0.0)));
+                p.line_to((xl, resp_y(rr, 0.0)));
+                p.line_to((xl, resp_y(rr, -f64::from(s.range_db))));
+                p.line_to((xh, resp_y(rr, -f64::from(s.range_db))));
+                p.line_to((xh, resp_y(rr, 0.0)));
+                p.line_to((SPEC.x1, resp_y(rr, 0.0)));
                 p
             };
             cx.scene.stroke(&Stroke::new(1.2).with_dashes(0.0, [5.0, 4.0]), Affine::IDENTITY, accent.multiply_alpha(0.45), None, &full);
@@ -393,20 +408,21 @@ impl DeEssView {
 
     /// The spectral reduction per bin, as the engine last left it, on the response scale.
     fn spectral_curve(&self) -> BezPath {
+        let rr = f64::from(self.gauge.range());
         let tap = &self.shared.gains;
         let count = tap.count.load(std::sync::atomic::Ordering::Acquire);
         let bin_hz = f64::from(tap.bin_hz.load());
-        let mut pts = vec![Point::new(PLOT_X0, resp_y(0.0))];
+        let mut pts = vec![Point::new(PLOT_X0, resp_y(rr, 0.0))];
         if bin_hz > 0.0 {
             for k in 1..count {
                 let f = k as f64 * bin_hz;
                 if !(20.0..=20_000.0).contains(&f) {
                     continue;
                 }
-                pts.push(Point::new(freq_x(f), resp_y(-f64::from(tap.gains[k].load()))));
+                pts.push(Point::new(freq_x(f), resp_y(rr, -f64::from(tap.gains[k].load()))));
             }
         }
-        pts.push(Point::new(SPEC.x1, resp_y(0.0)));
+        pts.push(Point::new(SPEC.x1, resp_y(rr, 0.0)));
         let mut p = BezPath::new();
         for (i, q) in pts.iter().enumerate() {
             if i == 0 {
@@ -512,22 +528,26 @@ impl DeEssView {
         for r in [Reduce::Shelf, Reduce::Band, Reduce::Wide, Reduce::Spectral] {
             self.draw_pill(cx, Pill::Reduce(r), &Reduce::NAMES[r.index()].to_uppercase(), s.reduce == r);
         }
-        // The reduction meter: a bar down from the top (0…24 dB), the peak held.
+        // The reduction meter: a bar down from the top at the gauge's scale, the peak held.
         let g = self.groups[2].rect;
-        let bar = Rect::new(g.center().x - 14.0, g.y0 + 30.0, g.center().x + 14.0, g.y1 - 44.0);
+        let bar = gauge_bar();
         panel(cx.scene, RoundedRect::from_rect(bar, 4.0), theme.meter_well, theme.well_border);
-        let y = |db: f32| bar.y0 + 3.0 + (f64::from(db) / 24.0).clamp(0.0, 1.0) * (bar.height() - 6.0);
+        let y = |db: f32| bar.y0 + 3.0 + self.gauge.px(db, bar.height() - 6.0);
         if self.gr > 0.05 {
             cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.gain_reduction, None, &Rect::new(bar.x0 + 3.0, bar.y0 + 3.0, bar.x1 - 3.0, y(self.gr)));
         }
         if self.gr_peak > 0.05 {
             cx.scene.stroke(&Stroke::new(2.0), Affine::IDENTITY, theme.text_hi, None, &Line::new((bar.x0 + 2.0, y(self.gr_peak)), (bar.x1 - 2.0, y(self.gr_peak))));
         }
-        for db in [6.0, 12.0, 18.0] {
-            cx.text.draw(cx.scene, &format!("{db:.0}"), bar.x1 + 6.0, y(db) - 6.0, TextStyle { tabular: true, ..TextStyle::BODY.sized(9.0).weighted(600.0) }, theme.text_lo, Align::Left);
-        }
+        self.gauge.draw_scale(cx, bar.y0 + 3.0, bar.height() - 6.0, false, Some((bar.x1 + 10.0, Align::Left)), (bar.x1 + 1.0, bar.x1 + 7.0));
+        self.gauge.draw(cx);
         let read = format!("{}{:.1} dB", if self.gr_peak > 0.05 { "−" } else { "" }, self.gr_peak);
-        cx.text.draw(cx.scene, &read, g.center().x, g.y1 - 30.0, TextStyle { tabular: true, ..TextStyle::BODY.sized(12.0).weighted(700.0) }, theme.text_hi, Align::Center);
+        cx.text.draw(cx.scene, &read, g.center().x, g.y1 - 30.0, TextStyle { tabular: true, ..TextStyle::BODY.sized(13.0).weighted(700.0) }, if self.gr_peak > 0.05 { theme.gain_reduction } else { theme.text_hi }, Align::Center);
+    }
+
+    /// The reduction gauge's scale, dB.
+    pub fn gr_scale(&self) -> f32 {
+        self.gauge.target()
     }
 
     fn draw_meters(&self, cx: &mut DrawCx<'_>) {
@@ -549,11 +569,17 @@ impl DeEssView {
             }
         }
         for (x, t) in [(WELLS[0], "IN"), (WELLS[1], "OUT")] {
-            cx.text.draw(cx.scene, t, x + 10.0, DISPLAY_TOP + 596.0, TextStyle::LABEL.sized(9.0), theme.text_lo, Align::Center);
+            cx.text.draw(cx.scene, t, x + 10.0, METER_BOTTOM + 4.0, TextStyle::LABEL.sized(9.0), theme.text_lo, Align::Center);
+        }
+        for (r, x) in self.readouts.iter().zip(WELLS) {
+            r.draw(cx, x + 10.0, METER_BOTTOM + 18.0, 9.0, theme.text_hi);
         }
     }
 
     fn help_text(&self, host: &dyn ParamHost) -> Help {
+        if let Some(h) = self.gauge.help() {
+            return h;
+        }
         let s = settings(host);
         let hz = |v: f32| if v >= 1000.0 { format!("{:.2} kHz", v / 1000.0) } else { format!("{v:.0} Hz") };
         let dragging = self.drag.map(|(g, _, _)| g);
@@ -660,6 +686,9 @@ impl DeEssView {
         }
         if let Some(answer) = self.session.event(event, host) {
             return answer;
+        }
+        if self.gauge.event(event) {
+            return true;
         }
         if self.footer.event(event, host) {
             return true;
@@ -781,6 +810,7 @@ impl View for DeEssView {
         self.help_text(cx.host).draw(cx, Rect::new(0.0, HELP_TOP, VIEW_W, FOOTER_TOP));
         self.footer.draw_frame(cx);
         self.footer.draw_controls(cx);
+        self.gauge.draw_menu(cx);
         self.session.draw_menu(cx);
     }
 
@@ -826,8 +856,14 @@ impl View for DeEssView {
             self.gr_peak = self.gr;
             self.gr_peak_at = Instant::now();
         }
+        let deepest = self.history.iter().rev().take(1200).map(|r| r[record::GR]).fold(0.0f32, f32::max);
+        let mut moved = self.gauge.update(deepest, dt);
+        for (k, r) in self.readouts.iter_mut().enumerate() {
+            r.follow(self.meters[2 * k].max(self.meters[2 * k + 1]), dt, Readout::level);
+            moved |= std::mem::take(&mut r.changed);
+        }
         let spectrum = self.spectrum.update(&self.shared, f64::from(dt));
         let _ = host;
-        fresh || spectrum || busy || self.gr > 0.01 || self.meters.iter().any(|&m| m > SILENT + 1.0)
+        fresh || moved || spectrum || busy || self.gr > 0.01 || self.meters.iter().any(|&m| m > SILENT + 1.0)
     }
 }

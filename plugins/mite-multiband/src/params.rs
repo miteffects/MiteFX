@@ -13,6 +13,9 @@ use mite_dsp::multiband::{MbBand, MbSettings, BANDS, CROSSOVERS, DEFAULT_CROSSOV
 use mite_plugin::{bool_param, choice_param, float_param, float_param_named};
 use nih_plug::prelude::*;
 
+/// The reduction gauge's scale until the user picks another, dB.
+pub const GR_RANGE_DEFAULT: f32 = 12.0;
+
 /// The state format version (`mite_plugin::state`).
 ///
 /// - 2 (2026-11-04): auto gain (`auto_gain`, appended; off in older states, so they sound as
@@ -302,6 +305,8 @@ pub struct MbParams {
     pub bands: [BandParams; BANDS],
     pub snapshots: std::sync::Arc<Snapshots>,
     pub preset: std::sync::Arc<CurrentPreset>,
+    /// The gain-reduction gauge's scale, dB (0: Auto).
+    pub gr_range: std::sync::Arc<mite_core::AtomicF32>,
 }
 
 impl Default for MbParams {
@@ -323,6 +328,7 @@ impl Default for MbParams {
             bands: std::array::from_fn(BandParams::new),
             snapshots: std::sync::Arc::new(Snapshots::new()),
             preset: std::sync::Arc::new(CurrentPreset::default()),
+            gr_range: std::sync::Arc::new(mite_core::AtomicF32::new(GR_RANGE_DEFAULT)),
         }
     }
 }
@@ -355,11 +361,14 @@ impl MbParams {
 unsafe impl Params for MbParams {
     fn serialize_fields(&self) -> std::collections::BTreeMap<String, String> {
         let live = mite_plugin::state::live_values(self, &sound_ids());
-        mite_plugin::state::session_fields(STATE_VERSION, &self.snapshots, &self.preset, live)
+        let mut fields = mite_plugin::state::session_fields(STATE_VERSION, &self.snapshots, &self.preset, live);
+        mite_plugin::state::add_view_range(&mut fields, mite_plugin::state::GR_RANGE_KEY, self.gr_range.load(), GR_RANGE_DEFAULT);
+        fields
     }
 
     fn deserialize_fields(&self, serialized: &std::collections::BTreeMap<String, String>) {
         mite_plugin::state::load_session_fields(serialized, &self.snapshots, &self.preset);
+        self.gr_range.store(mite_plugin::state::view_range(serialized, mite_plugin::state::GR_RANGE_KEY, GR_RANGE_DEFAULT));
     }
 
     fn param_map(&self) -> Vec<(String, ParamPtr, String)> {

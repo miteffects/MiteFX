@@ -12,6 +12,11 @@ use nih_plug::prelude::*;
 
 use crate::dsp::LimitSettings;
 
+/// The displays' scales until the user picks others, dB: the levels under 0, and the reduction
+/// gauge. Fixed, so neither moves by itself.
+pub const LEVEL_RANGE_DEFAULT: f32 = 36.0;
+pub const GR_RANGE_DEFAULT: f32 = 12.0;
+
 /// The state format version (`mite_plugin::state`).
 pub const STATE_VERSION: u32 = 1;
 
@@ -144,6 +149,8 @@ pub struct LimitParams {
     pub preset: std::sync::Arc<CurrentPreset>,
     /// The history's level range picked by hand (0: Auto), saved with the state.
     pub display_range: std::sync::Arc<mite_core::AtomicF32>,
+    /// The gain-reduction gauge's scale, dB (0: Auto).
+    pub gr_range: std::sync::Arc<mite_core::AtomicF32>,
 }
 
 impl Default for LimitParams {
@@ -180,7 +187,8 @@ impl Default for LimitParams {
             preview: flag(&PREVIEW),
             snapshots: std::sync::Arc::new(Snapshots::new()),
             preset: std::sync::Arc::new(CurrentPreset::default()),
-            display_range: std::sync::Arc::new(mite_core::AtomicF32::new(0.0)),
+            display_range: std::sync::Arc::new(mite_core::AtomicF32::new(LEVEL_RANGE_DEFAULT)),
+            gr_range: std::sync::Arc::new(mite_core::AtomicF32::new(GR_RANGE_DEFAULT)),
         }
     }
 }
@@ -222,13 +230,15 @@ unsafe impl Params for LimitParams {
     fn serialize_fields(&self) -> std::collections::BTreeMap<String, String> {
         let live = mite_plugin::state::live_values(self, &sound_ids());
         let mut fields = mite_plugin::state::session_fields(STATE_VERSION, &self.snapshots, &self.preset, live);
-        mite_plugin::state::add_display_range(&mut fields, self.display_range.load());
+        mite_plugin::state::add_view_range(&mut fields, mite_plugin::state::DISPLAY_RANGE_KEY, self.display_range.load(), LEVEL_RANGE_DEFAULT);
+        mite_plugin::state::add_view_range(&mut fields, mite_plugin::state::GR_RANGE_KEY, self.gr_range.load(), GR_RANGE_DEFAULT);
         fields
     }
 
     fn deserialize_fields(&self, serialized: &std::collections::BTreeMap<String, String>) {
         mite_plugin::state::load_session_fields(serialized, &self.snapshots, &self.preset);
-        self.display_range.store(mite_plugin::state::display_range(serialized));
+        self.display_range.store(mite_plugin::state::view_range(serialized, mite_plugin::state::DISPLAY_RANGE_KEY, LEVEL_RANGE_DEFAULT));
+        self.gr_range.store(mite_plugin::state::view_range(serialized, mite_plugin::state::GR_RANGE_KEY, GR_RANGE_DEFAULT));
     }
 
     fn param_map(&self) -> Vec<(String, ParamPtr, String)> {

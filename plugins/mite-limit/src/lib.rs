@@ -26,7 +26,7 @@ impl Default for MiteLimit {
     fn default() -> Self {
         let params = Arc::new(LimitParams::default());
         let engine = LimitEngine::new(48_000.0, &params.settings());
-        let shared = Arc::new(LimitShared::with_stores(params.snapshots.clone(), params.preset.clone(), params.display_range.clone()));
+        let shared = Arc::new(LimitShared::with_stores(params.snapshots.clone(), params.preset.clone(), params.display_range.clone(), params.gr_range.clone()));
         Self { params, engine, shared, reported_latency: 0 }
     }
 }

@@ -32,6 +32,7 @@ impl Default for MiteComp {
         let engine = CompEngine::new(48_000.0, &params.settings(None));
         let mut shared = CompShared::with_stores(params.snapshots.clone(), params.preset.clone());
         shared.display_range = params.display_range.clone();
+        shared.gr_range = params.gr_range.clone();
         shared.multi_stage = params.multi_stage.clone();
         shared.focus_mode = params.focus_mode.clone();
         let shared = Arc::new(shared);

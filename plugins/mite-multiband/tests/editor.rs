@@ -130,3 +130,31 @@ fn the_threshold_line_on_a_bands_history_is_a_handle() {
     drag(&mut view, &host, from, to);
     assert!((plain(&host, &band_id(0, B_THRESH.id)) + 32.0).abs() < 0.2, "{}", plain(&host, &band_id(0, B_THRESH.id)));
 }
+
+#[test]
+fn a_bands_figure_is_the_reduction_the_engine_makes() {
+    use mite_multiband::dsp::MbEngine;
+    use mite_multiband::editor::settings;
+    let shared = Arc::new(MbShared::new());
+    let mut view = MbView::new(shared.clone());
+    let host = memory_host();
+    host.set_plain(&band_id(0, B_ON.id), 1.0);
+    host.set_plain(&band_id(0, B_THRESH.id), -40.0);
+    host.set_plain(&band_id(0, B_RATIO.id), 2.0);
+    host.set_plain(&band_id(0, "range"), 24.0);
+    draw(&mut view, &host);
+    let s = settings(&host);
+    let mut engine = MbEngine::new(48_000.0, &s);
+    let input: Vec<f32> = (0..96_000).map(|i| 0.1 * (std::f32::consts::TAU * 1000.0 * i as f32 / 48_000.0).sin()).collect();
+    let (mut l, mut r) = (input.clone(), input.clone());
+    for (a, b) in l.chunks_mut(480).zip(r.chunks_mut(480)) {
+        engine.process_keyed(&mut [a, b], None, &s, &shared.history, None, None);
+    }
+    view.tick(&host);
+    let rms = |x: &[f32]| 10.0 * (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).log10();
+    let measured = rms(&l[91_200..]) - rms(&input[91_200..]);
+    let shown = view.band_gain_shown(0);
+    assert!(measured < -4.0, "it compresses: {measured}");
+    assert!((shown - measured).abs() < 0.2, "shown {shown}, measured {measured}");
+    assert_eq!(view.gr_scale(), 12.0);
+}

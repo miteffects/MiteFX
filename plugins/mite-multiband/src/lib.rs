@@ -29,15 +29,17 @@ pub struct MbShared {
     pub latency: AtomicF32,
     pub snapshots: Arc<Snapshots>,
     pub preset: Arc<CurrentPreset>,
+    /// The gain-reduction gauge's scale (0: Auto; the parameters' store).
+    pub gr_range: Arc<AtomicF32>,
     }
 
 impl MbShared {
     pub fn new() -> Self {
-        Self::with_stores(Arc::new(Snapshots::new()), Arc::new(CurrentPreset::default()))
+        Self::with_stores(Arc::new(Snapshots::new()), Arc::new(CurrentPreset::default()), Arc::new(AtomicF32::new(params::GR_RANGE_DEFAULT)))
     }
 
-    pub fn with_stores(snapshots: Arc<Snapshots>, preset: Arc<CurrentPreset>) -> Self {
-        Self { history: HistoryTap::new(HISTORY_RECORDS), spectrum: SpectrumTap::new(mite_dsp::analyzer::ANALYZER_SIZE), post: SpectrumTap::new(mite_dsp::analyzer::ANALYZER_SIZE), key_spectrum: SpectrumTap::new(mite_dsp::analyzer::ANALYZER_SIZE), sample_rate: AtomicF32::new(48_000.0), latency: AtomicF32::new(0.0), snapshots, preset }
+    pub fn with_stores(snapshots: Arc<Snapshots>, preset: Arc<CurrentPreset>, gr_range: Arc<AtomicF32>) -> Self {
+        Self { history: HistoryTap::new(HISTORY_RECORDS), spectrum: SpectrumTap::new(mite_dsp::analyzer::ANALYZER_SIZE), post: SpectrumTap::new(mite_dsp::analyzer::ANALYZER_SIZE), key_spectrum: SpectrumTap::new(mite_dsp::analyzer::ANALYZER_SIZE), sample_rate: AtomicF32::new(48_000.0), latency: AtomicF32::new(0.0), snapshots, preset, gr_range }
     }
 }
 
@@ -58,7 +60,7 @@ impl Default for MiteMultiband {
     fn default() -> Self {
         let params = Arc::new(MbParams::default());
         let engine = MbEngine::new(48_000.0, &params.settings());
-        let shared = Arc::new(MbShared::with_stores(params.snapshots.clone(), params.preset.clone()));
+        let shared = Arc::new(MbShared::with_stores(params.snapshots.clone(), params.preset.clone(), params.gr_range.clone()));
         Self { params, engine, shared, reported_latency: 0 }
     }
 }

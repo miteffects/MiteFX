@@ -393,6 +393,16 @@ impl DenoiseView {
             cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.gain_reduction.multiply_alpha(0.25), None, &fill);
             glow_stroke(cx, &edge, 1.4, theme.gain_reduction, theme.gain_reduction, 2.0);
         }
+        // Its dB, down the right edge.
+        let edge = PLOT_X0 + PLOT_W;
+        for db in (6..=60).step_by(6) {
+            let y = PLOT.y0 + f64::from(db) * GR_PX_PER_DB;
+            let named = db % 12 == 0;
+            cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, theme.gain_reduction.multiply_alpha(0.7), None, &Line::new((edge - if named { 8.0 } else { 5.0 }, y), (edge, y)));
+            if named {
+                cx.text.draw(cx.scene, &format!("−{db}"), edge - 11.0, y - 6.0, TextStyle { tabular: true, ..TextStyle::BODY.sized(9.5).weighted(700.0) }, theme.gain_reduction, Align::Right);
+            }
+        }
         cx.end_clip();
         // Learning: the plot's edge breathes in the accent.
         if self.learning() {

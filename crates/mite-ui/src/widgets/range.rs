@@ -28,17 +28,29 @@ pub struct RangePicker {
     pointer: Option<Point>,
     /// What the pill puts before the number: ± for a range about 0 dB, − for a depth below it.
     prefix: &'static str,
+    /// Drawn in the reduction's colour instead of the accent (the gain-reduction gauge's).
+    reduction: bool,
 }
 
 impl RangePicker {
     pub fn new(rect: Rect, wheel_area: Rect, values: &'static [f32], labels: &'static [&'static str], store: Arc<AtomicF32>, area: (f64, f64)) -> Self {
         debug_assert_eq!(labels.len(), values.len() + 1);
-        Self { rect, wheel_area, values, labels, store, area, menu: None, pointer: None, prefix: "±" }
+        Self { rect, wheel_area, values, labels, store, area, menu: None, pointer: None, prefix: "±", reduction: false }
     }
 
     pub fn with_prefix(mut self, prefix: &'static str) -> Self {
         self.prefix = prefix;
         self
+    }
+
+    pub fn for_reduction(mut self) -> Self {
+        self.reduction = true;
+        self
+    }
+
+    /// Whether the pointer is on the pill (or its list is open).
+    pub fn hovered(&self) -> bool {
+        self.menu.is_some() || self.pointer.is_some_and(|p| self.rect.contains(p))
     }
 
     /// The range picked by hand, or `None` for Auto.
@@ -64,18 +76,19 @@ impl RangePicker {
     /// The pill: the range now (`shown`, as eased), and a small A while Auto chooses it.
     pub fn draw(&self, cx: &mut DrawCx<'_>, shown: f32) {
         let theme = cx.theme;
-        let hot = self.pointer.is_some_and(|p| self.rect.contains(p)) || self.menu.is_some();
+        let hot = self.hovered();
+        let accent = if self.reduction { theme.gain_reduction } else { theme.accent };
         let shape = RoundedRect::from_rect(self.rect, self.rect.height() / 2.0);
         cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.display.multiply_alpha(0.85), None, &shape);
-        cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, if hot { theme.accent } else { theme.control_border }, None, &shape);
+        cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, if hot { accent } else if self.reduction { accent.multiply_alpha(0.55) } else { theme.control_border }, None, &shape);
         let style = TextStyle { tabular: true, ..TextStyle::READOUT.sized(10.0) };
         let text = format!("{}{:.0}", self.prefix, shown);
         let auto = self.manual().is_none();
         let cy = self.rect.y0 + (self.rect.height() - 12.0) / 2.0;
         if auto {
             let chip = Rect::new(self.rect.x0 + 4.0, self.rect.y0 + 3.0, self.rect.x0 + 16.0, self.rect.y1 - 3.0);
-            cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.accent.multiply_alpha(0.22), None, &RoundedRect::from_rect(chip, 3.0));
-            cx.text.draw(cx.scene, "A", chip.center().x, cy, TextStyle::LABEL.sized(9.0).weighted(800.0), theme.accent, Align::Center);
+            cx.scene.fill(Fill::NonZero, Affine::IDENTITY, accent.multiply_alpha(0.22), None, &RoundedRect::from_rect(chip, 3.0));
+            cx.text.draw(cx.scene, "A", chip.center().x, cy, TextStyle::LABEL.sized(9.0).weighted(800.0), accent, Align::Center);
             cx.text.draw(cx.scene, &text, (chip.x1 + self.rect.x1) / 2.0, cy, style, theme.text_hi, Align::Center);
         } else {
             cx.text.draw(cx.scene, &text, self.rect.center().x, cy, style, theme.text_hi, Align::Center);

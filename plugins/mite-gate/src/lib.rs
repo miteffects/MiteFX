@@ -27,7 +27,7 @@ impl Default for MiteGate {
     fn default() -> Self {
         let params = Arc::new(GateParams::default());
         let engine = GateEngine::new(48_000.0, &params.settings(), &params.output());
-        let shared = Arc::new(GateShared::with_stores(params.snapshots.clone(), params.preset.clone(), params.display_range.clone()));
+        let shared = Arc::new(GateShared::with_stores(params.snapshots.clone(), params.preset.clone(), params.display_range.clone(), params.gr_range.clone()));
         Self { params, engine, shared, reported_latency: 0 }
     }
 }

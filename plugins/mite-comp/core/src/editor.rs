@@ -24,7 +24,7 @@ use mite_ui::session::{Session, SessionConfig};
 use mite_ui::widgets::brand::{draw_mark, draw_title};
 use mite_ui::widgets::footer::draw_dropdown_button;
 use mite_ui::widgets::history;
-use mite_ui::widgets::{ease_range, Dropdown, HistoryLane, DropdownEvent, Footer, FooterDial, FooterToggle, Help, Knob, KnobKind, RangePicker, ToggleGlyph};
+use mite_ui::widgets::{ease_range, Dropdown, GrGauge, HistoryLane, DropdownEvent, Footer, FooterDial, FooterToggle, Help, Knob, KnobKind, RangePicker, Readout, ToggleGlyph, READOUT_FLOOR_DB};
 use mite_ui::{write_if_changed, Align, DrawCx, Key, Modifiers, MouseButton, ParamHost, RecordingHost, TextStyle, UiEvent, View};
 
 use crate::dsp::record;
@@ -75,6 +75,7 @@ const LEVEL_RANGES: &[f32] = &[24.0, 36.0, 48.0, 60.0];
 const LEVEL_RANGE_LABELS: &[&str] = &["Auto", "24 dB", "36 dB", "48 dB", "60 dB"];
 thread_local! {
     static LEVEL_RANGE: std::cell::Cell<f64> = const { std::cell::Cell::new(60.0) };
+    static GR_RANGE: std::cell::Cell<f64> = const { std::cell::Cell::new(24.0) };
     /// How far above 0 dB the history reaches (so a hot input or output stays in view).
     static HEADROOM: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
 }
@@ -95,10 +96,27 @@ fn level_range() -> f64 {
     LEVEL_RANGE.with(std::cell::Cell::get)
 }
 
-/// GR on the history at the levels' own scale (as Pro-C's one scale): `lv_y`'s pixels per dB.
+/// GR on the history has its own scale (`GrGauge`): the threshold, the input and the level range
+/// never change how big a dB of reduction is drawn (user, 2026-12-26).
 fn gr_px_per_db() -> f64 {
+    LEVEL_SPAN_PX / GR_RANGE.with(std::cell::Cell::get)
+}
+
+fn lv_px_per_db() -> f64 {
     LEVEL_SPAN_PX / (level_range() + headroom())
 }
+
+fn set_gr_range(range: f32) {
+    GR_RANGE.with(|r| r.set(f64::from(range)));
+}
+
+/// The reduction gauge's pill, at the history's top right, and where the wheel steps it: the GR
+/// meter and its numbers.
+fn gauge_pill() -> Rect {
+    Rect::new(grip_x() - 54.0, DISPLAY_TOP + 4.0, grip_x() - 6.0, DISPLAY_TOP + 22.0)
+}
+
+const GAUGE_WHEEL: Rect = Rect::new(WELLS[1] - 15.0, METER_TOP, WELLS[1] + 22.0, METER_BOTTOM);
 /// Threshold lines end in a grip at the history's right edge.
 /// The grips' column, at the history's right edge.
 fn grip_x() -> f64 {
@@ -121,9 +139,9 @@ const PULL_INF: f64 = 160.0;
 /// Stage strip under the square, and the meters.
 const STRIP_TOP: f64 = DISPLAY_TOP + 420.0;
 const STRIP_H: f64 = 176.0;
-/// The IN, GR and OUT wells (left edges, 20 px wide), 30 px apart so the readouts under them
-/// have room for their widest text.
-const WELLS: [f64; 3] = [1186.0, 1216.0, 1246.0];
+/// The IN, GR and OUT wells (left edges, 20 px wide), 30 px or more apart so the readouts under
+/// them have room for their widest text; the reduction's dB stand left of the GR well.
+const WELLS: [f64; 3] = [1184.0, 1221.0, 1251.0];
 const METER_TOP: f64 = DISPLAY_TOP + 20.0;
 const METER_BOTTOM: f64 = DISPLAY_TOP + 574.0;
 /// The meters' names, and under them their readouts (text tops).
@@ -131,11 +149,6 @@ const METER_LABEL_Y: f64 = DISPLAY_TOP + 579.0;
 const READOUT_Y: f64 = DISPLAY_TOP + 593.0;
 /// The readouts' columns (centres) under the IN, GR and OUT wells.
 const READOUT_X: [f64; 3] = [WELLS[0] + 10.0, WELLS[1] + 10.0, WELLS[2] + 10.0];
-/// A level readout under this reads as silence (a dash): far under the bars' deepest scale
-/// (−60 dB), and it keeps the text to five characters.
-const READOUT_FLOOR_DB: f32 = -99.95;
-/// A readout holds its peak this long, then follows the meter, s.
-const READOUT_HOLD_S: f32 = 1.5;
 /// Meter release (tokens.json `meter.releaseDbPerSec`).
 const METER_RELEASE_DB_S: f32 = 20.0;
 
@@ -317,11 +330,6 @@ fn lv_y(db: f32) -> f64 {
     DISPLAY_TOP + 24.0 + (head - f64::from(db)).clamp(0.0, range + head) / (range + head) * LEVEL_SPAN_PX
 }
 
-fn lv_db(y: f64) -> f32 {
-    let (range, head) = (level_range(), headroom());
-    (head - (y - DISPLAY_TOP - 24.0) / LEVEL_SPAN_PX * (range + head)) as f32
-}
-
 /// The history's lane (shared drawing: `mite_ui::widgets::history`).
 fn history_lane() -> HistoryLane {
     HistoryLane { x0: 0.0, width: hist_w(), top: DISPLAY_TOP, bottom: HELP_TOP, seconds: HIST_SECONDS, slice_ms: crate::dsp::HISTORY_SLICE_MS }
@@ -409,6 +417,7 @@ pub struct CompView {
     session: Session,
     /// The history's level range: the picker, the range as drawn (eased), and where it goes.
     range: RangePicker,
+    gauge: GrGauge,
     range_shown: f32,
     /// The history's reach over 0 dB, as drawn.
     headroom: f32,
@@ -477,6 +486,7 @@ impl CompView {
                 (DISPLAY_TOP, HELP_TOP),
             )
             .with_prefix("−"),
+            gauge: GrGauge::new(gauge_pill(), GAUGE_WHEEL, shared.gr_range.clone(), (DISPLAY_TOP, HELP_TOP)),
             range_shown: 60.0,
             headroom: 0.0,
             range_target: 60.0,
@@ -529,6 +539,18 @@ impl CompView {
     /// meters share it).
     pub fn level_range(&self) -> f32 {
         self.range_target
+    }
+
+    /// Whether every stage that is on lifts: the gauge's numbers then count from the foot, as the
+    /// bar does.
+    fn lifts_only(host: &dyn ParamHost) -> bool {
+        let stages = Self::stages(host);
+        stages.iter().any(|s| s.on) && stages.iter().all(|s| !s.on || s.quadrant.is_upward())
+    }
+
+    /// The reduction gauge's scale, dB.
+    pub fn gr_scale(&self) -> f32 {
+        self.gauge.target()
     }
 
     /// Selects a stage (its panel opens), for tests and tools.
@@ -993,9 +1015,12 @@ impl CompView {
             // Up and down chevrons, then the stage's number.
             let c = Point::new(r.x0 + 11.0, r.center().y);
             let mut chev = BezPath::new();
-            chev.move_to((c.x - 3.0, c.y - 2.0));
-            chev.line_to((c.x, c.y - 5.0));
-            chev.line_to((c.x + 3.0, c.y - 2.0));
+            // (Under a picked scale it waits at the end: only the down chevron.)
+            if f64::from(Self::threshold_input(stages, slot, offset)) >= -level_range() {
+                chev.move_to((c.x - 3.0, c.y - 2.0));
+                chev.line_to((c.x, c.y - 5.0));
+                chev.line_to((c.x + 3.0, c.y - 2.0));
+            }
             chev.move_to((c.x - 3.0, c.y + 2.0));
             chev.line_to((c.x, c.y + 5.0));
             chev.line_to((c.x + 3.0, c.y + 2.0));
@@ -1318,15 +1343,15 @@ impl CompView {
         let seg = Stroke::new(8.0).with_dashes(0.0, [2.0, 2.0]);
         let (top, bottom) = (METER_TOP + 4.0, METER_BOTTOM - 4.0);
         let span = bottom - top;
-        // The history's scale: levels over the range, gain reduction at the same dB per pixel.
+        // The levels at the history's scale; the gain change at the gauge's own.
         let (range, head) = (level_range(), headroom());
         let level_y = |db: f32| bottom - ((f64::from(db) + range).clamp(0.0, range + head) / (range + head) * span / 4.0).round() * 4.0;
-        let gr_y = |g: f32| top + (f64::from(-g).clamp(0.0, range + head) / (range + head) * span).min(span);
+        let gr_y = |g: f32| top + self.gauge.px(g.min(0.0), span);
         let split = Self::link_split(cx.host);
         let gr = self.gr_bars(cx.host);
         // Lift (upward stages) rises from the GR well's foot, in the history's lift colour, at
         // the same dB per pixel as the cut hanging from its top.
-        let lift_y = |l: f32| bottom - (f64::from(l).clamp(0.0, range + head) / (range + head) * span).min(span);
+        let lift_y = |l: f32| bottom - self.gauge.px(l.max(0.0), span);
         for (i, x) in WELLS.iter().flat_map(|&w| [w + 5.0, w + 15.0]).enumerate() {
             cx.scene.stroke(&seg, Affine::IDENTITY, theme.meter_off, None, &Line::new((x, top), (x, bottom)));
             let v = self.meters[i];
@@ -1349,6 +1374,7 @@ impl CompView {
                 }
             }
         }
+        self.gauge.draw_scale(cx, top, span, Self::lifts_only(cx.host), Some((WELLS[1] - 4.0, Align::Right)), (WELLS[1] + 20.0, WELLS[1] + 26.0));
         if Self::smart(cx.host).tracks_threshold() {
             let y = gr_y(-Self::plain(cx.host, TARGET_GR.id));
             cx.scene.stroke(&Stroke::new(2.0), Affine::IDENTITY, theme.gain_reduction, None, &Line::new((WELLS[1] - 2.0, y), (WELLS[1] + 22.0, y)));
@@ -1357,11 +1383,10 @@ impl CompView {
             cx.text.draw(cx.scene, t, x, METER_LABEL_Y, TextStyle::LABEL.sized(9.0), theme.text_lo, Align::Center);
         }
         // The readouts: each meter's peak, held (click one to let it go).
-        let number = TextStyle { tabular: true, ..TextStyle::BODY.sized(8.5).weighted(700.0) };
         for (i, r) in self.readouts.iter().enumerate() {
             let hot = self.pointer.is_some_and(|p| readout_hit(i).contains(p));
-            let ink = if r.text == "—" { theme.text_lo } else if hot { theme.text_strong } else { theme.text_hi };
-            cx.text.draw(cx.scene, &r.text, READOUT_X[i], READOUT_Y, number, ink, Align::Center);
+            let ink = if hot { theme.text_strong } else if i == 1 && r.value() < -0.05 { theme.gain_reduction } else { theme.text_hi };
+            r.draw(cx, READOUT_X[i], READOUT_Y, if i == 1 { 10.0 } else { 8.5 }, ink);
         }
         if split {
             let ms = Self::index(cx.host, STEREO.id) == 1;
@@ -1734,8 +1759,11 @@ impl CompView {
         if let Some(help) = self.session.help() {
             return help;
         }
+        if let Some(help) = self.gauge.help() {
+            return help;
+        }
         if self.pointer.is_some_and(|p| self.range.rect.contains(p)) {
-            let how = if self.range.manual().is_some() { "picked" } else { "Auto: fits the music and the stages" };
+            let how = if self.range.manual().is_some() { "picked" } else { "Auto: fits the music and the thresholds" };
             return Help::default().text("Level range ").slot(format!("{:.0} dB", self.range_shown), "60 dB").text(format!(" · {how} — click to pick, wheel over the left scale steps, double-click for Auto"));
         }
         if let Some(help) = self.footer.help(host) {
@@ -2077,7 +2105,8 @@ impl CompView {
         if let Some(answer) = self.session.event(event, host) {
             return answer;
         }
-        if self.range.event(event, self.range_shown) {
+        self.gauge.place(gauge_pill(), GAUGE_WHEEL);
+        if self.gauge.event(event) || self.range.event(event, self.range_shown) {
             return true;
         }
         if self.footer.event(event, host) {
@@ -2356,8 +2385,8 @@ impl CompView {
                 Self::set_raw(host, &stage_id(slot, S_THRESH.id), (threshold + (along * fine) as f32).clamp(-60.0, 0.0));
             }
             Drag::Grip { slot, start, threshold } => {
-                let d = lv_db(pos.y) - lv_db(start.y);
-                Self::set_raw(host, &stage_id(slot, S_THRESH.id), (threshold + d * fine as f32).clamp(-60.0, 0.0));
+                let d = ((start.y - pos.y) / lv_px_per_db() * fine) as f32;
+                Self::set_raw(host, &stage_id(slot, S_THRESH.id), (threshold + d).clamp(-60.0, 0.0));
             }
             Drag::Target { start, target } => {
                 let d = ((pos.y - start.y) / gr_px_per_db() * fine) as f32;
@@ -2480,6 +2509,7 @@ impl View for CompView {
 
     fn draw(&mut self, cx: &mut DrawCx<'_>) {
         set_level_range(self.range_shown);
+        set_gr_range(self.gauge.range());
         set_headroom(self.headroom);
         set_focus(self.focus_on());
         self.settle_mode(cx.host);
@@ -2505,6 +2535,9 @@ impl View for CompView {
         }
         cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, theme.line, None, &Line::new((hist_w() + 0.5, DISPLAY_TOP), (hist_w() + 0.5, HELP_TOP)));
         self.range.draw(cx, self.range_shown);
+        self.gauge.place(gauge_pill(), GAUGE_WHEEL);
+        self.gauge.draw_scale(cx, DISPLAY_TOP, LEVEL_SPAN_PX, Self::lifts_only(cx.host), Some((grip_x() - 14.0, Align::Right)), (grip_x() - 4.0, grip_x() - 12.0));
+        self.gauge.draw(cx);
         self.draw_thresholds(cx, &stages);
         if hole.is_some() {
             cx.end_glow_hole();
@@ -2529,11 +2562,13 @@ impl View for CompView {
         self.draw_panel(cx, &stages);
         self.draw_menu(cx);
         self.range.draw_menu(cx);
+        self.gauge.draw_menu(cx);
         self.session.draw_menu(cx);
     }
 
     fn event(&mut self, event: &UiEvent, host: &dyn ParamHost) -> bool {
         set_level_range(self.range_shown);
+        set_gr_range(self.gauge.range());
         set_headroom(self.headroom);
         set_focus(self.focus_on());
         self.session.begin(host);
@@ -2574,7 +2609,8 @@ impl View for CompView {
             self.last_fresh = Instant::now();
         }
         // The level range: Auto fits the music (its quiet tenth, silence aside) and the deepest
-        // stage's line, with a little room; a picked range is kept. It glides.
+        // stage's line, with a little room. A picked range stays, whatever the threshold and the music do: a
+        // threshold under it has its grip at the scale's end. It glides.
         let stages = Self::stages(host);
         let deepest = Self::ranked(&stages).iter().map(|&s| -Self::threshold_input(&stages, s, 0.0) + 6.0).fold(0.0f32, f32::max);
         let mut levels: Vec<f32> = self.history.iter().rev().take(1200).map(|r| r[record::IN].max(r[record::IN + 1])).filter(|&l| l > -80.0).collect();
@@ -2585,11 +2621,7 @@ impl View for CompView {
             0.0
         };
         let auto = if deepest == 0.0 && content == 0.0 { 60.0 } else { deepest.max(content) };
-        // A range picked by hand is kept, but never narrower than the deepest stage needs: a
-        // threshold under the scale would be drawn at its floor, so every deeper setting looked
-        // the same. The next range that shows it is used instead (the pill shows what is drawn).
-        let fit = LEVEL_RANGES.iter().copied().find(|&v| v >= deepest).unwrap_or(LEVEL_RANGES[LEVEL_RANGES.len() - 1]);
-        self.range_target = self.range.target(auto).max(if deepest > 0.0 { fit } else { 0.0 });
+        self.range_target = self.range.target(auto);
         let moved = ease_range(&mut self.range_shown, self.range_target, dt);
         set_level_range(self.range_shown);
         set_headroom(self.headroom);
@@ -2601,7 +2633,10 @@ impl View for CompView {
             self.headroom = head;
         }
         set_headroom(self.headroom);
-        let moved = moved || self.headroom != before;
+        let deepest = self.history.iter().rev().take(1200).map(|r| (-r[record::CUT]).max(-r[record::CUT + 1]).max(r[record::LIFT]).max(r[record::LIFT + 1])).fold(0.0f32, f32::max);
+        let rescaled = self.gauge.update(deepest, dt);
+        set_gr_range(self.gauge.range());
+        let moved = moved || rescaled || self.headroom != before;
         // Meters: instant attack, 20 dB/s release (GR returns at the same speed). With no new
         // record they fall towards the last one.
         let fall = METER_RELEASE_DB_S * dt;
@@ -2638,82 +2673,6 @@ impl View for CompView {
 /// Where readout `i` (IN, GR, OUT) answers a click.
 fn readout_hit(i: usize) -> Rect {
     Rect::new(READOUT_X[i] - 15.0, READOUT_Y - 3.0, READOUT_X[i] + 15.0, READOUT_Y + 15.0)
-}
-
-/// A number under a meter: the meter's peak, held for [`READOUT_HOLD_S`], then following the
-/// meter (so it reads what the bar showed at its highest, never an estimate of its own). Its text
-/// is written only when the tenth shown changes, into a string that keeps its capacity.
-struct Readout {
-    /// The value shown, dB.
-    held: f32,
-    /// Time since the hold was last renewed, s.
-    since: f32,
-    /// The tenths the text shows (`i32::MIN` for the dash).
-    tenths: i32,
-    text: String,
-    /// The text changed since the last frame asked.
-    changed: bool,
-    /// Under this the readout shows a dash (levels: [`READOUT_FLOOR_DB`]; GR: never).
-    floor: f32,
-}
-
-impl Readout {
-    fn new(value: f32, floor: f32) -> Self {
-        let mut r = Self { held: value, since: 0.0, tenths: i32::MAX, text: String::with_capacity(16), changed: false, floor };
-        r.write(value, value < floor);
-        r
-    }
-
-    /// A level, dBFS: higher is the peak (silence reads as a dash).
-    fn level(new: f32, held: f32) -> bool {
-        new >= held
-    }
-
-    /// Follows meter value `v` (`higher`: whether `v` beats the held value).
-    fn follow(&mut self, v: f32, dt: f32, higher: fn(f32, f32) -> bool) {
-        self.since += dt;
-        if higher(v, self.held) || self.since >= READOUT_HOLD_S {
-            if higher(v, self.held) {
-                self.since = 0.0;
-            }
-            self.held = v;
-        }
-        self.write(self.held, self.held < self.floor);
-    }
-
-    /// The GR readout: the deeper of the cut (negative) and the lift (positive), signed.
-    fn follow_gain(&mut self, cut: f32, lift: f32, dt: f32) {
-        let v = if lift > -cut { lift } else { cut };
-        self.follow(v, dt, |new, held| new.abs() >= held.abs());
-    }
-
-    /// Lets the hold go: the meter's value now.
-    fn release(&mut self) {
-        self.since = READOUT_HOLD_S;
-    }
-
-    fn write(&mut self, v: f32, silent: bool) {
-        use std::fmt::Write;
-        let tenths = if silent { i32::MIN } else { (v * 10.0).round() as i32 };
-        if tenths == self.tenths {
-            return;
-        }
-        self.tenths = tenths;
-        self.changed = true;
-        self.text.clear();
-        if silent {
-            self.text.push('—');
-        } else {
-            let sign = if tenths < 0 { "−" } else if tenths > 0 { "+" } else { "" };
-            let a = tenths.unsigned_abs();
-            let _ = write!(self.text, "{sign}{}.{}", a / 10, a % 10);
-        }
-    }
-
-    /// The value shown, dB (silence: −∞).
-    fn value(&self) -> f32 {
-        if self.tenths == i32::MIN { f32::NEG_INFINITY } else { self.held }
-    }
 }
 
 /// The multiple stages switch's glyph: a transfer curve with several knees.

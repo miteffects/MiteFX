@@ -31,14 +31,16 @@ pub struct LimitShared {
     pub preset: Arc<CurrentPreset>,
     /// The history's level range picked by hand (0: Auto; the parameters' store).
     pub display_range: Arc<AtomicF32>,
+    /// The gain-reduction gauge's scale (0: Auto; the parameters' store).
+    pub gr_range: Arc<AtomicF32>,
 }
 
 impl LimitShared {
     pub fn new() -> Self {
-        Self::with_stores(Arc::new(Snapshots::new()), Arc::new(CurrentPreset::default()), Arc::new(AtomicF32::new(0.0)))
+        Self::with_stores(Arc::new(Snapshots::new()), Arc::new(CurrentPreset::default()), Arc::new(AtomicF32::new(params::LEVEL_RANGE_DEFAULT)), Arc::new(AtomicF32::new(params::GR_RANGE_DEFAULT)))
     }
 
-    pub fn with_stores(snapshots: Arc<Snapshots>, preset: Arc<CurrentPreset>, display_range: Arc<AtomicF32>) -> Self {
+    pub fn with_stores(snapshots: Arc<Snapshots>, preset: Arc<CurrentPreset>, display_range: Arc<AtomicF32>, gr_range: Arc<AtomicF32>) -> Self {
         Self {
             history: HistoryTap::new(HISTORY_RECORDS),
             loudness: LoudnessTap::new(),
@@ -47,6 +49,7 @@ impl LimitShared {
             snapshots,
             preset,
             display_range,
+            gr_range,
         }
     }
 }

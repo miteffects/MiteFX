@@ -22,7 +22,7 @@ use mite_ui::widgets::brand::{draw_mark, draw_title};
 use mite_ui::widgets::rail::{draw_badge, draw_glyph, glyph as rail_glyph, hatch, BandMenu, MenuAsk, Rail, RailHot, RailParams};
 use mite_ui::widgets::footer::draw_dropdown_button;
 use mite_ui::widgets::key_eq::KeySpectrum;
-use mite_ui::widgets::{Dropdown, DropdownEvent, Footer, FooterDial, FooterToggle, Help, KeyEq, Knob, KnobKind, ToggleGlyph};
+use mite_ui::widgets::{Dropdown, DropdownEvent, Footer, FooterDial, FooterToggle, GrGauge, Help, KeyEq, Knob, KnobKind, Readout, ToggleGlyph, READOUT_FLOOR_DB};
 use mite_ui::{write_if_changed, Align, DrawCx, Key, Modifiers, MouseButton, ParamHost, RecordingHost, TextStyle, UiEvent, View};
 
 use crate::dsp::{record, HISTORY_RECORDS, HISTORY_SLICE_MS};
@@ -51,7 +51,7 @@ pub(crate) const PLOT_W: f64 = 1152.0;
 const PLOT_X1: f64 = PLOT_X0 + PLOT_W;
 const METER_RELEASE_DB_S: f32 = 20.0;
 const METER_TOP: f64 = DISPLAY_TOP + 20.0;
-const METER_BOTTOM: f64 = DISPLAY_TOP + 592.0;
+const METER_BOTTOM: f64 = DISPLAY_TOP + 576.0;
 const PEAK_RISE_S: f64 = 0.06;
 const PEAK_FALL_S: f64 = 0.3;
 const GROW_MS: f64 = 220.0;
@@ -65,8 +65,6 @@ const RATIO_OCT_PER_PX: f32 = 1.0 / 60.0;
 /// The band history: its levels' range (dB under 0) and its time across.
 const HIST_RANGE: f32 = 48.0;
 const HIST_SECONDS: f64 = 6.0;
-/// The gain bar's reach either way, dB (a couple of dB must read clearly: user, 2026-11-03).
-const BAR_DB: f64 = 12.0;
 /// The dynamic response on the spectrum: 0 dB this far down the plot, and dB per its height.
 const RESPONSE_ZERO: f64 = 0.32;
 const RESPONSE_SPAN_DB: f64 = 30.0;
@@ -186,6 +184,12 @@ fn hist_px_per_db(r: Rect) -> f64 {
     (r.height() - 16.0) / f64::from(HIST_RANGE)
 }
 
+/// The gain change on a card, on its bar and its history alike: it hangs from (or stands on) this
+/// top and span, at the gauge's own scale.
+fn gain_span(r: Rect) -> (f64, f64) {
+    (r.y0 + 2.0, r.height() - 4.0)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Hot {
     Square(usize),
@@ -269,6 +273,11 @@ pub struct MbView {
     key_eq: KeyEq,
     key_spectrum: KeySpectrum,
     eq_open: bool,
+    /// The bands' reduction scale (one for every card), and each band's figure, its peak held.
+    gauge: GrGauge,
+    band_readouts: [Readout; BANDS],
+    /// The figures under the IN and OUT meters.
+    readouts: [Readout; 2],
 }
 
 impl MbView {
@@ -325,6 +334,9 @@ impl MbView {
             },
             key_spectrum: KeySpectrum::new(),
             eq_open: false,
+            gauge: GrGauge::new(Rect::ZERO, Rect::ZERO, shared.gr_range.clone(), (DISPLAY_TOP, FOOTER_TOP)),
+            band_readouts: std::array::from_fn(|_| Readout::new(0.0, f32::NEG_INFINITY)),
+            readouts: std::array::from_fn(|_| Readout::new(-150.0, READOUT_FLOOR_DB)),
             shared,
         }
     }
@@ -355,6 +367,22 @@ impl MbView {
     /// Band `b`'s transfer square and quadrant buttons (tests and tools).
     pub fn band_square(&self, host: &dyn ParamHost, b: usize) -> Option<Rect> {
         self.card(host, b).map(|c| c.square)
+    }
+
+    /// The bands' reduction scale, dB, and band `b`'s figure as shown (cut negative, lift positive).
+    pub fn gr_scale(&self) -> f32 {
+        self.gauge.target()
+    }
+
+    pub fn band_gain_shown(&self, b: usize) -> f32 {
+        self.band_readouts[b].value()
+    }
+
+    /// Puts the scale's pill on the wide card's history, the wheel on its bar and numbers.
+    fn place_gauge(&mut self, host: &dyn ParamHost) {
+        if let Some((h, bar)) = self.cards(&Self::layout(host)).iter().find_map(|c| c.hist.map(|h| (h, c.bar))) {
+            self.gauge.place(Rect::new(h.x0 + 32.0, h.y0 + 4.0, h.x0 + 80.0, h.y0 + 22.0), Rect::new(bar.x0, bar.y0, h.x0, bar.y1));
+        }
     }
 
     /// Band `b`'s history (wide cards) and a level's y on it (tests and tools).
@@ -511,7 +539,7 @@ impl MbView {
                     let side = rect.height() - 54.0 - 104.0;
                     let square = Rect::new(rect.x0 + 12.0, rect.y0 + 54.0, rect.x0 + 12.0 + side, rect.y0 + 54.0 + side);
                     let bar = Rect::new(square.x1 + 6.0, square.y0, square.x1 + 18.0, square.y1);
-                    let hist = Rect::new(bar.x1 + 10.0, square.y0, rect.x1 - 12.0, square.y1);
+                    let hist = Rect::new(bar.x1 + 28.0, square.y0, rect.x1 - 12.0, square.y1);
                     let left = rect.x0 + 40.0;
                     let quads = (0..4).map(|i| Rect::new(left + i as f64 * 42.0, rect.y0 + 10.0, left + i as f64 * 42.0 + 36.0, rect.y0 + 44.0)).collect();
                     let dleft = left + 4.0 * 42.0 + 16.0;
@@ -677,6 +705,7 @@ impl MbView {
             self.draw_square(cx, card, &stage, lit);
             if let Some(h) = card.hist {
                 self.draw_band_history(cx, h, b, &stage, lit);
+                self.gauge.draw(cx);
                 // The band's range, in the history's corner.
                 let text = if layout.n > 0 { self.rail.range_text(cx.host, layout, b) } else { "20 Hz – 20 kHz".to_owned() };
                 cx.text.draw(cx.scene, &text, h.x1 - 10.0, h.y0 + 6.0, TextStyle { tabular: true, ..TextStyle::BODY.sized(11.0).weighted(600.0) }, theme.text_mid, Align::Right);
@@ -734,22 +763,29 @@ impl MbView {
             cx.glow().fill(Fill::NonZero, Affine::IDENTITY, theme.text_strong.multiply_alpha(0.5 * lit), None, &Circle::new(dot, 7.0));
         }
         cx.end_clip();
-        // The gain change: down from the middle (cut) or up from it (lift), ±24 dB.
+        // The gain change over the bar's whole height: a cut hangs from the top, a lift stands on the
+        // foot, at the gauge's scale, its dB beside it and the figure under it.
         let bar = card.bar;
         panel(cx.scene, RoundedRect::from_rect(bar, 3.0), theme.meter_well, theme.well_border);
-        let mid = bar.center().y;
-        let g = f64::from(self.gain[b]).clamp(-BAR_DB, BAR_DB);
+        let (top, span) = gain_span(bar);
+        let g = self.gain[b];
         if g.abs() > 0.05 {
-            let y = mid - g / BAR_DB * (bar.height() / 2.0 - 2.0);
-            let fill = Rect::new(bar.x0 + 2.0, mid.min(y), bar.x1 - 2.0, mid.max(y));
-            let color = if g < 0.0 { theme.gain_reduction } else { theme.gain_up };
-            cx.scene.fill(Fill::NonZero, Affine::IDENTITY, color.multiply_alpha(lit), None, &RoundedRect::from_rect(fill, 2.0));
+            let len = self.gauge.px(g, span);
+            let (y0, y1, color) = if g < 0.0 { (top, top + len, theme.gain_reduction) } else { (top + span - len, top + span, theme.gain_up) };
+            cx.scene.fill(Fill::NonZero, Affine::IDENTITY, color.multiply_alpha(lit), None, &RoundedRect::new(bar.x0 + 2.0, y0, bar.x1 - 2.0, y1, 2.0));
         }
-        cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, theme.grid_zero, None, &Line::new((bar.x0, mid), (bar.x1, mid)));
+        // The numbers wherever the card has room for them.
+        let room = card.hist.map_or(card.rect.x1, |h| h.x0) - bar.x1;
+        self.gauge.draw_scale(cx, top, span, stage.quadrant.is_upward(), (room >= 22.0).then_some((bar.x1 + 9.0, Align::Left)), (bar.x1 + 1.0, bar.x1 + 6.0));
+        let figure = &self.band_readouts[b];
+        let v = figure.value();
+        let ink = if v < -0.05 { theme.gain_reduction } else if v > 0.05 { theme.gain_up } else { theme.text_mid };
+        // Centred on the bar, kept inside a narrow card.
+        figure.draw(cx, bar.center().x.min(card.rect.x1 - 18.0), bar.y1 + 3.0, 11.0, ink.multiply_alpha(lit));
     }
 
     /// The band's history (the shared lane, honest peaks): its input dim, the gain change from
-    /// the top (a lift from the bottom) at the levels' own scale, its detector dashed when that is
+    /// the top (a lift from the bottom) at the gauge's scale, as the bar beside it, its detector dashed when that is
     /// not its peak, and the threshold as a line to drag.
     fn draw_band_history(&self, cx: &mut DrawCx<'_>, r: Rect, b: usize, stage: &Stage, lit: f32) {
         let theme = cx.theme;
@@ -764,13 +800,13 @@ impl MbView {
             let line = |f: &dyn Fn(&Col) -> f64| history::column_line(&cols, f);
             let input = line(&|c| y(c.high[record::BAND_IN + b]));
             cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.spectrum_pre.multiply_alpha(0.16 * lit), None, &history::close_to(input.clone(), &cols, r.y1));
-            let k = hist_px_per_db(r);
+            let (gt, gs) = gain_span(r);
             if cols.iter().any(|c| c.low[record::BAND_GAIN + b] < -0.05) {
-                let edge = line(&|c| r.y0 + (f64::from(-c.low[record::BAND_GAIN + b].min(0.0)) * k).min(r.height()));
+                let edge = line(&|c| gt + self.gauge.px(c.low[record::BAND_GAIN + b].min(0.0), gs));
                 history::draw_reduction(cx, &cols, &edge, r.y0, 0.5 * r.height());
             }
             if cols.iter().any(|c| c.high[record::BAND_GAIN + b] > 0.05) {
-                let edge = line(&|c| r.y1 - (f64::from(c.high[record::BAND_GAIN + b].max(0.0)) * k).min(r.height()));
+                let edge = line(&|c| gt + gs - self.gauge.px(c.high[record::BAND_GAIN + b].max(0.0), gs));
                 glow_stroke(cx, &edge, 1.6, theme.gain_up.multiply_alpha(lit), theme.gain_up, 2.4);
             }
             // A bypassed band's detector is idle: no line for it.
@@ -813,7 +849,10 @@ impl MbView {
             }
         }
         for (x, t) in [(1209.0, "IN"), (1251.0, "OUT")] {
-            cx.text.draw(cx.scene, t, x, DISPLAY_TOP + 596.0, TextStyle::LABEL.sized(9.0), theme.text_lo, Align::Center);
+            cx.text.draw(cx.scene, t, x, METER_BOTTOM + 4.0, TextStyle::LABEL.sized(9.0), theme.text_lo, Align::Center);
+        }
+        for (r, x) in self.readouts.iter().zip([1209.0, 1251.0]) {
+            r.draw(cx, x, METER_BOTTOM + 18.0, 9.0, theme.text_hi);
         }
     }
 
@@ -882,6 +921,9 @@ impl MbView {
         if let Some(h) = self.rail.help(host) {
             return h;
         }
+        if let Some(h) = self.gauge.help() {
+            return h;
+        }
         match self.hot {
             Some(Hot::Square(b) | Hot::Hist(b, _)) if Self::on(host, &band_id(b, B_BYPASS.id)) => {
                 return Help::default().text(format!("Band {} is bypassed — it passes untouched, so nothing here moves. Its power button gives it its dynamics back.", number(b)));
@@ -893,7 +935,7 @@ impl MbView {
             Some(Hot::Hist(b, line)) => {
                 let s = Self::stage(host, b);
                 let what = if s.detector == Detector::Peak { "the band's peaks" } else { "the band's detector (dashed)" };
-                return Help::default().text("Band history · threshold ").slot(format!("{:.1} dB", s.threshold_db), "−60.0 dB").text(format!(" — where {what} cross the line, it acts; the gain change hangs from the top at the same scale. {}", if line { "Drag the line." } else { "Drag the mint line for the threshold." }));
+                return Help::default().text("Band history · threshold ").slot(format!("{:.1} dB", s.threshold_db), "−60.0 dB").text(format!(" — where {what} cross the line, it acts; the gain change hangs from the top at the bar's scale beside it. {}", if line { "Drag the line." } else { "Drag the mint line for the threshold." }));
             }
             Some(Hot::Quad(_, q)) => return Help::default().text(format!("{} — {}", Quadrant::NAMES[q], quad_words(q))),
             Some(Hot::Det(_, d)) => return Help::default().text(format!("{} — {}", Detector::NAMES[d], det_words(d))),
@@ -1169,6 +1211,11 @@ impl MbView {
             }
             return true;
         }
+        self.place_gauge(host);
+        let covered = self.eq_open && !self.gauge.picker.menu_open();
+        if !covered && !self.session.menu_open() && self.gauge.event(event) {
+            return true;
+        }
         if self.eq_open {
             let in_panel = |p: Point| EQ_PANEL.contains(p);
             let ours = match *event {
@@ -1326,6 +1373,7 @@ impl View for MbView {
 
     fn draw(&mut self, cx: &mut DrawCx<'_>) {
         self.sync_knobs(cx.host);
+        self.place_gauge(cx.host);
         let theme = cx.theme;
         let layout = Self::layout(cx.host);
         let l = lanes(self.grow);
@@ -1354,6 +1402,7 @@ impl View for MbView {
             menu.draw(cx, (theme.text_hi, rail_glyph::CROSS));
         }
         self.key_eq.draw_menu(cx);
+        self.gauge.draw_menu(cx);
         self.session.draw_menu(cx);
     }
 
@@ -1417,6 +1466,25 @@ impl View for MbView {
             }
             moved |= (self.peak[b] - before.0).abs() > 1e-4 || (self.gain[b] - before.1).abs() > 1e-3;
         }
+        // The figures: each band's deepest change since the last frame, held.
+        let recent = self.history.iter().rev().take(((dt * 1000.0 / f64::from(HISTORY_SLICE_MS)).ceil() as usize).max(1));
+        let mut ext = [(0.0f32, 0.0f32); BANDS];
+        for r in recent {
+            for (b, e) in ext.iter_mut().enumerate() {
+                let g = r[record::BAND_GAIN + b];
+                *e = (e.0.min(g), e.1.max(g));
+            }
+        }
+        for (r, e) in self.band_readouts.iter_mut().zip(ext) {
+            r.follow_gain(e.0, e.1, dt as f32);
+            moved |= std::mem::take(&mut r.changed);
+        }
+        for (k, r) in self.readouts.iter_mut().enumerate() {
+            r.follow(self.meters[2 * k].max(self.meters[2 * k + 1]), dt as f32, Readout::level);
+            moved |= std::mem::take(&mut r.changed);
+        }
+        let deepest = self.history.iter().rev().take(1200).flat_map(|r| layout.bands().into_iter().map(|b| r[record::BAND_GAIN + b].abs())).fold(0.0f32, f32::max);
+        moved |= self.gauge.update(deepest, dt as f32);
         let spectrum = self.spectrum.update(&self.shared, dt) | (self.eq_open && self.key_spectrum.update(&self.shared.key_spectrum, f64::from(self.shared.sample_rate.load()), dt));
         let flowing = self.last_fresh.elapsed().as_secs_f32() < 0.25;
         fresh || flowing || moved || grew || spectrum || self.busy() || self.drag.is_some() || self.meters.iter().any(|&m| m > -149.0)

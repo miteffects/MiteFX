@@ -897,6 +897,7 @@ FabFilter's strengths:
   - Mouse wheel adjusts Q or width.
   - Right-click opens a context menu.
   - Multi-select, lasso, group-drag and numeric entry on any value.
+- **Reduction meters (2026-12-26, user: "the gauge should only be tied to the compression level"; "indication of reduction on all meters"):** a gain-reduction display has its own dB scale, never the levels': `mite_ui::widgets::GrGauge`, 6, 12, 24 or 48 dB, or Auto, which fits only the reduction in view. Threshold and input level never move it, and a picked scale stays. Defaults: Comp 24, Gate 48, Limit 12, Multiband 12, DeEss 12 dB. Every reduction meter has dB numbers beside it (ticks alone on Multiband's narrowest cards) and a figure under it (`Readout`: the peak, held 1.5 s); IN and OUT have figures too. A lift counts from the foot. Level scales default to a fixed range as well (Comp and Gate 60, Limit 36 dB), and a picked one is never widened for a deeper threshold: its grip waits at the end of the scale. Both are view settings saved with the session, not parameters.
 - **Floating band panel** next to the selected item, following FabFilter's pattern, with richer content.
 - **Help overlay:** hover any control to see an explanation in the help strip (Nova's `NativeHelp` idea), plus a "?" mode that annotates the whole UI.
 - **Accessibility:** full keyboard navigation and a visible focus ring. AccessKit names every control and reports its value. Colour-blind-safe band colours. Reduce-motion setting.
