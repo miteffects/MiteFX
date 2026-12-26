@@ -1014,8 +1014,12 @@ impl AraState {
             st.playback.clear();
         }
                 // The regions this instance's editor shows: those given to it, and those on the tracks
-        // (region sequences) given to it (REAPER gives the editor its track, not the clips).
-        let mut shown: Vec<u64> = st.editor.iter().copied().chain(model.regions.values().filter(|r| st.sequences.contains(&r.sequence) || st.selected_sequences.contains(&r.sequence)).map(|r| r.id)).collect();
+        // (region sequences) given to it (REAPER gives the editor its track, not the clips). The
+        // track selected in the host counts only for an instance given nothing: REAPER tells
+        // every instance of it, and a window must not turn to another track's clips.
+        let given = !(st.editor.is_empty() && st.sequences.is_empty() && st.playback.is_empty());
+        let tracks = if given { &st.sequences } else { &st.selected_sequences };
+        let mut shown: Vec<u64> = st.editor.iter().copied().chain(model.regions.values().filter(|r| tracks.contains(&r.sequence)).map(|r| r.id)).collect();
         {
             let mut seen = std::collections::HashSet::new();
             shown.retain(|id| seen.insert(*id));

@@ -260,3 +260,42 @@ fn it_levels_the_whole_track_in_reapers_player_and_comes_back_with_the_project()
     let out = song(&mut e, &player, 4 * 48_000, b.len());
     assert!(worst(&out[480..], &b[480..]) < 1e-6);
 }
+
+#[test]
+fn a_track_selected_in_the_host_never_takes_over_another_tracks_window() {
+    // Two tracks with Mite Pitch in one document; the voice is on the second one.
+    let mut host = TestHost::new(mite_ara::factory(&mite_pitch::ara::INFO));
+    let (back, vox) = (line(-12.0), line(-30.0));
+    host.add_clip(Audio { fs: FS, l: back.clone(), r: back.clone() }, c"src-back", c"mod-back", 0.0, 0.0, back.len() as f64 / FS);
+    let first = host.add_track("Back");
+    // (`first` holds nothing; the voice's track comes after the backing one, as in the project.)
+    let track = host.add_track("Vox");
+    let (_, mv, _) = host.add_clip_to(track, Audio { fs: FS, l: vox.clone(), r: vox.clone() }, c"src-vox", c"mod-vox", 0.0, 0.0, vox.len() as f64 / FS);
+    let inst = unsafe { mite_ara::bind(host.dc, 7, 6) };
+    let ext = inst.extension();
+    host.show(ext, track);
+    let doc = inst.document.clone();
+    assert!(doc.wait_reads(Duration::from_secs(10)));
+    let s = session("lev-sel");
+    s.bind_ara(inst);
+    let idle = || {
+        s.sync_ara();
+        assert!(s.wait_idle(Duration::from_secs(30)));
+    };
+    idle();
+    let own = format!("ara:{}", mv as usize);
+    assert_eq!(s.take().expect("shown").id, own);
+    s.set_level(FULL);
+    idle();
+    for other in [host.seq, first, track] {
+        host.select_track(ext, other);
+        idle();
+        assert_eq!(s.take().expect("shown").id, own, "its own clip");
+        assert_eq!(s.level(), FULL, "its own leveling");
+        assert!(s.gain().is_some());
+        assert!(s.others().is_empty(), "no clip of another track");
+    }
+    // Only the voice's track was leveled.
+    let on: Vec<bool> = doc.snapshot().modifications.values().map(|m| level::of_state(&m.state).is_some()).collect();
+    assert_eq!(on.iter().filter(|x| **x).count(), 1);
+}

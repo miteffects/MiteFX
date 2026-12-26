@@ -222,7 +222,7 @@ pub struct TestHost {
     pub dc: ARADocumentControllerRef,
     pub i: ARADocumentControllerInterface,
     ctx: ARAMusicalContextRef,
-    seq: ARARegionSequenceRef,
+    pub seq: ARARegionSequenceRef,
     time: &'static Mutex<SongTime>,
     // Boxed: the host refs point at them.
     #[allow(clippy::vec_box)]
@@ -310,6 +310,20 @@ impl TestHost {
                 let vw = std::ptr::read_unaligned(ext.editorViewInterface);
                 let regs = [rg];
                 let sel = ARAViewSelection { structSize: std::mem::size_of::<ARAViewSelection>(), playbackRegionRefsCount: 1, playbackRegionRefs: regs.as_ptr(), regionSequenceRefsCount: 0, regionSequenceRefs: std::ptr::null(), timeRange: std::ptr::null() };
+                vw.notifySelection.expect("sel")(ext.editorViewRef, &sel);
+            }
+        }
+    }
+
+    /// Tells an instance's editor view that the user selected track `seq` (REAPER tells every
+    /// instance of the document, whichever track it is on).
+    pub fn select_track(&self, ext: *const ARAPlugInExtensionInstance, seq: ARARegionSequenceRef) {
+        let ext = unsafe { std::ptr::read_unaligned(ext) };
+        if !ext.editorViewInterface.is_null() {
+            let seqs = [seq];
+            let sel = ARAViewSelection { structSize: std::mem::size_of::<ARAViewSelection>(), playbackRegionRefsCount: 0, playbackRegionRefs: std::ptr::null(), regionSequenceRefsCount: 1, regionSequenceRefs: seqs.as_ptr(), timeRange: std::ptr::null() };
+            unsafe {
+                let vw = std::ptr::read_unaligned(ext.editorViewInterface);
                 vw.notifySelection.expect("sel")(ext.editorViewRef, &sel);
             }
         }
