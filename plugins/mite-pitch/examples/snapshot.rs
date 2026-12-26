@@ -6,7 +6,7 @@
 //! SNAPSHOT_EMPTY=1: no take. SNAPSHOT_ARA=1: bound to an ARA document (a Rust host) with two
 //! clips on the track, the second being edited, the first faint beside it. SNAPSHOT_F32=file: that
 //! take (raw mono f32, 48 kHz) as it opens, instead of the sung one. SNAPSHOT_PITCH_ZOOM=n: n wheel steps of pitch zoom
-//! (negative: out), the pointer in the middle of the notes.
+//! (negative: out), the pointer in the middle of the notes. SNAPSHOT_LEVEL=n: leveling at n %, its panel open.
 
 #[path = "common/take.rs"]
 mod common;
@@ -75,6 +75,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         s.wait_idle(std::time::Duration::from_secs(30));
         common::play(&mut e, &s, &vec![0.0; 40_000], 0, 512);
     }
+    let leveled = std::env::var("SNAPSHOT_LEVEL").ok().and_then(|v| v.parse::<f32>().ok());
+    if let Some(v) = leveled {
+        s.set_level(mite_dsp::leveler::Settings { amount: v / 100.0, breaths_db: -6.0, ..mite_pitch::level::OFF });
+        s.wait_idle(std::time::Duration::from_secs(30));
+    }
     let shared = Arc::new(PitchShared {
         session: s,
         sample_rate: mite_core::AtomicF32::new(common::FS as f32),
@@ -94,6 +99,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let pos = mite_ui::kurbo::Point::new(500.0, 300.0);
         view.event(&mite_ui::UiEvent::Wheel { pos, lines, mods }, &host);
         view.event(&mite_ui::UiEvent::PointerMove { pos, mods }, &host);
+    }
+    if leveled.is_some() {
+        let pos = view.level_button().center();
+        view.event(&mite_ui::UiEvent::PointerDown { pos, button: mite_ui::MouseButton::Left, mods: mite_ui::Modifiers::default() }, &host);
+        let pos = view.level_slider(mite_pitch::editor::LevelDial::Target).center();
+        view.event(&mite_ui::UiEvent::PointerMove { pos, mods: mite_ui::Modifiers::default() }, &host);
     }
     let image = render_view(&mut view, &host, &theme_obj, scale)?;
     let file = std::io::BufWriter::new(std::fs::File::create(&path)?);

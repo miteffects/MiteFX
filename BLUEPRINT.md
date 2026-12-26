@@ -627,6 +627,20 @@ every key (out of the key: fainter), the pointed key tinted and the playing one 
 the pointer is tinted, each row's middle (in tune) is a dotted line, blobs grow with the rows, and
 notes above or below the view leave a bar at that edge.
 
+**2026-12-26: leveling inside Pitch** (user: Leveler cannot be added to a track that already has
+Pitch; a track holds one ARA plug-in, and an ARA player replays the host's clip, not what the FX
+before it made). `src/level.rs` runs Mite Leveler's engine (§19) on the clips: LEVEL beside the
+waveform lane is Amount (0: off, the default, bit for bit as before), its name opens TARGET,
+DETAIL and BREATHS. The gains come from the take as sung, not from the render: tuning never changes
+them, a note's timing carries them along (`Curve::warped` through the `TimeMap`), the level tool
+stays on top. The audio thread applies them (`Segment::gain`, a new curve glides in over 5 ms), so
+a change renders no note: 15 ms to the audio thread on a 150 s take (`examples/level_bench.rs`).
+The settings are the track's (whichever clip holds them), kept as `level` in each clip's state and
+in a transferred take's, both optional; its undo steps are its own. The lane and the blobs'
+thickness show the level that plays. No phrase edits by hand here (Leveler has them); a note's
+level does that. Fixed with it: a note's edit still waiting for its render was lost when something
+else on the track changed at the same moment.
+
 ### 16. Mite DeNoise. Rival: Acon Digital DeNoise
 
 Spectral noise reduction (user, 2026-11-09: "the functionality of Acon Digital's DeNoise but
@@ -841,7 +855,7 @@ plays with the take's outline and the gain line; each phrase's loudness before a
 the target line, which drags; a phrase drags up and down, double-click is automatic, Alt-click
 splits or joins, Ctrl-click tells breath from voice, Ctrl+Z undoes; dials TARGET, AMOUNT, DETAIL,
 BREATHS. 1.2 ms a frame at 2× on a 4-minute take (`examples/drag_bench.rs`, `preview.rs`).
-Not in it: a real-time mode for hosts without ARA.
+Not in it: a real-time mode for hosts without ARA. A track that has Mite Pitch levels there (§14e).
 
 ## 7. Shared UX system (Claude Design brief)
 

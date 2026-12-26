@@ -14,6 +14,11 @@
 //! in pitch). The piano: drag to scroll in pitch, double-click to show every note.
 //! Ctrl+Z / Ctrl+Shift+Z: undo, redo.
 //!
+//! Leveling (beside the waveform lane; Mite Leveler's engine): LEVEL's slider is how much of the
+//! way every phrase goes to one loudness (0: off); its name opens the target, how finely phrases
+//! are cut and the breaths. The lane then draws what plays and the gain over it, and the blobs'
+//! thickness follows. A double-click on a slider: back to its default (the target: automatic).
+//!
 //! Bound to ARA, the editor shows the whole track: the other clips on it sit in their places on
 //! the song, faint; a click on one makes it the clip being edited (each clip keeps its own undo).
 
@@ -22,9 +27,10 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use mite_core::{BoolSpec, ParamDisplay, ParamScale, ParamSpec};
+use mite_dsp::leveler::{Curve, Settings};
 use mite_dsp::melody::{attack_gain, legato, pitch_offset, Analysis, Note, NoteEdit, ATTACK_SHARP_S, ATTACK_SOFT_S, READING_MOVES, TRANSITION_MAX_MS};
 use mite_ui::kurbo::{Affine, BezPath, Circle, Line, Point, Rect, RoundedRect, Stroke, Vec2};
-use mite_ui::paint::glow_stroke;
+use mite_ui::paint::{glass_panel, glow_stroke};
 use mite_ui::peniko::{Color, Fill};
 use mite_ui::widgets::brand::{draw_mark, draw_title};
 use mite_ui::widgets::dropdown::{Dropdown, DropdownEvent};
@@ -33,6 +39,7 @@ use mite_ui::widgets::rail::draw_glyph;
 use mite_ui::widgets::{Footer, FooterToggle, Help, ToggleGlyph};
 use mite_ui::{Align, DrawCx, Key, Modifiers, MouseButton, ParamHost, TextStyle, ThemeKind, UiEvent, View};
 
+use crate::level;
 use crate::params::BYPASS;
 use crate::session::{OtherClip, Snap, Snapshot, Status};
 use crate::PitchShared;
@@ -57,6 +64,12 @@ const KEYS: Rect = Rect::new(0.0, DISPLAY_TOP + RULER_H, KEYS_W, HELP_TOP - LANE
 const ROLL: Rect = Rect::new(KEYS_W, DISPLAY_TOP + RULER_H, VIEW_W, HELP_TOP - LANE_H);
 /// The waveform lane: what plays, under the notes.
 const LANE: Rect = Rect::new(KEYS_W, HELP_TOP - LANE_H, VIEW_W, HELP_TOP);
+/// Leveling, left of the lane: its name (opens the panel) and the amount.
+const LEVEL_BUTTON: Rect = Rect::new(6.0, HELP_TOP - LANE_H + 7.0, KEYS_W - 6.0, HELP_TOP - LANE_H + 33.0);
+const LEVEL_SLIDER: Rect = Rect::new(15.0, HELP_TOP - LANE_H + 40.0, KEYS_W - 15.0, HELP_TOP - LANE_H + 52.0);
+const LEVEL_PANEL: Rect = Rect::new(8.0, HELP_TOP - LANE_H - 126.0, 268.0, HELP_TOP - LANE_H - 8.0);
+/// The gain line's reach in the lane, dB either way.
+const LEVEL_SPAN_DB: f64 = 24.0;
 const TRANSFER: Rect = Rect::new(16.0, FOOTER_TOP + 14.0, 156.0, FOOTER_TOP + 42.0);
 /// The snap's three buttons, from here, each this wide.
 const SNAP_X: f64 = 176.0;
@@ -213,6 +226,84 @@ enum Hot {
     Loop,
     /// Another clip on the track (ARA), by its playback region: a click edits it.
     Clip(u64),
+    /// The leveling's name (opens its panel), one of its sliders, the panel around them.
+    LevelButton,
+    Level(LevelDial),
+    LevelPanel,
+}
+
+/// The leveling's sliders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LevelDial {
+    Amount,
+    Target,
+    Detail,
+    Breaths,
+}
+
+/// Those in the panel, from the top.
+const LEVEL_ROWS: [LevelDial; 3] = [LevelDial::Target, LevelDial::Detail, LevelDial::Breaths];
+
+impl LevelDial {
+    fn slider(self) -> Rect {
+        match LEVEL_ROWS.iter().position(|&d| d == self) {
+            Some(k) => {
+                let y = LEVEL_PANEL.y0 + 25.0 + 34.0 * k as f64;
+                Rect::new(LEVEL_PANEL.x0 + 86.0, y - 6.0, LEVEL_PANEL.x1 - 20.0, y + 6.0)
+            }
+            None => LEVEL_SLIDER,
+        }
+    }
+
+    fn range(self) -> (f32, f32) {
+        match self {
+            LevelDial::Amount | LevelDial::Detail => (0.0, 1.0),
+            LevelDial::Target => level::TARGET_RANGE,
+            LevelDial::Breaths => level::BREATHS_RANGE,
+        }
+    }
+
+    /// Where `s` puts it (0–1); an automatic target sits at the loudness it takes.
+    fn get(self, s: &Settings, auto_db: Option<f32>) -> f64 {
+        let v = match self {
+            LevelDial::Amount => s.amount,
+            LevelDial::Target => s.target_db.or(auto_db).unwrap_or(level::FALLBACK_DB),
+            LevelDial::Detail => s.detail,
+            LevelDial::Breaths => s.breaths_db,
+        };
+        let (lo, hi) = self.range();
+        f64::from((v - lo) / (hi - lo)).clamp(0.0, 1.0)
+    }
+
+    fn set(self, s: &mut Settings, v: f64) {
+        let (lo, hi) = self.range();
+        let v = lo + (hi - lo) * v.clamp(0.0, 1.0) as f32;
+        match self {
+            LevelDial::Amount => s.amount = v,
+            LevelDial::Target => s.target_db = Some(v),
+            LevelDial::Detail => s.detail = v,
+            // (Within a hair of as recorded: as recorded.)
+            LevelDial::Breaths => s.breaths_db = if v.abs() < 0.3 { 0.0 } else { v },
+        }
+    }
+
+    fn reset(self, s: &mut Settings) {
+        match self {
+            LevelDial::Amount => s.amount = level::OFF.amount,
+            LevelDial::Target => s.target_db = level::OFF.target_db,
+            LevelDial::Detail => s.detail = level::OFF.detail,
+            LevelDial::Breaths => s.breaths_db = level::OFF.breaths_db,
+        }
+    }
+}
+
+/// A leveling slider being dragged: where the pointer was, the value (0–1) and the undo step.
+#[derive(Debug, Clone)]
+struct LevelDrag {
+    dial: LevelDial,
+    x: f64,
+    v: f64,
+    undo: Snapshot,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -291,6 +382,8 @@ pub struct PitchView {
     drag: Option<Drag>,
     box_from: Option<Point>,
     macro_drag: Option<Macro>,
+    level_drag: Option<LevelDrag>,
+    level_open: bool,
     /// The macro sliders' values (0–1), until the selection changes.
     centre: f64,
     drift: f64,
@@ -341,6 +434,8 @@ impl PitchView {
             drag: None,
             box_from: None,
             macro_drag: None,
+            level_drag: None,
+            level_open: false,
             centre: 0.0,
             drift: 0.0,
             time: 0.0,
@@ -403,6 +498,15 @@ impl PitchView {
 
     pub fn time_slider(&self) -> Rect {
         TIME_SLIDER
+    }
+
+    pub fn level_button(&self) -> Rect {
+        LEVEL_BUTTON
+    }
+
+    /// A leveling slider's track (Amount's always there, the others while the panel is open).
+    pub fn level_slider(&self, d: LevelDial) -> Rect {
+        d.slider()
     }
 
     pub fn tool(&self) -> Tool {
@@ -513,6 +617,9 @@ impl PitchView {
     /// The semitone to light on the piano under the pointer: the note's being dragged, else the
     /// hovered note's, else the pointer's row.
     fn pointed_semitone(&self) -> Option<i64> {
+        if self.level_open && self.pointer.is_some_and(|p| LEVEL_PANEL.contains(p)) {
+            return None;
+        }
         let s = &self.shared.session;
         let of = |i: usize| {
             let a = s.analysis()?;
@@ -635,6 +742,16 @@ impl PitchView {
     }
 
     fn hot_at(&self, p: Point) -> Option<Hot> {
+        // The leveling's panel lies over the notes.
+        if self.level_open && LEVEL_PANEL.contains(p) {
+            return Some(LEVEL_ROWS.iter().find(|d| d.slider().inflate(10.0, 10.0).contains(p)).map_or(Hot::LevelPanel, |&d| Hot::Level(d)));
+        }
+        if LEVEL_BUTTON.contains(p) {
+            return Some(Hot::LevelButton);
+        }
+        if LEVEL_SLIDER.inflate(10.0, 6.0).contains(p) {
+            return Some(Hot::Level(LevelDial::Amount));
+        }
         if TRANSFER.contains(p) {
             return Some(Hot::Transfer);
         }
@@ -1065,7 +1182,10 @@ impl PitchView {
         let s = self.shared.session.clone();
         let Some(a) = s.analysis() else { return };
         let edits = s.edits();
-        let loud = a.notes.iter().map(|n| n.db).fold(f64::MIN, f64::max);
+        // The leveling turns each note by the gain at its middle, as it plays.
+        let gain = s.gain();
+        let leveled = |n: &Note, e: &NoteEdit| gain.as_ref().map_or(0.0, |g| gain_db(g, n.start as f64 + e.offset + 0.5 * (n.end - n.start) as f64 * e.stretch));
+        let loud = a.notes.iter().enumerate().map(|(i, n)| n.db + leveled(n, &edits.get(i).copied().unwrap_or_default())).fold(f64::MIN, f64::max);
         cx.begin_clip(&ROLL);
         let (v0, v1) = (self.t0, self.t0 + self.span);
         self.draw_others(cx);
@@ -1102,7 +1222,7 @@ impl PitchView {
                 cx.scene.stroke(&Stroke::new(1.0).with_dashes(0.0, [3.0, 3.0]), Affine::IDENTITY, accent.multiply_alpha(0.35), None, &RoundedRect::from_rect(ghost, ghost.height() / 2.0));
             }
             // Thickness by level (as edited): the loudest note full, 30 dB under it half.
-            let k = (0.5 + 0.5 * ((n.db + e.gain_db - loud + 30.0) / 30.0).clamp(0.0, 1.0)) * r.height() / 2.0;
+            let k = (0.5 + 0.5 * ((n.db + e.gain_db + leveled(n, &e) - loud + 30.0) / 30.0).clamp(0.0, 1.0)) * r.height() / 2.0;
             let body = Rect::new(r.x0, r.center().y - k, r.x1, r.center().y + k);
             let rr = RoundedRect::from_rect(body, body.height() / 2.0);
             cx.scene.fill(Fill::NonZero, Affine::IDENTITY, accent.multiply_alpha(if sel { 0.55 } else if hot { 0.42 } else { 0.28 }), None, &rr);
@@ -1271,7 +1391,7 @@ impl PitchView {
 
     /// One take's waveform in the lane: `peaks` of a take starting `shift` s after the shown one,
     /// over its samples `from..to`.
-    fn draw_peaks(&self, cx: &mut DrawCx<'_>, peaks: &[(f32, f32)], fs: f64, shift: f64, (from, to): (usize, usize), ink: Color) {
+    fn draw_peaks(&self, cx: &mut DrawCx<'_>, peaks: &[(f32, f32)], (fs, shift): (f64, f64), (from, to): (usize, usize), gain: Option<&Curve>, ink: Color) {
         if peaks.is_empty() {
             return;
         }
@@ -1294,6 +1414,9 @@ impl PitchView {
             let centre = (self.t_of(x + 0.5) - shift) * per_s;
             let (a, b) = (((centre - reach).max(0.0) as usize).max(lo_k), ((centre + reach).max(0.0) as usize + 1).min(hi_k));
             let (lo, hi) = peaks.get(a.min(b)..b).unwrap_or(&[]).iter().fold((0.0f32, 0.0f32), |(l, h), p| (l.min(p.0), h.max(p.1)));
+            // (The peaks are the notes' render: leveled here, as the audio thread does.)
+            let g = gain.map_or(1.0, |g| g.at(centre.max(0.0) * crate::session::PEAK_HOP as f64));
+            let (lo, hi) = (lo * g, hi * g);
             let p = Point::new(x, mid - f64::from(hi.clamp(0.0, 1.0)) * half);
             if c == 0 {
                 top.move_to(p);
@@ -1319,17 +1442,128 @@ impl PitchView {
         let Some(t) = s.take() else { return };
         cx.begin_clip(&LANE);
         for o in s.others().iter() {
-            self.draw_peaks(cx, &o.peaks, o.analysis.fs, self.shift_of(o), (o.from, o.to), theme.text_mid.multiply_alpha(0.3));
+            self.draw_peaks(cx, &o.peaks, (o.analysis.fs, self.shift_of(o)), (o.from, o.to), o.gain.as_deref(), theme.text_mid.multiply_alpha(0.3));
         }
         let peaks = s.peaks();
         let range = s.clip().unwrap_or((0, t.len));
-        self.draw_peaks(cx, &peaks, t.sample_rate, 0.0, range, theme.accent.multiply_alpha(0.45));
+        self.draw_peaks(cx, &peaks, (t.sample_rate, 0.0), range, s.gain().as_deref(), theme.accent.multiply_alpha(0.45));
+        // The gain over it: up is louder, the faint line as recorded.
+        for (gain, fs, shift, (from, to), ink) in s.others().iter().filter_map(|o| Some((o.gain.clone()?, o.analysis.fs, self.shift_of(o), (o.from, o.to), theme.text_mid.multiply_alpha(0.5)))).chain(s.gain().map(|g| (g, t.sample_rate, 0.0, range, theme.text_strong.multiply_alpha(0.85)))) {
+            let x0 = self.x_of(shift + from as f64 / fs).max(LANE.x0);
+            let x1 = self.x_of(shift + to as f64 / fs).min(LANE.x1);
+            if x1 <= x0 {
+                continue;
+            }
+            let mid = LANE.center().y;
+            cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, theme.text_mid.multiply_alpha(0.25), None, &Line::new((x0, mid), (x1, mid)));
+            let mut path = BezPath::new();
+            for k in 0..=((x1 - x0) / 2.0).ceil() as usize {
+                let x = (x0 + 2.0 * k as f64).min(x1);
+                let db = gain_db(&gain, (self.t_of(x) - shift) * fs).clamp(-LEVEL_SPAN_DB, LEVEL_SPAN_DB);
+                let p = Point::new(x, mid - db / LEVEL_SPAN_DB * (LANE.height() / 2.0 - 4.0));
+                if k == 0 {
+                    path.move_to(p);
+                } else {
+                    path.line_to(p);
+                }
+            }
+            cx.scene.stroke(&Stroke::new(1.4), Affine::IDENTITY, ink, None, &path);
+        }
         cx.end_clip();
                 if let Some(at) = self.playing_at() {
             if (self.t0..=self.t0 + self.span).contains(&at) {
                 let x = self.x_of(at);
                 cx.scene.stroke(&Stroke::new(1.4), Affine::IDENTITY, theme.text_hi, None, &Line::new((x, LANE.y0), (x, LANE.y1)));
             }
+        }
+    }
+
+    /// The leveling's name and amount beside the lane, and its panel when open.
+    fn draw_level(&self, cx: &mut DrawCx<'_>) {
+        let theme = cx.theme;
+        let accent = theme.accent;
+        let s = &self.shared.session;
+        let (set, auto_db) = (s.level(), s.level_auto_db());
+        let on = level::active(&set);
+        let hot = self.hot == Some(Hot::LevelButton);
+        let rr = RoundedRect::from_rect(LEVEL_BUTTON, 7.0);
+        if self.level_open {
+            cx.scene.fill(Fill::NonZero, Affine::IDENTITY, accent.multiply_alpha(0.16), None, &rr);
+            cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, accent.multiply_alpha(0.6), None, &rr);
+        } else if hot {
+            cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.panel_control, None, &rr);
+        }
+        let ink = if on || self.level_open { accent } else if hot { theme.text_hi } else { theme.text_mid };
+        let c = LEVEL_BUTTON.center();
+        cx.text.draw(cx.scene, "LEVEL", LEVEL_BUTTON.x0 + 9.0, c.y - 6.0, TextStyle::LABEL.sized(10.0), ink, Align::Left);
+        // Up: the panel opens above.
+        let (x, d) = (LEVEL_BUTTON.x1 - 13.0, if self.level_open { -2.0 } else { 2.0 });
+        let mut chevron = BezPath::new();
+        chevron.move_to((x - 4.0, c.y + d));
+        chevron.line_to((x, c.y - d));
+        chevron.line_to((x + 4.0, c.y + d));
+        cx.scene.stroke(&Stroke::new(1.5), Affine::IDENTITY, ink, None, &chevron);
+        self.draw_level_slider(cx, LevelDial::Amount, &set, auto_db);
+        if !self.level_open {
+            return;
+        }
+        if theme.shadows {
+            cx.scene.draw_blurred_rounded_rect(Affine::translate((0.0, 8.0)), LEVEL_PANEL, Color::from_rgba8(0, 0, 0, 150), 8.0, 14.0);
+        }
+        glass_panel(cx, RoundedRect::from_rect(LEVEL_PANEL, 8.0), theme.blur_menu);
+        for (d, name) in LEVEL_ROWS.into_iter().zip(["TARGET", "DETAIL", "BREATHS"]) {
+            let r = d.slider();
+            let hot = self.level_hot(d);
+            cx.text.draw(cx.scene, name, LEVEL_PANEL.x0 + 16.0, r.center().y - 6.0, TextStyle::LABEL.sized(10.0), if hot { theme.text_hi } else { theme.text_mid }, Align::Left);
+            self.draw_level_slider(cx, d, &set, auto_db);
+        }
+    }
+
+    fn level_hot(&self, d: LevelDial) -> bool {
+        self.hot == Some(Hot::Level(d)) || self.level_drag.as_ref().is_some_and(|l| l.dial == d)
+    }
+
+    fn draw_level_slider(&self, cx: &mut DrawCx<'_>, d: LevelDial, set: &Settings, auto_db: Option<f32>) {
+        let theme = cx.theme;
+        let r = d.slider();
+        let hot = self.level_hot(d);
+        let v = d.get(set, auto_db);
+        // Filled from where it does nothing (the target: a place, no fill).
+        let zero = match d {
+            LevelDial::Amount | LevelDial::Detail => Some(0.0),
+            LevelDial::Breaths => Some(d.get(&level::OFF, None)),
+            LevelDial::Target => None,
+        };
+        let y = r.center().y;
+        let bar = |a: f64, b: f64| RoundedRect::from_rect(Rect::new(r.x0 + a.min(b) * r.width(), y - 2.0, r.x0 + a.max(b) * r.width(), y + 2.0), 2.0);
+        cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.grid_major, None, &bar(0.0, 1.0));
+        if let Some(z) = zero.filter(|z| (z - v).abs() > 1e-6) {
+            cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.accent, None, &bar(z, v));
+        }
+        let by_hand = match d {
+            LevelDial::Target => set.target_db.is_some(),
+            _ => zero.is_some_and(|z| (z - v).abs() > 1e-6),
+        };
+        let knob = Circle::new((r.x0 + v * r.width(), y), if hot { 7.0 } else { 6.0 });
+        cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.knob_disc, None, &knob);
+        cx.scene.stroke(&Stroke::new(1.2), Affine::IDENTITY, if by_hand || hot { theme.accent } else { theme.knob_disc_border }, None, &knob);
+    }
+
+    fn level_help(&self, d: LevelDial) -> Help {
+        let s = &self.shared.session;
+        let set = s.level();
+        match d {
+            LevelDial::Amount => Help::default().text("Level ").slot(format!("{:.0} %", set.amount * 100.0), "100 %").text(if level::active(&set) { " — every phrase toward one loudness, by this much; double-click: off" } else { " — bring every phrase toward one loudness (0: off)" }),
+            LevelDial::Target => {
+                let h = Help::default().text("Target ");
+                match (set.target_db, s.level_auto_db()) {
+                    (Some(t), _) => h.slot(format!("{t:.1} LUFS"), "−48.0 LUFS").text(" — where every phrase goes; double-click: the loudness the track already has"),
+                    (None, Some(t)) => h.slot(format!("{t:.1} LUFS"), "−48.0 LUFS").text(" — automatic: the loudness the track already has; drag to set it"),
+                    (None, None) => h.text("— automatic: the loudness the track already has; drag to set it"),
+                }
+            }
+            LevelDial::Detail => Help::default().text("Detail ").slot(format!("{:.0} %", set.detail * 100.0), "100 %").text(" — whole lines at the left, single words at the right"),
+            LevelDial::Breaths => Help::default().text("Breaths ").slot(format!("{:+.1} dB", set.breaths_db), "−40.0 dB").text(" — against as recorded; double-click: as recorded"),
         }
     }
 
@@ -1465,7 +1699,13 @@ impl PitchView {
                                 return what.text(if self.drag.is_some() || matches!(self.tool, Tool::Split | Tool::Transition | Tool::Reading) { "" } else { " — Shift: fine" });
             }
         }
+        if let Some(l) = &self.level_drag {
+            return self.level_help(l.dial);
+        }
         match self.hot {
+            Some(Hot::Level(d)) => self.level_help(d),
+            Some(Hot::LevelButton) => Help::default().text("Leveling — evens out the phrases of the whole track before anything you do by hand; click: its target, detail and breaths"),
+            Some(Hot::LevelPanel) => Help::default().text("Leveling — for every clip on this track"),
                         Some(Hot::Seam(_)) => Help::default().text("Click to join these two notes"),
             Some(Hot::Ruler) => Help::default().text("Click: the play cursor here; drag: a loop range"),
             Some(Hot::Keys) => Help::default().text("Drag or wheel: scroll in pitch; Ctrl+wheel: zoom in pitch; double-click: show every note"),
@@ -1658,6 +1898,8 @@ impl PitchView {
                 let Some(now) = self.snapshot() else { return true };
                 let from = if redo { self.redo.pop() } else { self.undo.pop() };
                 if let Some(snap) = from {
+                    // A step of the leveling: its way back holds the leveling too.
+                    let now = Snapshot { level: snap.level.map(|_| session.level()), ..now };
                     if redo {
                         self.undo.push(now);
                     } else {
@@ -1679,6 +1921,10 @@ impl PitchView {
                 self.toggle_loop();
                 true
             }
+            UiEvent::KeyDown { key: Key::Escape, .. } if self.level_open => {
+                self.level_open = false;
+                true
+            }
             UiEvent::KeyDown { key: Key::Escape, .. } => {
                 self.selected.clear();
                 true
@@ -1691,6 +1937,16 @@ impl PitchView {
                 self.pointer = Some(pos);
                 if self.drag.is_some() {
                     self.drag_to(pos, mods);
+                    return true;
+                }
+                if let Some(mut l) = self.level_drag.take() {
+                    let fine = if mods.shift { FINE } else { 1.0 };
+                    l.v += (pos.x - l.x) / l.dial.slider().width() * fine;
+                    l.x = pos.x;
+                    let mut set = session.level();
+                    l.dial.set(&mut set, l.v);
+                    session.set_level(set);
+                    self.level_drag = Some(l);
                     return true;
                 }
                 if let Some((y, from)) = self.keys_from {
@@ -1710,7 +1966,33 @@ impl PitchView {
                 self.hot = None;
                 true
             }
+            // Off the open panel (and what belongs to it): it closes, nothing else.
+            UiEvent::PointerDown { pos, button: MouseButton::Left, .. } if self.level_open && !matches!(self.hot_at(pos), Some(Hot::Level(_) | Hot::LevelButton | Hot::LevelPanel)) => {
+                self.level_open = false;
+                self.hot = self.hot_at(pos);
+                true
+            }
             UiEvent::PointerDown { pos, button: MouseButton::Left, mods } => match self.hot_at(pos) {
+                Some(Hot::LevelButton) => {
+                    self.level_open = !self.level_open;
+                    true
+                }
+                Some(Hot::LevelPanel) => true,
+                Some(Hot::Level(dial)) => {
+                    let Some(now) = self.snapshot() else { return true };
+                    let mut set = session.level();
+                    let r = dial.slider();
+                    let at = dial.get(&set, session.level_auto_db());
+                    let undo = Snapshot { level: Some(set), ..now };
+                    // On the knob: dragged from where it is; beside it: it comes to the pointer.
+                    let v = if (pos.x - (r.x0 + at * r.width())).abs() <= 7.0 { at } else { ((pos.x - r.x0) / r.width()).clamp(0.0, 1.0) };
+                    if v != at {
+                        dial.set(&mut set, v);
+                        session.set_level(set);
+                    }
+                    self.level_drag = Some(LevelDrag { dial, x: pos.x, v, undo });
+                    true
+                }
                                 Some(Hot::Transfer) => {
                     // Bound to ARA the host gives the audio: nothing to record.
                     if session.ara().is_none() {
@@ -1830,6 +2112,13 @@ impl PitchView {
                 None => false,
             },
                         UiEvent::PointerUp { pos, button: MouseButton::Left, .. } => {
+                if let Some(l) = self.level_drag.take() {
+                    if l.undo.level != Some(session.level()) {
+                        self.push_undo(l.undo);
+                    }
+                    self.hot = self.hot_at(pos);
+                    return true;
+                }
                 if self.keys_from.take().is_some() {
                     self.hot = self.hot_at(pos);
                     return true;
@@ -1878,6 +2167,17 @@ impl PitchView {
                 false
             }
             UiEvent::DoubleClick { pos, mods } => match self.hot_at(pos) {
+                Some(Hot::Level(dial)) => {
+                    // (The first click may have moved it: one step back to before that.)
+                    let undo = self.level_drag.take().map(|l| l.undo).or_else(|| self.snapshot().map(|n| Snapshot { level: Some(session.level()), ..n }));
+                    let mut set = session.level();
+                    dial.reset(&mut set);
+                    session.set_level(set);
+                    if let Some(u) = undo.filter(|u| u.level != Some(set)) {
+                        self.push_undo(u);
+                    }
+                    true
+                }
                 Some(Hot::Keys) => {
                     self.keys_from = None;
                     self.show_every_pitch();
@@ -1935,7 +2235,7 @@ impl PitchView {
                 }
                 _ => false,
             },
-            UiEvent::Wheel { pos, lines, mods } if ROLL.contains(pos) || RULER.contains(pos) || KEYS.contains(pos) || LANE.contains(pos) => {
+            UiEvent::Wheel { pos, lines, mods } if (ROLL.contains(pos) || RULER.contains(pos) || KEYS.contains(pos) || LANE.contains(pos)) && !(self.level_open && LEVEL_PANEL.contains(pos)) => {
                 // As REAPER's arrange view (user, 2026-11-26): the wheel zooms in time around the
                 // pointer, Alt+wheel scrolls in time, Ctrl+wheel zooms in pitch around the pointer,
                 // Shift or Ctrl+Alt+wheel (or over the keys) scrolls in pitch.
@@ -1961,6 +2261,11 @@ impl PitchView {
             _ => false,
         }
     }
+}
+
+/// The gain at sample `pos` of a take's render, dB.
+fn gain_db(gain: &Curve, pos: f64) -> f64 {
+    20.0 * f64::from(gain.at(pos).max(1e-6)).log10()
 }
 
 /// `text` cut to fit `width` (an ellipsis when cut); each step drops a character of the text, so
@@ -2000,6 +2305,7 @@ impl View for PitchView {
         self.footer.draw_frame(cx);
         self.footer.draw_controls(cx);
         self.draw_footer_controls(cx);
+        self.draw_level(cx);
         if let Some(menu) = &self.key_menu {
             let accent = cx.theme.accent;
             menu.draw(cx, accent, |_, _, _, _| {});
@@ -2045,6 +2351,7 @@ impl View for PitchView {
             self.selected.clear();
             self.drag = None;
             self.macro_drag = None;
+            self.level_drag = None;
             self.box_from = None;
             self.take_seen = now;
         } else if let (Some((_, old_s)), Some((_, new_s))) = (&self.take_seen, &now) {

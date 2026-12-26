@@ -12,6 +12,7 @@ pub mod ara;
 pub mod dsp;
 pub mod editor;
 pub mod grid;
+pub mod level;
 pub mod params;
 pub mod presets;
 pub mod session;

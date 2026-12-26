@@ -699,3 +699,70 @@ fn the_piano_scrolls_and_shows_every_note() {
     }
     settle(&shared);
 }
+
+#[test]
+fn leveling_beside_the_lane_with_its_panel_and_undo() {
+    use mite_pitch::editor::LevelDial;
+    use mite_pitch::level::OFF;
+    let (mut view, host, shared) = ready("ed-level");
+    let s = shared.session.clone();
+    // The amount, dragged along its slider.
+    let r = view.level_slider(LevelDial::Amount);
+    let at = |r: mite_ui::kurbo::Rect, v: f64| Point::new(r.x0 + v * r.width(), r.center().y);
+    drag(&mut view, &host, at(r, 0.0), at(r, 0.8), MODS);
+    settle(&shared);
+    assert!((s.level().amount - 0.8).abs() < 1e-3, "{:?}", s.level());
+    assert!(s.gain().is_some());
+    draw(&mut view, &host);
+    // The panel: closed, its place is the notes'; open, its sliders work.
+    let t = view.level_slider(LevelDial::Target);
+    drag(&mut view, &host, at(t, 0.2), at(t, 0.5), MODS);
+    assert_eq!(s.level().target_db, None, "closed, there is no slider there");
+    let button = view.level_button().center();
+    click(&mut view, &host, button, MODS);
+    drag(&mut view, &host, at(t, 0.2), at(t, 0.5), MODS);
+    settle(&shared);
+    assert!((s.level().target_db.expect("by hand") + 27.0).abs() < 0.1, "{:?}", s.level());
+    draw(&mut view, &host);
+    // Double-click: automatic again. Undo steps back through each.
+    view.event(&UiEvent::DoubleClick { pos: at(t, 0.5), mods: MODS }, &host);
+    assert_eq!(s.level().target_db, None);
+    let undo = UiEvent::KeyDown { key: Key::Character('z'), mods: Modifiers { ctrl: true, ..MODS } };
+    view.event(&undo, &host);
+    assert!(s.level().target_db.is_some());
+    view.event(&undo, &host);
+    assert_eq!(s.level().target_db, None);
+    view.event(&undo, &host);
+    assert_eq!(s.level(), OFF);
+    view.event(&UiEvent::KeyDown { key: Key::Character('z'), mods: Modifiers { ctrl: true, shift: true, ..MODS } }, &host);
+    assert!((s.level().amount - 0.8).abs() < 1e-3);
+    // A click off the panel closes it and does nothing else.
+    let cue = view.cue_s();
+    click(&mut view, &host, Point::new(900.0, 120.0), MODS);
+    assert_eq!(view.cue_s(), cue);
+    drag(&mut view, &host, at(t, 0.2), at(t, 0.5), MODS);
+    assert_eq!(s.level().target_db, None);
+}
+
+#[test]
+fn undoing_a_note_leaves_the_leveling_alone() {
+    use mite_pitch::editor::LevelDial;
+    let (mut view, host, shared) = ready("ed-level-undo");
+    let s = shared.session.clone();
+    let n = view.note_rect(0).expect("a note").center();
+    let to = Point::new(n.x, view.y_of(view.cents_of(n.y) + 200.0));
+    drag(&mut view, &host, n, to, MODS);
+    settle(&shared);
+    let edits = s.edits();
+    assert!(edits[0].shift_cents != 0.0);
+    let r = view.level_slider(LevelDial::Amount);
+    drag(&mut view, &host, Point::new(r.x0, r.center().y), Point::new(r.x1, r.center().y), MODS);
+    let undo = UiEvent::KeyDown { key: Key::Character('z'), mods: Modifiers { ctrl: true, ..MODS } };
+    view.event(&undo, &host);
+    assert_eq!(s.level().amount, 0.0);
+    assert_eq!(s.edits(), edits, "the leveling's step only");
+    s.set_level(mite_dsp::leveler::Settings { amount: 0.5, ..s.level() });
+    view.event(&undo, &host);
+    assert_eq!(s.edits()[0].shift_cents, 0.0);
+    assert_eq!(s.level().amount, 0.5);
+}

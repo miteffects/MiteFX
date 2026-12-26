@@ -135,6 +135,11 @@ impl Curve {
         a + (b - a) * (p - i as f64) as f32
     }
 
+    /// The curve on another time: `len` samples, each at the gain of sample `from(sample)` here.
+    pub fn warped(&self, len: usize, from: impl Fn(f64) -> f64) -> Self {
+        Self { gain: (0..len / Self::HOP + 2).map(|i| self.at(from((i * Self::HOP) as f64))).collect() }
+    }
+
     /// Through `knots` (sample, dB), easing from each to the next.
     fn new(knots: &[(f64, f32)], len: usize) -> Self {
         let mut k = 0;

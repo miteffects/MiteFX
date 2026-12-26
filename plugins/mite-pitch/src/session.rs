@@ -10,6 +10,8 @@ use std::sync::{Arc, Mutex, Weak};
 
 use mite_core::Handover;
 use crate::grid::Grid;
+use crate::level;
+use mite_dsp::leveler::{self, Curve, Settings};
 use mite_dsp::resample::SincTable;
 use mite_dsp::melody::{affected, analyse, detect_key, render, render_range, Analysis, NoteEdit};
 
@@ -115,6 +117,8 @@ pub struct Segment {
     pub audio: Arc<Vec<f32>>,
     pub rate: f64,
     pub sinc: Option<Arc<SincTable>>,
+    /// The leveling: the gain of each of `audio`'s samples (`None`: as it is).
+    pub gain: Option<Arc<Curve>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -146,6 +150,8 @@ pub struct OtherClip {
     pub edits: Vec<NoteEdit>,
     /// Its rendered waveform (see [`State::peaks`]).
     pub peaks: Arc<Vec<(f32, f32)>>,
+    /// Its leveling, as [`Segment::gain`].
+    pub gain: Option<Arc<Curve>>,
 }
 
 /// A waveform: the lowest and highest sample in each [`PEAK_HOP`].
@@ -203,6 +209,9 @@ impl Scale {
 /// What undo keeps: the notes' bounds, the readings moved by hand and the edits.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Snapshot {
+    /// Only in a step that changed the leveling, which is the whole track's: undoing a note's
+    /// edit leaves it alone.
+    pub level: Option<Settings>,
     pub bounds: Vec<(usize, usize)>,
     pub fixes: Vec<(usize, usize, f64)>,
     pub edits: Vec<NoteEdit>,
@@ -225,6 +234,13 @@ pub struct State {
     pub pick: Option<u64>,
     /// The song's bars and beats from the host's ARA musical context.
     pub ara_grid: Option<Arc<Grid>>,
+    /// The leveling: the track's settings, those set here that the worker has yet to take, the
+    /// loudness the track has as sung (the automatic target; known while leveling is on) and the
+    /// current take's gains ([`Segment::gain`]).
+    pub level: Settings,
+    level_wanted: Option<Settings>,
+    pub level_auto_db: Option<f32>,
+    pub gain: Option<Arc<Curve>>,
 }
 
 enum Job {
@@ -236,6 +252,8 @@ enum Job {
         Render(Option<usize>),
     /// Look at the ARA document now.
     Sync,
+    /// The leveling changed ([`State::level_wanted`]): new gains, no note rendered again.
+    Level,
 }
 
 pub struct Session {
@@ -310,6 +328,10 @@ impl Session {
                 others: Arc::new(Vec::new()),
                 pick: None,
                 ara_grid: None,
+                level: level::OFF,
+                level_wanted: None,
+                level_auto_db: None,
+                gain: None,
             }),
             renders: Handover::new(),
             records: Handover::new(),
@@ -596,11 +618,43 @@ impl Session {
     pub fn snapshot(&self) -> Option<Snapshot> {
         let st = self.lock();
         let a = st.analysis.as_ref()?;
-        Some(Snapshot { bounds: a.bounds(), fixes: a.fixes.clone(), edits: st.edits.clone() })
+        Some(Snapshot { level: None, bounds: a.bounds(), fixes: a.fixes.clone(), edits: st.edits.clone() })
+    }
+
+    /// The leveling as set: the track's (bound to ARA) or the take's.
+    pub fn level(&self) -> Settings {
+        self.lock().level
+    }
+
+    pub fn set_level(&self, level: Settings) {
+        {
+            let mut st = self.lock();
+            if st.level == level {
+                return;
+            }
+            st.level = level;
+            st.level_wanted = Some(level);
+        }
+        self.version.fetch_add(1, Ordering::AcqRel);
+        self.send(Job::Level);
+    }
+
+    /// The automatic target, LUFS: the loudness the track has as sung (known while leveling is on).
+    pub fn level_auto_db(&self) -> Option<f32> {
+        self.lock().level_auto_db
+    }
+
+    /// The current take's gains on the time of its render (`None`: as it is).
+    pub fn gain(&self) -> Option<Arc<Curve>> {
+        self.lock().gain.clone()
     }
 
     /// Back to a snapshot: the notes rebuilt if they were split or merged since, the edits.
     pub fn restore(&self, snap: &Snapshot) {
+        if let Some(l) = snap.level {
+            self.set_level(l);
+            return;
+        }
         {
             let mut st = self.lock();
             let (Some(a), Some(x)) = (st.analysis.clone(), st.audio.clone()) else { return };
@@ -745,7 +799,11 @@ impl Session {
             Snap::Scale => 1,
             Snap::Off => 2,
         };
-        Some(serde_json::json!({"id": t.id, "start": t.start, "fs": t.sample_rate, "len": t.len, "edits": edits, "bounds": bounds, "fixes": fixes, "key": sc.tonic, "minor": sc.minor, "snap": snap}).to_string())
+        let mut v = serde_json::json!({"id": t.id, "start": t.start, "fs": t.sample_rate, "len": t.len, "edits": edits, "bounds": bounds, "fixes": fixes, "key": sc.tonic, "minor": sc.minor, "snap": snap});
+        if st.level != level::OFF {
+            v["level"] = level::to_value(&st.level);
+        }
+        Some(v.to_string())
     }
 
     /// Restores what [`Self::to_json`] kept: the take is read back and analysed on the worker.
@@ -789,10 +847,11 @@ impl Session {
         };
         let scale = Scale { tonic: v["key"].as_u64().unwrap_or(0) as usize % 12, minor: v["minor"].as_bool().unwrap_or(false), snap };
         self.lock().scale = scale;
+        self.set_level(level::from_value(&v["level"]).unwrap_or(level::OFF));
         let info = TakeInfo { id: id.to_owned(), start, sample_rate: fs, len: len as usize };
         if self.lock().take.as_ref() == Some(&info) {
             match bounds {
-                Some(b) => self.restore(&Snapshot { bounds: b, fixes, edits }),
+                Some(b) => self.restore(&Snapshot { level: None, bounds: b, fixes, edits }),
                 None => self.set_edits(edits),
             }
             return;
@@ -906,6 +965,8 @@ struct ModCache {
     edits: Vec<NoteEdit>,
     scale: Scale,
     render: Arc<Vec<f32>>,
+    /// The leveling its state holds (the track's is whichever clip has one).
+    level: Option<Settings>,
     state: String,
 }
 
@@ -920,8 +981,11 @@ struct AraState {
     current: Option<(u64, u64, i64)>,
     /// The host's selection as last seen (a change drops the editor's pick).
     selection_seen: Vec<u64>,
-    /// The other clips as last published: (region, modification state, from, to, song start bits).
-    others_key: Vec<(u64, String, usize, usize, u64)>,
+    /// The other clips as last published: (region, modification state, from, to, song start bits,
+    /// its gains).
+    others_key: Vec<(u64, String, usize, usize, u64, Option<usize>)>,
+    /// The leveling: each clip's gains and what they came from (the tracks where it is on).
+    gains: std::collections::HashMap<u64, (level::Key, Arc<Curve>)>,
     /// The waveform of each modification's render (by the render it came from).
     peaks: std::collections::HashMap<u64, (Arc<Vec<f32>>, Peaks)>,
     /// The regions this instance plays: (modification, timeline start and length in the host's
@@ -973,6 +1037,8 @@ impl AraState {
         wanted.dedup();
         let mut changed = false;
         let mut pending = false;
+        // The clips worked out afresh from the document.
+        let mut renewed: Vec<u64> = Vec::new();
         for &m in &wanted {
             let (Some(md), true) = (model.modifications.get(&m), true) else { continue };
             let Some(src) = model.sources.get(&md.source) else { continue };
@@ -1007,15 +1073,18 @@ impl AraState {
                             s.renders_made.fetch_add(1, Ordering::AcqRel);
                             Arc::new(rerender(&audio, &a, &edits, old))
                         };
-                        ModCache { audio: audio.clone(), analysis: Arc::new(a), edits, scale, render: r, state: md.state.clone() }
+                        ModCache { audio: audio.clone(), analysis: Arc::new(a), edits, scale, render: r, level: level::of_state(&md.state), state: md.state.clone() }
                     }
                 };
                 self.mods.insert(m, entry);
+                renewed.push(m);
                 changed = true;
             }
         }
         self.mods.retain(|m, _| model.modifications.contains_key(m));
         self.sources.retain(|id, _| model.sources.contains_key(id));
+        // The gains (kept apart from `changed`: they replace nothing being edited).
+        let relevel = self.level(s, &inst, &model, current_region.as_ref());
         // Where each played region sits.
         // The timeline counts the host's samples; the clip, its own (they differ when the clip's
         // file has another rate than the project).
@@ -1061,9 +1130,10 @@ impl AraState {
         let fs_of = |r: &mite_ara::PlaybackRegion| model.modifications.get(&r.modification).and_then(|m| model.sources.get(&m.source)).map(|s| s.sample_rate);
         let others: Vec<(&mite_ara::PlaybackRegion, f64)> = shown.iter().filter(|id| current.is_none_or(|c| c.0 != **id)).filter_map(|id| model.regions.get(id)).filter_map(|r| Some((r, fs_of(r)?))).filter(|(r, _)| self.mods.contains_key(&r.modification)).collect();
         let span = |r: &mite_ara::PlaybackRegion, fs: f64| ((r.start_in_modification * fs).round().max(0.0) as usize, ((r.start_in_modification + r.duration_in_modification) * fs).round().max(0.0) as usize);
-        let key: Vec<(u64, String, usize, usize, u64)> = others.iter().map(|(r, fs)| {
+        let gain_of = |m: u64| self.gains.get(&m).map(|g| g.1.clone());
+        let key: Vec<(u64, String, usize, usize, u64, Option<usize>)> = others.iter().map(|(r, fs)| {
             let (from, to) = span(r, *fs);
-            (r.id, self.mods[&r.modification].state.clone(), from, to, (r.start_in_playback - r.start_in_modification).to_bits())
+            (r.id, self.mods[&r.modification].state.clone(), from, to, (r.start_in_playback - r.start_in_modification).to_bits(), gain_of(r.modification).map(|g| Arc::as_ptr(&g) as usize))
         }).collect();
         if key != self.others_key {
             let list: Vec<OtherClip> = others.iter().map(|(r, fs)| {
@@ -1077,7 +1147,7 @@ impl AraState {
                     }
                 };
                 let (from, to) = span(r, *fs);
-                OtherClip { region: r.id, song_s: r.start_in_playback - r.start_in_modification, from, to, analysis: c.analysis.clone(), edits: c.edits.clone(), peaks }
+                OtherClip { region: r.id, song_s: r.start_in_playback - r.start_in_modification, from, to, analysis: c.analysis.clone(), edits: c.edits.clone(), peaks, gain: gain_of(r.modification) }
             }).collect();
             self.peaks.retain(|m, _| model.modifications.contains_key(m));
             self.others_key = key;
@@ -1102,10 +1172,14 @@ impl AraState {
                     }
                     stl.take = Some(TakeInfo { id: format!("ara:{m}"), start, sample_rate: fs, len: c.audio.len() });
                     stl.clip = clip;
-                    stl.audio = Some(c.audio.clone());
-                    stl.analysis = Some(c.analysis.clone());
-                    stl.edits = c.edits.clone();
-                    stl.scale = c.scale;
+                    // Only when the clip itself is new: an edit just made here waits in the state
+                    // for its render, and what changed elsewhere on the track must not undo it.
+                    if self.current.is_none_or(|o| o.1 != m) || renewed.contains(&m) || stl.analysis.is_none() {
+                        stl.audio = Some(c.audio.clone());
+                        stl.analysis = Some(c.analysis.clone());
+                        stl.edits = c.edits.clone();
+                        stl.scale = c.scale;
+                    }
                     stl.status = Status::Ready;
                     drop(stl);
                     self.current = current;
@@ -1122,10 +1196,86 @@ impl AraState {
             stl.status = if pending { Status::Analysing } else { Status::Empty };
             changed = true;
         }
-        if changed {
+        if changed || relevel {
             s.version.fetch_add(1, Ordering::AcqRel);
         }
-        (changed, take)
+        (changed || relevel, take)
+    }
+
+    /// Works out the gains of the clips held, track by track, and publishes the leveling of
+    /// `current`'s track. Returns whether any gain changed.
+    fn level(&mut self, s: &Session, inst: &mite_ara::Instance, model: &mite_ara::Model, current: Option<&mite_ara::PlaybackRegion>) -> bool {
+        let track_of = |m: u64| model.regions.values().find(|r| r.modification == m).map(|r| r.sequence);
+        let mut tracks: Vec<u64> = self.mods.keys().filter_map(|m| track_of(*m)).chain(current.map(|r| r.sequence)).collect();
+        tracks.sort_unstable();
+        tracks.dedup();
+        let mut gains = std::collections::HashMap::new();
+        let mut shown = (level::OFF, None);
+        for track in tracks {
+            // Every clip on it, held here or not (a player holds only its own): the automatic
+            // target is the whole track's.
+            let clips: Vec<&mite_ara::AudioModification> = model.modifications.values().filter(|m| track_of(m.id) == Some(track)).collect();
+            let settings = clips.iter().find_map(|m| match self.mods.get(&m.id) {
+                Some(c) if c.state == m.state => c.level,
+                _ => level::of_state(&m.state),
+            });
+            let settings = settings.unwrap_or(level::OFF);
+            let mut auto_db = None;
+            if level::active(&settings) {
+                let takes: Vec<(u64, Arc<leveler::Analysis>)> = clips.iter().filter_map(|m| {
+                    let src = model.sources.get(&m.source)?;
+                    Some((m.id, level::take_of(src.audio.as_ref()?, src.sample_rate)))
+                }).collect();
+                let take = |m: u64| takes.iter().find(|t| t.0 == m).map(|t| &t.1);
+                let parts: Vec<(&leveler::Analysis, usize, usize)> = model.regions.values().filter_map(|r| {
+                    let a = take(r.modification)?;
+                    Some((&**a, (r.start_in_modification.max(0.0) * a.fs) as usize, ((r.start_in_modification + r.duration_in_modification).max(0.0) * a.fs) as usize))
+                }).collect();
+                auto_db = leveler::loudness_of(&parts);
+                let target = settings.target_db.or(auto_db).unwrap_or(level::FALLBACK_DB);
+                for m in &clips {
+                    // The host must play it through us, edited or not.
+                    if m.preserving {
+                        inst.document.set_state(m.id, m.state.clone(), false);
+                    }
+                    if let (Some(a), Some(c)) = (take(m.id), self.mods.get(&m.id)) {
+                        gains.insert(m.id, level::curve_of(a, &settings, target, &c.analysis, &c.edits, c.render.len(), self.gains.get(&m.id)));
+                    }
+                }
+            }
+            if current.is_some_and(|r| r.sequence == track) {
+                shown = (settings, auto_db);
+            }
+        }
+        let changed = gains.len() != self.gains.len() || gains.iter().any(|(m, g)| !self.gains.get(m).is_some_and(|o| Arc::ptr_eq(&o.1, &g.1)));
+        self.gains = gains;
+        let gain = current.and_then(|r| self.gains.get(&r.modification)).map(|g| g.1.clone());
+        let mut st = s.lock();
+        // (Settings the editor has set since stay on show; the worker takes them next.)
+        let moved = st.level_wanted.is_none() && st.level != shown.0 && current.is_some();
+        if moved {
+            st.level = shown.0;
+        }
+        st.level_auto_db = shown.1;
+        st.gain = gain;
+        changed || moved
+    }
+
+    /// The editor changed the leveling: every clip on the current clip's track keeps it.
+    fn set_level(&mut self, inst: &mite_ara::Instance, settings: Settings) {
+        let model = inst.document.snapshot();
+        let Some(track) = self.current.and_then(|c| model.regions.get(&c.0)).map(|r| r.sequence) else { return };
+        for m in model.modifications.values().filter(|m| model.regions.values().any(|r| r.modification == m.id && r.sequence == track)) {
+            let state = level::into_state(&m.state, &settings);
+            let mut plain = false;
+            if let Some(c) = self.mods.get_mut(&m.id).filter(|c| c.state == m.state) {
+                plain = c.edits.iter().all(NoteEdit::is_neutral);
+                c.level = Some(settings);
+                c.state = state.clone();
+                inst.document.share(m.id, &state, Arc::new(c.clone()));
+            }
+            inst.document.set_state(m.id, state, plain && !level::active(&settings));
+        }
     }
 
     /// The editor changed the current modification's edits: keep them and tell the document.
@@ -1136,14 +1286,22 @@ impl AraState {
             (st.analysis.clone(), st.edits.clone(), st.scale)
         };
         let (Some(a), Some(c)) = (analysis, self.mods.get_mut(&m)) else { return };
-        let state = edits_json(&edits, &a, scale);
+        let mut state = edits_json(&edits, &a, scale);
+        if let Some(l) = &c.level {
+            state = level::into_state(&state, l);
+        }
         c.analysis = a;
         c.edits = edits.clone();
         c.scale = scale;
         c.render = render;
         c.state = state.clone();
         inst.document.share(m, &state, Arc::new(c.clone()));
-        inst.document.set_state(m, state, edits.iter().all(NoteEdit::is_neutral));
+        // (Leveled, it plays through us even when no note is edited.)
+        inst.document.set_state(m, state, edits.iter().all(NoteEdit::is_neutral) && !self.gains.contains_key(&m));
+        // Its timing may have moved: the gains go along.
+        let model = inst.document.snapshot();
+        let region = self.current.and_then(|c| model.regions.get(&c.0)).cloned();
+        self.level(s, inst, &model, region.as_ref());
         self.seen = inst.document.version.load(Ordering::Acquire).wrapping_add(inst.version.load(Ordering::Acquire));
     }
 
@@ -1166,7 +1324,7 @@ impl AraState {
                 if !same && sinc.is_none() {
                     return None;
                 }
-                Some(Segment { start, offset, len, audio: c.render.clone(), rate: if same { 1.0 } else { rate }, sinc })
+                Some(Segment { start, offset, len, audio: c.render.clone(), rate: if same { 1.0 } else { rate }, sinc, gain: self.gains.get(&m).map(|g| g.1.clone()) })
             })
             .collect()
     }
@@ -1198,6 +1356,8 @@ fn worker(session: Weak<Session>, rx: mpsc::Receiver<Job>) {
     // The current take's render, kept here so an edit re-renders only its stretch.
     let mut current: Option<(i64, Vec<f32>)> = None;
     let mut ara = AraState::default();
+    // The transfer's gains, and what they came from.
+    let mut own: Option<(level::Key, Arc<Curve>)> = None;
     let diag = std::env::var_os("MITE_PITCH_DIAG").is_some();
     let mut diag_at = std::time::Instant::now();
     loop {
@@ -1221,6 +1381,13 @@ fn worker(session: Weak<Session>, rx: mpsc::Receiver<Job>) {
         }
         let n = jobs.len();
         let force = jobs.iter().any(|j| matches!(j, Job::Sync));
+        let mut relevel = jobs.iter().any(|j| matches!(j, Job::Level));
+        if relevel {
+            let wanted = s.lock().level_wanted.take();
+            if let (Some(l), Some(inst)) = (wanted, s.ara()) {
+                ara.set_level(&inst, l);
+            }
+        }
         let (ara_changed, ara_take) = ara.sync(&s, force);
         if let Some(r) = ara_take {
             let start = s.take().map_or(0, |t| t.start);
@@ -1274,14 +1441,26 @@ fn worker(session: Weak<Session>, rx: mpsc::Receiver<Job>) {
                 },
                 Job::Render(None) => render_all = true,
                 Job::Render(Some(i)) => notes.push(i),
-                Job::Sync => {}
+                Job::Sync | Job::Level => {}
             }
         }
         let rendering = render_all || !notes.is_empty();
-        let (audio, analysis, edits, take) = {
+        let (audio, analysis, edits, take, settings) = {
             let st = s.lock();
-            (st.audio.clone(), st.analysis.clone(), st.edits.clone(), st.take.clone())
+            (st.audio.clone(), st.analysis.clone(), st.edits.clone(), st.take.clone(), st.level)
         };
+        relevel &= s.ara().is_none();
+        if let (true, Some(x), Some(a), Some(t)) = ((rendering || relevel) && s.ara().is_none(), &audio, &analysis, &take) {
+            let mut auto_db = None;
+            own = level::active(&settings).then(|| {
+                let sung = level::take_of(x, t.sample_rate);
+                auto_db = leveler::loudness_of(&[(&*sung, 0, x.len())]);
+                level::curve_of(&sung, &settings, settings.target_db.or(auto_db).unwrap_or(level::FALLBACK_DB), a, &edits, x.len(), own.as_ref())
+            });
+            let mut st = s.lock();
+            st.level_auto_db = auto_db;
+            st.gain = own.as_ref().map(|g| g.1.clone());
+        }
         if let (true, Some(x), Some(a), Some(t)) = (rendering, audio, analysis, take.clone()) {
             let len = x.len();
             s.renders_made.fetch_add(1, Ordering::AcqRel);
@@ -1302,7 +1481,7 @@ fn worker(session: Weak<Session>, rx: mpsc::Receiver<Job>) {
             };
             current = Some((t.start, fresh));
         }
-        if rendering || ara_changed {
+        if rendering || ara_changed || relevel {
             if let Some((start, r)) = &current {
                 let shared = Arc::new(r.clone());
                 let rendered = match s.ara() {
@@ -1312,7 +1491,7 @@ fn worker(session: Weak<Session>, rx: mpsc::Receiver<Job>) {
                         }
                         Rendered { segments: ara.segments(), ara: AraState::renders(&inst), take: None }
                     }
-                    None => Rendered { segments: vec![Segment { start: *start, offset: 0, len: r.len(), audio: shared.clone(), rate: 1.0, sinc: None }], ara: false, take: Some(shared) },
+                    None => Rendered { segments: vec![Segment { start: *start, offset: 0, len: r.len(), audio: shared.clone(), rate: 1.0, sinc: None, gain: own.as_ref().map(|g| g.1.clone()) }], ara: false, take: Some(shared) },
                 };
                 s.renders.send(Box::new(rendered));
                 let peaks = peaks_of(r);

@@ -36,6 +36,35 @@ pub struct PitchEngine {
     local_pos: i64,
     local_gain: f32,
     blend_step: f32,
+    glide: Glide,
+}
+
+/// The leveling gain as it plays: a new render's gain is reached from the last one over
+/// [`EDGE_MS`], then followed exactly.
+struct Glide {
+    last: f32,
+    /// From the new gain to the old one when the render came, and how much of it is left (1–0).
+    off: f32,
+    fade: f32,
+    /// A new render came while playing: `off` is still to be measured.
+    fresh: bool,
+}
+
+impl Glide {
+    #[inline]
+    fn to(&mut self, gain: f32, step: f32) -> f32 {
+        if self.fresh {
+            self.fresh = false;
+            self.off = self.last - gain;
+            self.fade = 1.0;
+        }
+        self.last = gain;
+        if self.fade > 0.0 {
+            self.last += self.off * self.fade;
+            self.fade = (self.fade - step).max(0.0);
+        }
+        self.last
+    }
 }
 
 impl PitchEngine {
@@ -51,6 +80,7 @@ impl PitchEngine {
             local: false,
             local_pos: 0,
             local_gain: 0.0,
+            glide: Glide { last: 1.0, off: 0.0, fade: 0.0, fresh: false },
         };
         e.prepare(sample_rate);
         e
@@ -62,6 +92,8 @@ impl PitchEngine {
 
     pub fn reset(&mut self) {
         self.blend = 0.0;
+        self.glide.fresh = false;
+        self.glide.fade = 0.0;
     }
 
     fn retire_render(&mut self, s: &Session, r: Box<Rendered>) {
@@ -99,6 +131,8 @@ impl PitchEngine {
             }
         }
         if let Some(r) = s.renders.take() {
+            // Something plays: its gain glides to the new one's.
+            self.glide.fresh = self.blend > 0.0 || self.local_gain > 0.0;
             if let Some(old) = self.rendered.replace(r) {
                 self.retire_render(s, old);
             }
@@ -171,11 +205,16 @@ impl PitchEngine {
             let at = pos + i as i64;
             let seg = r.segments.iter().find(|g| at >= g.start && at < g.start + g.len as i64);
             self.blend = if seg.is_some() { (self.blend + self.blend_step).min(1.0) } else { (self.blend - self.blend_step).max(0.0) };
-            let v = seg.map_or(0.0, |g| match &g.sinc {
-                // A clip of another rate than the host's: read between its samples.
-                Some(t) => t.read(&g.audio, g.offset as f64 + (at - g.start) as f64 * g.rate),
-                None => g.audio.get(g.offset + (at - g.start) as usize).copied().unwrap_or(0.0),
+            let (v, to) = seg.map_or((0.0, 1.0), |g| {
+                let from = g.offset as f64 + (at - g.start) as f64 * g.rate;
+                let v = match &g.sinc {
+                    // A clip of another rate than the host's: read between its samples.
+                    Some(t) => t.read(&g.audio, from),
+                    None => g.audio.get(g.offset + (at - g.start) as usize).copied().unwrap_or(0.0),
+                };
+                (v, g.gain.as_ref().map_or(1.0, |c| c.at(from)))
             });
+            let v = if seg.is_some() { v * self.glide.to(to, self.blend_step) } else { v };
             for ch in channels.iter_mut().take(n_ch) {
                 let dry = if ara { 0.0 } else { ch[i] };
                 ch[i] = dry * (1.0 - self.blend) + v * self.blend;
@@ -187,7 +226,7 @@ impl PitchEngine {
     /// [`EDGE_MS`]; the input under it as the fade lets it through.
     fn play_local(&mut self, channels: &mut [&mut [f32]], n_ch: usize, len: usize, s: &Session) {
         let want = s.local_play.load(Ordering::Acquire);
-                let Some(take) = self.rendered.as_ref().and_then(|r| r.take.as_ref()) else {
+                let Some((take, curve)) = self.rendered.as_ref().and_then(|r| Some((r.take.as_ref()?, r.segments.first().and_then(|g| g.gain.as_ref())))) else {
             s.local_play.store(false, Ordering::Release);
             return;
         };
@@ -217,7 +256,12 @@ impl PitchEngine {
                 s.local_play.store(false, Ordering::Release);
             }
             self.local_gain = if want { (self.local_gain + self.blend_step).min(1.0) } else { (self.local_gain - self.blend_step).max(0.0) };
-            let v = if self.local_pos >= 0 && self.local_pos < n { take[self.local_pos as usize] } else { 0.0 };
+            let v = if self.local_pos >= 0 && self.local_pos < n {
+                let to = curve.map_or(1.0, |c| c.at(self.local_pos as f64));
+                take[self.local_pos as usize] * self.glide.to(to, self.blend_step)
+            } else {
+                0.0
+            };
             for ch in channels.iter_mut().take(n_ch) {
                 ch[i] = ch[i] * (1.0 - self.local_gain) + v * self.local_gain;
             }
