@@ -226,7 +226,9 @@ impl Gates {
     /// sample, with the test signal playing, and measures the click (see [`Step`]).
     pub fn step(&self, param: &ParamInfo) -> Step {
         let rate = self.sample_rate;
-        let n = (0.9 * rate) as usize;
+        // A change may be heard only a latency later: the windows wait for it.
+        let late = self.offline_instance(rate).latency() as usize;
+        let n = (0.9 * rate) as usize + late;
         let jump = (0.4 * rate) as usize + 37;
         let window = (0.1 * rate) as usize;
         let block = 256;
@@ -276,7 +278,7 @@ impl Gates {
             // Both channels: a pan or balance silences one of them.
             let d2 = |range: std::ops::Range<usize>| out.iter().flat_map(|o| range.clone().map(move |i| (o[i] - 2.0 * o[i - 1] + o[i - 2]).abs())).fold(0.0f32, f32::max);
             let before = d2(start - window..start);
-            let during = d2(start..start + window);
+            let during = d2(start..start + window + late);
             let after = d2(n - window..n);
             let floor = before.max(after).max(1e-6);
             20.0 * f64::from(during / floor).log10()

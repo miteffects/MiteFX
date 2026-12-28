@@ -32,6 +32,7 @@ fn engine_process_never_allocates() {
         s.mix = if (i / 75) % 2 == 0 { 1.0 } else { 0.5 };
         s.delta = (i / 100) % 3 == 2;
         s.bypass = (i / 210) % 4 == 3;
+        s.linear_phase = i / 400 % 2 == 1;
         for (k, (a, b)) in l.iter_mut().zip(r.iter_mut()).enumerate() {
             let x = (((i * 256 + k) as f32) * 0.05).sin() * if (i / 7) % 2 == 0 { 0.5 } else { 0.001 };
             *a = x;
@@ -40,6 +41,10 @@ fn engine_process_never_allocates() {
         let block = if i % 3 == 0 { 256 } else { 100 };
         let k: [&[f32]; 1] = [&key[..block]];
         process_wrapper(|| engine.process(&mut [&mut l[..block], &mut r[..block]], Some(&k), &s, &history, Some([&pre, &post])));
+        if s.linear_phase && i % 8 == 0 {
+            // Time for the kernels' designer.
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         if i % 50 == 0 {
             process_wrapper(|| engine.process(&mut [&mut l[..block]], None, &s, &history, None));
         }

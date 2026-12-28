@@ -96,7 +96,7 @@ impl Plugin for MiteMultiband {
     type BackgroundTask = ();
 
     fn filter_state(state: &mut PluginState) {
-        mite_plugin::state::migrate(state, params::STATE_VERSION, &[params::v1_to_v2]);
+        mite_plugin::state::migrate(state, params::STATE_VERSION, &[params::v1_to_v2, params::v2_to_v3]);
         mite_plugin::state::keep_in_range("Mite Multiband", state);
     }
 
@@ -110,6 +110,7 @@ impl Plugin for MiteMultiband {
     }
 
     fn initialize(&mut self, _layout: &AudioIOLayout, config: &BufferConfig, context: &mut impl InitContext<Self>) -> bool {
+        self.engine.set_offline(config.process_mode != ProcessMode::Realtime);
         self.engine.prepare(config.sample_rate, &self.params.settings());
         self.shared.sample_rate.store(config.sample_rate);
         self.reported_latency = self.engine.latency() as u32;

@@ -158,3 +158,16 @@ fn a_bands_figure_is_the_reduction_the_engine_makes() {
     assert!((shown - measured).abs() < 0.2, "shown {shown}, measured {measured}");
     assert_eq!(view.gr_scale(), 12.0);
 }
+
+#[test]
+fn the_phase_list_switches_the_split() {
+    let (mut view, host) = setup();
+    assert_eq!(plain(&host, "phase"), 0.0);
+    let button = view.phase_button().center();
+    click(&mut view, &host, button);
+    let rows = view.phase_rows();
+    assert_eq!(rows.len(), 2);
+    click(&mut view, &host, rows[1].center());
+    assert_eq!(plain(&host, "phase"), 1.0);
+    assert!(view.phase_rows().is_empty());
+}

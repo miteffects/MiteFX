@@ -46,6 +46,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if v("auto") {
         host.set_plain(AUTO_GAIN.id, 1.0);
     }
+    if v("linear") {
+        host.set_plain("phase", 1.0);
+    }
     if v("bypass") {
         host.set_plain(&band_id(0, B_BYPASS.id), 1.0);
     }

@@ -143,3 +143,4 @@ b6_solo | bool | false
 b6_delta | bool | false
 b6_external | bool | false
 auto_gain | bool | false
+phase | choice | Minimum Phase, Linear Phase | 0

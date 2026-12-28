@@ -79,6 +79,10 @@ const DELTA_GLYPH: &str = "M12 4.5 L19.5 18.5 H4.5 Z";
 /// The footer's sidechain source and EQ buttons; the EQ panel over the cards (opaque).
 const SOURCE_BUTTON: Rect = Rect::new(16.0, FOOTER_TOP + 9.0, 156.0, FOOTER_TOP + 47.0);
 const EQ_BUTTON: Rect = Rect::new(164.0, FOOTER_TOP + 9.0, 204.0, FOOTER_TOP + 47.0);
+/// How the bands are split (Shape's button and list).
+const PHASE_BUTTON: Rect = Rect::new(212.0, FOOTER_TOP + 9.0, 330.0, FOOTER_TOP + 47.0);
+const PHASE_ITEMS: [&str; 2] = ["Minimum Phase · LR4", "Linear Phase"];
+const PHASE_GLYPH: &str = "M3 7 H8 C12 7 13 17 21 17 M3 17 C11 17 12 7 16 7 H21";
 const EQ_PANEL: Rect = Rect::new(PLOT_X0, DISPLAY_TOP + 284.0, PLOT_X1, DISPLAY_TOP + 610.0);
 
 #[derive(Debug, Clone, Copy)]
@@ -164,6 +168,7 @@ pub fn settings(host: &dyn ParamHost) -> MbSettings {
         bypass: on(BYPASS.id),
         listen: external && on(LISTEN.id),
         auto_gain: on(AUTO_GAIN.id),
+        linear_phase: on(PHASE.id),
     }
 }
 
@@ -208,6 +213,7 @@ enum Hot {
     BandDelta(usize),
     Source,
     EqButton,
+    Phase,
     EqPanel,
 }
 
@@ -270,6 +276,7 @@ pub struct MbView {
     /// Each band's auto makeup as the engine applies it, dB (eased like `gain`).
     auto: [f32; BANDS],
     source_menu: Option<Dropdown>,
+    phase_menu: Option<Dropdown>,
     key_eq: KeyEq,
     key_spectrum: KeySpectrum,
     eq_open: bool,
@@ -323,6 +330,7 @@ impl MbView {
             gain: [0.0; BANDS],
             auto: [0.0; BANDS],
             source_menu: None,
+            phase_menu: None,
             key_eq: {
                 let mut k = KeyEq::new(Rect::new(EQ_PANEL.x0 + 16.0, EQ_PANEL.y0 + 44.0, EQ_PANEL.x1 - 16.0, EQ_PANEL.y1 - 14.0), mite_dsp::multiband::KEY_BANDS).with_slopes();
                 k.menu_bounds = (DISPLAY_TOP, FOOTER_TOP);
@@ -416,6 +424,15 @@ impl MbView {
 
     pub fn source_rows(&self) -> Vec<Rect> {
         self.source_menu.as_ref().map(Dropdown::item_rects).unwrap_or_default()
+    }
+
+    pub fn phase_button(&self) -> Rect {
+        PHASE_BUTTON
+    }
+
+    /// The open phase list's rows, Minimum Phase first.
+    pub fn phase_rows(&self) -> Vec<Rect> {
+        self.phase_menu.as_ref().map(Dropdown::item_rects).unwrap_or_default()
     }
 
     pub fn eq_button(&self) -> Rect {
@@ -861,9 +878,11 @@ impl MbView {
         let ink = icon_button(cx.scene, theme, EQ_BUTTON, theme.panel_control, self.hot == Some(Hot::EqButton), self.eq_open || eq_on, theme.sidechain);
         draw_svg(cx.scene, EQ_GLYPH, EQ_BUTTON.center(), 22.0, ink, 1.6);
         let sample_rate = f64::from(self.shared.sample_rate.load()).max(1.0);
-        self.footer.draw_latency(cx, 220.0, f64::from(self.shared.latency.load()) / sample_rate * 1000.0);
+        let linear = Self::on(cx.host, PHASE.id);
+        draw_dropdown_button(cx, PHASE_BUTTON, if linear { "LINEAR" } else { "LR4" }, self.phase_menu.is_some(), self.hot == Some(Hot::Phase), |scene, at| draw_svg(scene, PHASE_GLYPH, at + (8.0, 6.0), 22.0, theme.text_mid, 1.7));
+        self.footer.draw_latency(cx, 346.0, f64::from(self.shared.latency.load()) / sample_rate * 1000.0);
         self.footer.draw_controls(cx);
-        if let Some(list) = &self.source_menu {
+        for list in self.source_menu.iter().chain(&self.phase_menu) {
             list.draw(cx, theme.accent, |_, _, _, _| {});
         }
     }
@@ -945,6 +964,13 @@ impl MbView {
             }
             Some(Hot::BandDelta(b)) => return Help::default().text(format!("Band Delta — hear only what band {}'s dynamics change", number(b))),
             Some(Hot::Source) => return Help::default().text("Sidechain — Internal: every band hears itself. External: bands with their key lit hear the sidechain input."),
+            Some(Hot::Phase) => {
+                return Help::default().text(if Self::on(host, PHASE.id) {
+                    "Crossovers · Linear Phase — the bands split with no phase turn and add back to the input exactly; about 0.1 s of latency (the host compensates it). Click to choose"
+                } else {
+                    "Crossovers · LR4 — 24 dB/oct, minimum phase: no latency, the bands add up flat but the phase turns at each crossover. Click to choose"
+                });
+            }
             Some(Hot::EqButton) => return Help::default().text(if self.eq_open { "Sidechain EQ — click to close" } else { "Sidechain EQ — shape the sidechain the external bands hear, over its spectrum" }),
             Some(Hot::EqPanel) => return self.key_eq.help(host).unwrap_or_default(),
             Some(Hot::Rail(RailHot::Region(b))) | Some(Hot::Card(b)) if layout.n > 0 => {
@@ -1022,6 +1048,9 @@ impl MbView {
         }
         if EQ_BUTTON.contains(p) {
             return Some(Hot::EqButton);
+        }
+        if PHASE_BUTTON.contains(p) {
+            return Some(Hot::Phase);
         }
         if let Some(h) = self.rail.hit(host, p) {
             return Some(Hot::Rail(h));
@@ -1177,6 +1206,11 @@ impl MbView {
                 self.source_menu = Some(Dropdown::new(SOURCE_BUTTON, SC_SOURCE.choices, current, (DISPLAY_TOP, FOOTER_TOP)).with_min_width(170.0));
                 true
             }
+            Some(Hot::Phase) => {
+                let current = usize::from(Self::on(host, PHASE.id));
+                self.phase_menu = Some(Dropdown::new(PHASE_BUTTON, &PHASE_ITEMS, current, (DISPLAY_TOP, FOOTER_TOP)).with_min_width(220.0));
+                true
+            }
             Some(Hot::EqButton) => {
                 self.eq_open = !self.eq_open;
                 true
@@ -1192,6 +1226,20 @@ impl MbView {
         }
         if self.menu.is_some() && !self.session.menu_open() {
             return self.menu_event(event, host);
+        }
+        if let Some(list) = &mut self.phase_menu {
+            if let UiEvent::PointerMove { pos, .. } = *event {
+                self.pointer = Some(pos);
+            }
+            match list.event(event) {
+                DropdownEvent::Open => {}
+                DropdownEvent::Picked(i) => {
+                    self.phase_menu = None;
+                    Self::set(host, PHASE.id, i as f32);
+                }
+                DropdownEvent::Closed => self.phase_menu = None,
+            }
+            return true;
         }
         if let Some(list) = &mut self.source_menu {
             if let UiEvent::PointerMove { pos, .. } = *event {

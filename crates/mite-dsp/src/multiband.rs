@@ -31,6 +31,8 @@ pub const DEFAULT_CROSSOVERS: [f32; CROSSOVERS] = [120.0, 500.0, 2000.0, 6000.0,
 pub const KEY_BANDS: usize = 6;
 /// Longest chunk processed at once.
 const CHUNK: usize = 256;
+/// [`Core::silent`] of a slot at rest.
+const AT_REST: usize = usize::MAX;
 /// A band's gain glides this long: auto gain moves it by up to 24 dB with the threshold, and in
 /// Comp's 20 ms that clicked.
 const MAKEUP_MS: f32 = 60.0;
@@ -88,6 +90,9 @@ pub struct MbSettings {
     /// Each band's auto makeup: what its dynamics take from music at a working level, given back
     /// ([`band_makeup_db`]; a function of the settings alone).
     pub auto_gain: bool,
+    /// The bands split without turning the phase ([`crate::linear_split`]). Its owner does the
+    /// split and plays the bands through [`Multiband::process_bands`]; nothing here reads it.
+    pub linear_phase: bool,
 }
 
 impl Default for MbSettings {
@@ -104,6 +109,7 @@ impl Default for MbSettings {
             bypass: false,
             listen: false,
             auto_gain: false,
+            linear_phase: false,
         }
     }
 }
@@ -302,6 +308,14 @@ impl Multiband {
         self.cores[self.active].layout
     }
 
+    /// As [`Self::process`], on bands already split: `bands` (every slot's, at least as long as
+    /// `channels`) add up to `channels`. A band made or removed fades in or out in `bands`, so
+    /// every slot plays all the time and nothing is handed from one to another.
+    pub fn process_bands(&mut self, channels: &mut [&mut [f32]], bands: &[[&[f32]; 2]; BANDS], key: Option<&[&[f32]]>, s: &MbSettings) -> MbTelemetry {
+        self.changing = None;
+        self.cores[self.active].process(channels, key, s, Some(bands))
+    }
+
     /// Processes `channels` (one or two) in place; `key` is the sidechain (silent without it).
     pub fn process(&mut self, channels: &mut [&mut [f32]], key: Option<&[&[f32]]>, s: &MbSettings) -> MbTelemetry {
         let n_ch = channels.len().min(2);
@@ -331,7 +345,7 @@ impl Multiband {
                     *r = &mut c[start..len];
                 }
                 let key = key.map(|k| [tail(k, 0, start), tail(k, 1, start)]);
-                let t = self.cores[self.active].process(&mut rest[..n_ch], key.as_ref().map(|k| &k[..]), &s);
+                let t = self.cores[self.active].process(&mut rest[..n_ch], key.as_ref().map(|k| &k[..]), &s, None);
                 return total.map_or(t, |sum| sum.merged(&t));
             };
             let n = (len - start).min(CHUNK);
@@ -343,13 +357,13 @@ impl Multiband {
             {
                 let [a, b] = &mut self.was;
                 let mut parts: [&mut [f32]; 2] = [&mut a[..n], &mut b[..n]];
-                self.cores[1 - self.active].process(&mut parts[..n_ch], key, &MbSettings { crossovers: old, ..s });
+                self.cores[1 - self.active].process(&mut parts[..n_ch], key, &MbSettings { crossovers: old, ..s }, None);
             }
             let mut parts: [&mut [f32]; 2] = [&mut [], &mut []];
             for (r, c) in parts.iter_mut().zip(channels.iter_mut()) {
                 *r = &mut c[start..start + n];
             }
-            let t = self.cores[self.active].process(&mut parts[..n_ch], key, &s);
+            let t = self.cores[self.active].process(&mut parts[..n_ch], key, &s, None);
             total = Some(total.map_or(t, |sum| sum.merged(&t)));
             let wait = self.latency();
             for i in 0..n {
@@ -423,6 +437,10 @@ struct Core {
     heard: [LinearSmoother; BANDS],
     parts: LinearSmoother,
     listen: LinearSmoother,
+    /// With the bands split already: a slot without a band is at rest once it has been silent
+    /// this long (samples), and wakes with its first sound. Running on silence, an upward stage
+    /// lifted it all the way, and the band made there burst in (the §10 switch test, 2026-12-28).
+    silent: [usize; BANDS],
 }
 
 impl Core {
@@ -468,6 +486,7 @@ impl Core {
             heard: std::array::from_fn(|_| LinearSmoother::new_s_curve(1.0)),
             parts: LinearSmoother::new_s_curve(0.0),
             listen: LinearSmoother::new_s_curve(0.0),
+            silent: [0; BANDS],
         };
         for sm in [&mut m.mix, &mut m.out] {
             sm.set_ramp(sample_rate, GLIDE_MS);
@@ -521,6 +540,7 @@ impl Core {
         }
         self.parts.reset(faders.1);
         self.listen.reset(if s.listen { 1.0 } else { 0.0 });
+        self.silent = std::array::from_fn(|b| if self.layout.position(b).is_none() { AT_REST } else { 0 });
     }
 
     /// Takes over everything `other` (built alike) holds but its work buffers. No allocation.
@@ -552,6 +572,7 @@ impl Core {
         self.heard = other.heard.clone();
         self.parts = other.parts.clone();
         self.listen = other.listen.clone();
+        self.silent = other.silent;
     }
 
     fn design_key(&mut self, s: &MbSettings, force: bool) {
@@ -577,13 +598,15 @@ impl Core {
         self.comps[0].latency()
     }
 
-    /// Processes `channels` (one or two) in place; `key` is the sidechain (silent without it).
+    /// Processes `channels` (one or two) in place; `key` is the sidechain (silent without it);
+    /// `split`, the bands when they come split already ([`Multiband::process_bands`]).
     #[allow(clippy::needless_range_loop)] // channels, slots and positions indexed together
     pub fn process(
         &mut self,
         channels: &mut [&mut [f32]],
         key: Option<&[&[f32]]>,
         s: &MbSettings,
+        split: Option<&[[&[f32]; 2]; BANDS]>,
     ) -> MbTelemetry {
         let mut t = MbTelemetry::default();
         let n_ch = channels.len().min(2);
@@ -633,7 +656,7 @@ impl Core {
             // crossover's frequency, still held in `log_freq`), so nothing goes missing for the
             // lookahead's length.
             for slot in 1..BANDS {
-                if self.layout.position(slot).is_some() && layout.position(slot).is_none() {
+                if split.is_none() && self.layout.position(slot).is_some() && layout.position(slot).is_none() {
                     let to = layout.band_at(
                         &s.crossovers,
                         (self.log_freq[slot - 1].exp() * 1.001) as f32,
@@ -662,17 +685,30 @@ impl Core {
             // A new band starts from rest, its delays empty (the band it came from plays out the
             // whole region it had delayed).
             for (slot, parent) in parents.iter().enumerate() {
-                if parent.is_some() {
+                if split.is_none() && parent.is_some() {
                     self.comps[slot].reset(&comp_settings(s, slot));
                     self.dry_band[slot].reset();
                 }
             }
             self.layout = layout;
         }
+        // The slots that play: the layout's, or with the bands split already, all.
+        let mut slots: [usize; BANDS] = std::array::from_fn(|b| b);
+        let live = if split.is_some() { BANDS } else { layout.n + 1 };
+        if split.is_none() {
+            slots[..live].copy_from_slice(&layout.owners[..live]);
+        }
+        let slots = &slots[..live];
         let faders = faders(s, &layout);
+        let alone = faders.1 > 0.0 || layout.bands().iter().any(|&b| s.bands[b].solo);
         for (b, f) in self.heard.iter_mut().enumerate() {
             f.set_target(faders.0[b]);
-            if before.position(b).is_none() {
+            if split.is_some() {
+                // What a removed band still plays out.
+                if layout.position(b).is_none() {
+                    f.set_target(if alone { 0.0 } else { 1.0 });
+                }
+            } else if before.position(b).is_none() {
                 // A new band: as loud as it is to be from its first sample.
                 f.reset(faders.0[b]);
             }
@@ -728,8 +764,11 @@ impl Core {
                 for c in 0..n_ch {
                     let x = channels[c][start + i];
                     peak_in[c] = peak_in[c].max(x.abs());
-                    let mut v = by_slot(&mut self.split, c, f64::from(x), &layout, &self.cross);
-                    if let Some(u) = fade {
+                    let mut v = match split {
+                        Some(bands) => std::array::from_fn(|b| f64::from(bands[b][c][start + i])),
+                        None => by_slot(&mut self.split, c, f64::from(x), &layout, &self.cross),
+                    };
+                    if let Some(u) = fade.filter(|_| split.is_none()) {
                         let o = by_slot(
                             &mut self.old_split,
                             c,
@@ -742,8 +781,7 @@ impl Core {
                         }
                     }
                     let mut sum = 0.0f64;
-                    for p in 0..=layout.n {
-                        let slot = layout.owners[p];
+                    for &slot in slots {
                         self.band[slot][c][i] = v[slot] as f32;
                         band_in[slot] = band_in[slot].max(v[slot].abs() as f32);
                         sum += v[slot];
@@ -800,19 +838,35 @@ impl Core {
                 (n_ch == 2).then(|| &channels[1][start..end]),
             );
             // Every live band's dry path stays current (a Delta switched on, or a merge, reads it).
-            for p in 0..=layout.n {
-                let slot = layout.owners[p];
+            for &slot in slots {
                 let [a, b] = &self.band[slot];
                 self.dry_band[slot].write(&a[..n], (n_ch == 2).then(|| &b[..n]));
             }
             // 2. Each band's dynamics, in place on its slot.
-            for p in 0..=layout.n {
-                let slot = layout.owners[p];
+            for &slot in slots {
                 let cs = comp_settings_at(s, slot, self.lookahead_ms);
+                let mut from = 0;
+                if split.is_some() {
+                    let sound = (0..n).find(|&i| (0..n_ch).any(|c| self.band[slot][c][i] != 0.0));
+                    if self.silent[slot] == AT_REST {
+                        // Until its first sound.
+                        let Some(i) = sound else { continue };
+                        from = i;
+                        self.silent[slot] = 0;
+                        self.comps[slot].reset(&cs);
+                    } else if layout.position(slot).is_none() && sound.is_none() {
+                        self.silent[slot] += n;
+                        if self.silent[slot] > self.latency() + CHUNK {
+                            self.silent[slot] = AT_REST;
+                        }
+                    } else {
+                        self.silent[slot] = 0;
+                    }
+                }
                 let [a, b] = &mut self.band[slot];
-                let mut parts: [&mut [f32]; 2] = [&mut a[..n], &mut b[..n]];
+                let mut parts: [&mut [f32]; 2] = [&mut a[from..n], &mut b[from..n]];
                 let [ka, kb] = &self.key[slot];
-                let keys: [&[f32]; 2] = [&ka[..n], &kb[..n]];
+                let keys: [&[f32]; 2] = [&ka[from..n], &kb[from..n]];
                 let tel = self.comps[slot].process(
                     &mut parts[..n_ch],
                     cs.external_key.then_some(&keys[..n_ch]),
@@ -839,14 +893,12 @@ impl Core {
                 let out = self.out.next_value() * self.dip.next_value();
                 let (parts, listen) = (self.parts.next_value(), self.listen.next_value());
                 let mut fader = [0.0f32; BANDS];
-                for p in 0..=layout.n {
-                    let slot = layout.owners[p];
+                for &slot in slots {
                     fader[slot] = self.heard[slot].next_value();
                 }
                 for c in 0..n_ch {
                     let mut wet = 0.0f32;
-                    for p in 0..=layout.n {
-                        let slot = layout.owners[p];
+                    for &slot in slots {
                         if fader[slot] != 0.0 {
                             let v = self.band[slot][c][i];
                             let v = if parts == 0.0 { v } else { v - parts * self.dry_band[slot].read(c, i) };
@@ -864,8 +916,8 @@ impl Core {
             }
             self.dry_ap.advance(n);
             self.dry_in.advance(n);
-            for p in 0..=layout.n {
-                self.dry_band[layout.owners[p]].advance(n);
+            for &slot in slots {
+                self.dry_band[slot].advance(n);
             }
             start = end;
         }

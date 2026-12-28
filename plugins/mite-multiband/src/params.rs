@@ -20,10 +20,15 @@ pub const GR_RANGE_DEFAULT: f32 = 12.0;
 ///
 /// - 2 (2026-11-04): auto gain (`auto_gain`, appended; off in older states, so they sound as
 ///   before: [`v1_to_v2`] has nothing to do).
-pub const STATE_VERSION: u32 = 2;
+/// - 3 (2026-12-28): `phase` appended; an older state plays Minimum Phase, as before
+///   ([`v2_to_v3`] has nothing to do).
+pub const STATE_VERSION: u32 = 3;
 
 /// State 1 → 2: auto gain is new. Absent from an older state, it reads as off.
 pub fn v1_to_v2(_state: &mut nih_plug::wrapper::state::PluginState) {}
+
+/// State 2 → 3: the phase choice is new. Absent, it reads as Minimum Phase.
+pub fn v2_to_v3(_state: &mut nih_plug::wrapper::state::PluginState) {}
 
 #[allow(clippy::too_many_arguments)] // one line per parameter reads best
 const fn spec(id: &'static str, name: &'static str, unit: &'static str, min: f32, max: f32, default: f32, scale: ParamScale, decimals: u8, wheel: (f32, f32), display: ParamDisplay) -> ParamSpec {
@@ -43,6 +48,9 @@ pub const SC_SOURCE: ChoiceSpec = ChoiceSpec { id: "sc_source", name: "Sidechain
 /// Each band given back what its settings take from music at a working level (`band_makeup_db`). Appended
 /// in state 2.
 pub const AUTO_GAIN: BoolSpec = BoolSpec { id: "auto_gain", name: "Auto Gain", default: false };
+/// How the bands are split: LR4 crossovers (no latency; the phase turns at each) or linear-phase
+/// kernels (no phase turn, 90.7 ms of latency). Appended in state 3.
+pub const PHASE: ChoiceSpec = ChoiceSpec { id: "phase", name: "Phase", choices: &["Minimum Phase", "Linear Phase"], default: 0 };
 /// Hear the key (slice 2; monitoring).
 pub const LISTEN: BoolSpec = BoolSpec { id: "listen", name: "Listen", default: false };
 
@@ -152,6 +160,8 @@ pub fn manifest() -> String {
     }
     // Appended in state 2.
     lines.push(AUTO_GAIN.manifest_line());
+    // Appended in state 3.
+    lines.push(PHASE.manifest_line());
     lines.join("\n") + "\n"
 }
 
@@ -300,6 +310,7 @@ pub struct MbParams {
     pub sc_source: IntParam,
     pub listen: BoolParam,
     pub auto_gain: BoolParam,
+    pub phase: IntParam,
     pub keys: [KeyParams; KEY_BANDS],
     pub cross: [CrossParams; CROSSOVERS],
     pub bands: [BandParams; BANDS],
@@ -323,6 +334,7 @@ impl Default for MbParams {
             sc_source: choice_param(&SC_SOURCE, SC_SOURCE.name.to_owned()),
             listen: flag(&LISTEN),
             auto_gain: flag(&AUTO_GAIN),
+            phase: choice_param(&PHASE, PHASE.name.to_owned()),
             keys: std::array::from_fn(KeyParams::new),
             cross: std::array::from_fn(|k| CrossParams { on: bool_param(&X_ON, format!("Crossover {} On", k + 1)), freq: float_param_named(&X_FREQS[k], format!("Crossover {} Frequency", k + 1)) }),
             bands: std::array::from_fn(BandParams::new),
@@ -352,6 +364,7 @@ impl MbParams {
             bypass: self.bypass.value(),
             listen: external && self.listen.value(),
             auto_gain: self.auto_gain.value(),
+            linear_phase: self.phase.value() == 1,
         }
     }
 }
@@ -415,6 +428,7 @@ unsafe impl Params for MbParams {
             }
         }
         map.push(p(AUTO_GAIN.id.into(), self.auto_gain.as_ptr(), ""));
+        map.push(p(PHASE.id.into(), self.phase.as_ptr(), ""));
         map
     }
 }

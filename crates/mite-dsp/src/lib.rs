@@ -21,6 +21,7 @@ pub mod hysteresis;
 pub mod leveler;
 pub mod limit;
 pub mod linear_phase;
+pub mod linear_split;
 pub mod loudness;
 pub mod matching;
 pub mod melody;

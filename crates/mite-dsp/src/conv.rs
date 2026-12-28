@@ -275,7 +275,9 @@ impl Convolver {
             self.input[1][i] = finite(*r);
             let (yl, yr) = if self.outgoing.is_some() {
                 // Raised-cosine crossfade from the outgoing kernel to the new one.
-                let t = self.fade as f64 / self.fade_len as f64;
+                // It lasts until the next block starts, past its length: held at the end (it went
+                // on into the cosine, 1 % back, and stepped).
+                let t = (self.fade as f64 / self.fade_len as f64).min(1.0);
                 let w = 0.5 - 0.5 * (std::f64::consts::PI * t).cos();
                 if self.fade_started {
                     self.fade += 1;
