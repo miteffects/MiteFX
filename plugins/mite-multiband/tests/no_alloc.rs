@@ -13,6 +13,9 @@ fn engine_process_never_allocates() {
     let history: HistoryTap<{ record::WIDTH }> = HistoryTap::new(1024);
     let (pre, post) = (SpectrumTap::new(8192), SpectrumTap::new(8192));
     let mut engine = MbEngine::new(sr, &s);
+    let auto = std::sync::Arc::new(mite_dsp::auto_gain::AutoGain::default());
+    engine.measure_auto(auto.clone());
+    s.auto_gain = true;
     let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
     let key = vec![0.3f32; 256];
     for i in 0..1600 {
@@ -33,6 +36,9 @@ fn engine_process_never_allocates() {
         s.delta = (i / 100) % 3 == 2;
         s.bypass = (i / 210) % 4 == 3;
         s.linear_phase = i / 400 % 2 == 1;
+        if i % 25 == 0 {
+            auto.touch();
+        }
         for (k, (a, b)) in l.iter_mut().zip(r.iter_mut()).enumerate() {
             let x = (((i * 256 + k) as f32) * 0.05).sin() * if (i / 7) % 2 == 0 { 0.5 } else { 0.001 };
             *a = x;

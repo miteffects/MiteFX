@@ -4,6 +4,7 @@
 //! path, and nothing here knows about plugin frameworks or UI.
 
 pub mod analyzer;
+pub mod auto_gain;
 pub mod conv;
 pub mod crossover;
 pub mod deess;

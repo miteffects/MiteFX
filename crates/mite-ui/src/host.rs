@@ -22,6 +22,46 @@ pub trait ParamHost {
     fn end_gesture(&self, id: &str);
 }
 
+/// The host as an editor's events write to it, for a plugin with a measured auto gain: `touched`
+/// hears of every control moved by hand (automation never passes through here).
+pub struct TouchHost<'a, F: Fn(&str)> {
+    inner: &'a dyn ParamHost,
+    touched: F,
+}
+
+impl<'a, F: Fn(&str)> TouchHost<'a, F> {
+    pub fn new(inner: &'a dyn ParamHost, touched: F) -> Self {
+        Self { inner, touched }
+    }
+}
+
+impl<F: Fn(&str)> ParamHost for TouchHost<'_, F> {
+    fn normalized(&self, id: &str) -> f32 {
+        self.inner.normalized(id)
+    }
+    fn plain(&self, id: &str, normalized: f32) -> f32 {
+        self.inner.plain(id, normalized)
+    }
+    fn normalize(&self, id: &str, plain: f32) -> f32 {
+        self.inner.normalize(id, plain)
+    }
+    fn default_normalized(&self, id: &str) -> f32 {
+        self.inner.default_normalized(id)
+    }
+    fn begin_gesture(&self, id: &str) {
+        self.inner.begin_gesture(id);
+    }
+    fn set_normalized(&self, id: &str, normalized: f32) {
+        if self.inner.normalized(id) != normalized {
+            (self.touched)(id);
+        }
+        self.inner.set_normalized(id, normalized);
+    }
+    fn end_gesture(&self, id: &str) {
+        self.inner.end_gesture(id);
+    }
+}
+
 /// The host as a view's own events see it: everything passes through, and a write is noted, so
 /// the edit can become an undo step (automation and host changes never pass through here).
 pub struct RecordingHost<'a> {

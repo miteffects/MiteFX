@@ -85,10 +85,12 @@ fn quadrants_power_and_footer_toggles() {
     assert_eq!(plain(&host, &band_id(0, B_BYPASS.id)), 1.0);
     for id in [AUTO_GAIN.id, DELTA.id, BYPASS.id] {
         let at = view.footer_toggle(id).expect("drawn").center();
+        let was = plain(&host, id);
+        assert_eq!(was, if id == AUTO_GAIN.id { 1.0 } else { 0.0 }, "{id} at first");
         click(&mut view, &host, at);
-        assert_eq!(plain(&host, id), 1.0, "{id} on");
+        assert_eq!(plain(&host, id), 1.0 - was, "{id} switched");
         click(&mut view, &host, at);
-        assert_eq!(plain(&host, id), 0.0, "{id} off");
+        assert_eq!(plain(&host, id), was, "{id} back");
     }
 }
 
@@ -142,6 +144,8 @@ fn a_bands_figure_is_the_reduction_the_engine_makes() {
     host.set_plain(&band_id(0, B_THRESH.id), -40.0);
     host.set_plain(&band_id(0, B_RATIO.id), 2.0);
     host.set_plain(&band_id(0, "range"), 24.0);
+    // The reduction alone, nothing given back.
+    host.set_plain(AUTO_GAIN.id, 0.0);
     draw(&mut view, &host);
     let s = settings(&host);
     let mut engine = MbEngine::new(48_000.0, &s);
@@ -170,4 +174,26 @@ fn the_phase_list_switches_the_split() {
     click(&mut view, &host, rows[1].center());
     assert_eq!(plain(&host, "phase"), 1.0);
     assert!(view.phase_rows().is_empty());
+}
+
+#[test]
+fn only_a_hand_on_a_control_that_matters_asks_for_the_auto_gain() {
+    let shared = Arc::new(MbShared::new());
+    let mut view = MbView::new(shared.clone()).with_preset_dir(std::env::temp_dir().join(format!("mitefx-mb-auto-{}", std::process::id())));
+    let host = memory_host();
+    draw(&mut view, &host);
+    // The host moves the threshold (automation): nothing is asked.
+    host.set_plain(&band_id(0, B_THRESH.id), -33.0);
+    draw(&mut view, &host);
+    assert_eq!(shared.auto.touches(), 0);
+    let c = view.band_square(&host, 0).expect("one band").center();
+    drag(&mut view, &host, c, c + (40.0, -60.0));
+    assert!(shared.auto.touches() > 0);
+    use mite_multiband::params::auto_gain_matters;
+    for id in ["mix", "out_gain", "bypass", "delta", "listen", "phase", "b2_solo", "b2_mute", "b2_delta", "b2_gain"] {
+        assert!(!auto_gain_matters(id), "{id}");
+    }
+    for id in ["b1_thresh", "b3_bypass", "x2_freq", "auto_gain", "link", "k1_gain", "sc_source"] {
+        assert!(auto_gain_matters(id), "{id}");
+    }
 }

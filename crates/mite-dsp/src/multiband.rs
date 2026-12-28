@@ -22,6 +22,7 @@ use crate::dynamics::{CompSettings, Compressor, Detector, Stage, Style, stage_ga
 use crate::eq::{BandSettings, MAX_SECTIONS, Sections, design};
 use crate::filter::Tdf2;
 use crate::output::DryDelay;
+use crate::auto_gain::{Measured, PARTS, Sample};
 use crate::{LinearSmoother, MINUS_INFINITY_DB, db_to_gain, gain_to_db};
 
 pub const BANDS: usize = 6;
@@ -90,6 +91,9 @@ pub struct MbSettings {
     /// Each band's auto makeup: what its dynamics take from music at a working level, given back
     /// ([`band_makeup_db`]; a function of the settings alone).
     pub auto_gain: bool,
+    /// Added to each band's auto makeup, dB: what a measurement of the sound itself corrects
+    /// (`auto_gain`).
+    pub auto_offset_db: [f32; BANDS],
     /// The bands split without turning the phase ([`crate::linear_split`]). Its owner does the
     /// split and plays the bands through [`Multiband::process_bands`]; nothing here reads it.
     pub linear_phase: bool,
@@ -109,6 +113,7 @@ impl Default for MbSettings {
             bypass: false,
             listen: false,
             auto_gain: false,
+            auto_offset_db: [0.0; BANDS],
             linear_phase: false,
         }
     }
@@ -219,9 +224,81 @@ fn band_auto_db(s: &MbSettings, b: usize) -> f32 {
     if !s.auto_gain || s.bands[b].bypass {
         return 0.0;
     }
+    band_law_db(s, b) + s.auto_offset_db[b]
+}
+
+/// [`band_makeup_db`] of band `b` in its region.
+fn band_law_db(s: &MbSettings, b: usize) -> f32 {
     let layout = Layout::<BANDS>::new(&s.crossovers);
     let (lo, hi) = layout.region(b, &s.crossovers).unwrap_or((FREQ_MIN, FREQ_MAX));
     band_makeup_db(&s.bands[b].stage, lo, hi)
+}
+
+impl Measured for MbSettings {
+    const FULL_RANGE: bool = true;
+
+    fn question(&self) -> Self {
+        let bands = std::array::from_fn(|b| MbBand { gain_db: 0.0, mute: false, solo: false, delta: false, ..self.bands[b] });
+        Self { bands, mix: 1.0, out_db: 0.0, delta: false, bypass: false, listen: false, auto_gain: false, auto_offset_db: [0.0; BANDS], linear_phase: false, ..*self }
+    }
+
+    fn law_db(&self) -> [f32; PARTS] {
+        std::array::from_fn(|b| if self.bands[b].bypass { 0.0 } else { band_law_db(self, b) })
+    }
+
+    /// Each band by itself, against what went into it: the balance between them stays too.
+    fn makeup_db(&self, sound: &Sample) -> [Option<f32>; PARTS] {
+        let s = self.question();
+        let mut core = Core::new(sound.rate);
+        core.reset(&s);
+        let (layout, cross) = (core.layout, core.cross);
+        let split = |splits: &mut Split<BANDS>, x: &[Vec<f32>], eq: Option<(&[Sections; KEY_BANDS], &mut KeyFilters)>| {
+            let mut out: Vec<Vec<Vec<f32>>> = vec![vec![Vec::with_capacity(x[0].len()); x.len()]; BANDS];
+            let mut eq = eq;
+            for (c, x) in x.iter().enumerate() {
+                for &x in x {
+                    let mut y = f64::from(x);
+                    if let Some((sections, filters)) = &mut eq {
+                        for (sections, filters) in sections.iter().zip(&mut filters[c]) {
+                            for (st, coeffs) in filters.iter_mut().zip(sections.as_slice()) {
+                                y = st.process(coeffs, y);
+                            }
+                        }
+                    }
+                    for (out, v) in out.iter_mut().zip(by_slot(splits, c, y, &layout, &cross)) {
+                        out[c].push(v as f32);
+                    }
+                }
+            }
+            out
+        };
+        let bands = split(&mut core.split, &sound.main, None);
+        let keys = if sound.key.is_empty() { Vec::new() } else { split(&mut core.key_split, &sound.key, Some((&core.key_sections, &mut core.key_filters))) };
+        std::array::from_fn(|b| {
+            layout.position(b)?;
+            let cs = comp_settings(&s, b);
+            if !cs.stages[0].on {
+                return Some(0.0);
+            }
+            let comp = &mut core.comps[b];
+            comp.reset(&cs);
+            let mut out = bands[b].clone();
+            let n = out[0].len();
+            // An external key with nothing on it is silence.
+            let silence = vec![0.0; CHUNK];
+            for at in (0..n).step_by(CHUNK) {
+                let end = (at + CHUNK).min(n);
+                let key: [&[f32]; 2] = std::array::from_fn(|c| keys.get(b).map_or(&silence[..end - at], |k| &k[c.min(k.len() - 1)][at..end]));
+                let mut parts = out.iter_mut().map(|c| &mut c[at..end]);
+                match (parts.next(), parts.next()) {
+                    (Some(l), Some(r)) => { comp.process(&mut [l, r], cs.external_key.then_some(&key[..]), &cs); }
+                    (Some(m), None) => { comp.process(&mut [m], cs.external_key.then_some(&key[..1]), &cs); }
+                    _ => {}
+                }
+            }
+            sound.lost_db(&bands[b], &out, comp.latency()).map(|db| db.min(24.0))
+        })
+    }
 }
 
 /// The band's compressor settings: its stage (off while bypassed), its gain as makeup.
@@ -394,6 +471,9 @@ fn faders(s: &MbSettings, layout: &Layout<BANDS>) -> ([f32; BANDS], f32) {
     (std::array::from_fn(|b| if heard[b] && (!any_delta || s.bands[b].delta) { 1.0 } else { 0.0 }), if any_delta { 1.0 } else { 0.0 })
 }
 
+/// The sidechain EQ's states, per channel.
+type KeyFilters = [[[Tdf2; MAX_SECTIONS]; KEY_BANDS]; 2];
+
 struct Core {
     /// The crossovers it splits at (which are on says which bands exist).
     crossovers: [Option<f32>; CROSSOVERS],
@@ -415,7 +495,7 @@ struct Core {
     comps: Vec<Compressor>,
     key_sections: [Sections; KEY_BANDS],
     key_designed: [BandSettings; KEY_BANDS],
-    key_filters: [[[Tdf2; MAX_SECTIONS]; KEY_BANDS]; 2],
+    key_filters: KeyFilters,
     /// Band audio and band key per slot and channel, one chunk.
     band: Vec<[Vec<f32>; 2]>,
     key: Vec<[Vec<f32>; 2]>,

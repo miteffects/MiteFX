@@ -3,6 +3,7 @@
 //! spectrum.
 
 use mite_core::{HistoryTap, SpectrumTap};
+use mite_dsp::auto_gain::{AutoGain, AutoLink};
 use mite_dsp::multiband::{MbSettings, MbTelemetry, Multiband, BANDS};
 use mite_dsp::linear_split::{linear_split_latency, LinearSplit};
 use mite_dsp::output::DryDelay;
@@ -57,6 +58,8 @@ pub struct MbEngine {
     switch: Switch,
     dip: LinearSmoother,
     sample_rate: f32,
+    /// Auto gain measured on the sound itself; without it, the law from the settings.
+    auto: Option<AutoLink<MbSettings>>,
 }
 
 impl MbEngine {
@@ -75,14 +78,28 @@ impl MbEngine {
             switch: Switch::Steady,
             dip: LinearSmoother::new_s_curve(1.0),
             sample_rate,
+            auto: None,
         };
         e.prepare(sample_rate, s);
         e
     }
 
+    /// Measures the auto gain on the sound from now on. Allocates, starts its worker.
+    pub fn measure_auto(&mut self, shared: std::sync::Arc<AutoGain>) {
+        self.auto = Some(AutoLink::new(shared, self.sample_rate, &MbSettings::default()));
+    }
+
+    /// `s` with the measured auto gain in force.
+    fn active(&self, s: &MbSettings) -> MbSettings {
+        MbSettings { auto_offset_db: self.auto.as_ref().map_or([0.0; BANDS], AutoLink::offsets_db), ..*s }
+    }
+
     /// Allocates.
     pub fn prepare(&mut self, sample_rate: f32, s: &MbSettings) {
         self.sample_rate = sample_rate;
+        if let Some(a) = &mut self.auto {
+            a.prepare(sample_rate);
+        }
         self.mb = Multiband::new(sample_rate);
         self.linear = s.linear_phase;
         self.split.prepare(sample_rate, CHUNK, &s.crossovers, self.linear);
@@ -96,6 +113,7 @@ impl MbEngine {
     }
 
     pub fn reset(&mut self, s: &MbSettings) {
+        let s = &self.active(s);
         self.mb.reset(s);
         // As a fresh start plays: in the mode set, on the crossovers set (where their kernels are
         // still being made, they fade in).
@@ -118,9 +136,13 @@ impl MbEngine {
         self.mb.latency() + if self.linear { linear_split_latency(self.sample_rate) } else { 0 }
     }
 
-    /// Whether the host renders offline (then Linear Phase waits for its kernels).
+    /// Whether the host renders offline (then Linear Phase waits for its kernels, and a
+    /// change of settings for its auto gain).
     pub fn set_offline(&mut self, offline: bool) {
         self.split.set_offline(offline);
+        if let Some(a) = &mut self.auto {
+            a.set_offline(offline);
+        }
     }
 
     /// A change of phase mode: into Linear Phase, first its kernels and its delays fill while the
@@ -221,6 +243,11 @@ impl MbEngine {
             return;
         }
         let len = channels.iter().map(|c| c.len()).min().unwrap_or(0);
+        if let Some(a) = &mut self.auto {
+            let key = key.filter(|k| !k.is_empty() && k.iter().all(|c| c.len() >= len)).map(|k| [&k[0][..len], &k[k.len().min(2) - 1][..len]]);
+            a.follow([&channels[0][..len], &channels[n_ch - 1][..len]], key, s);
+        }
+        let s = &self.active(s);
         let mut start = 0;
         while start < len {
             let n = self.follow_phase(s, (len - start).min(self.slice_len - self.slice_pos).min(CHUNK));

@@ -84,7 +84,7 @@ pub struct CompEngine {
     slice_pos: usize,
     acc: [f32; record::WIDTH],
     /// Auto makeup measured on the sound itself; without it, the law from the settings.
-    auto: Option<AutoLink>,
+    auto: Option<AutoLink<CompSettings>>,
 }
 
 impl CompEngine {
@@ -119,7 +119,7 @@ impl CompEngine {
 
     /// Measures the auto makeup on the sound from now on (`auto_gain`). Allocates, starts its worker.
     pub fn measure_auto(&mut self, shared: std::sync::Arc<crate::auto_gain::AutoGain>) {
-        self.auto = Some(AutoLink::new(shared, self.sample_rate));
+        self.auto = Some(AutoLink::new(shared, self.sample_rate, &CompSettings::default()));
     }
 
     /// Whether the host renders offline (then a change of settings waits for its makeup).

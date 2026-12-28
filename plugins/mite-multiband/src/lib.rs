@@ -31,7 +31,9 @@ pub struct MbShared {
     pub preset: Arc<CurrentPreset>,
     /// The gain-reduction gauge's scale (0: Auto; the parameters' store).
     pub gr_range: Arc<AtomicF32>,
-    }
+    /// The measured auto gain (the parameters' store, saved with the session).
+    pub auto: Arc<mite_dsp::auto_gain::AutoGain>,
+}
 
 impl MbShared {
     pub fn new() -> Self {
@@ -39,7 +41,7 @@ impl MbShared {
     }
 
     pub fn with_stores(snapshots: Arc<Snapshots>, preset: Arc<CurrentPreset>, gr_range: Arc<AtomicF32>) -> Self {
-        Self { history: HistoryTap::new(HISTORY_RECORDS), spectrum: SpectrumTap::new(mite_dsp::analyzer::ANALYZER_SIZE), post: SpectrumTap::new(mite_dsp::analyzer::ANALYZER_SIZE), key_spectrum: SpectrumTap::new(mite_dsp::analyzer::ANALYZER_SIZE), sample_rate: AtomicF32::new(48_000.0), latency: AtomicF32::new(0.0), snapshots, preset, gr_range }
+        Self { history: HistoryTap::new(HISTORY_RECORDS), spectrum: SpectrumTap::new(mite_dsp::analyzer::ANALYZER_SIZE), post: SpectrumTap::new(mite_dsp::analyzer::ANALYZER_SIZE), key_spectrum: SpectrumTap::new(mite_dsp::analyzer::ANALYZER_SIZE), sample_rate: AtomicF32::new(48_000.0), latency: AtomicF32::new(0.0), snapshots, preset, gr_range, auto: Arc::default() }
     }
 }
 
@@ -59,8 +61,11 @@ pub struct MiteMultiband {
 impl Default for MiteMultiband {
     fn default() -> Self {
         let params = Arc::new(MbParams::default());
-        let engine = MbEngine::new(48_000.0, &params.settings());
-        let shared = Arc::new(MbShared::with_stores(params.snapshots.clone(), params.preset.clone(), params.gr_range.clone()));
+        let mut engine = MbEngine::new(48_000.0, &params.settings());
+        engine.measure_auto(params.auto.clone());
+        let mut shared = MbShared::with_stores(params.snapshots.clone(), params.preset.clone(), params.gr_range.clone());
+        shared.auto = params.auto.clone();
+        let shared = Arc::new(shared);
         Self { params, engine, shared, reported_latency: 0 }
     }
 }

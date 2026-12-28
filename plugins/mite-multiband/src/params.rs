@@ -25,7 +25,10 @@ pub const GR_RANGE_DEFAULT: f32 = 12.0;
 pub const STATE_VERSION: u32 = 3;
 
 /// State 1 → 2: auto gain is new. Absent from an older state, it reads as off.
-pub fn v1_to_v2(_state: &mut nih_plug::wrapper::state::PluginState) {}
+pub fn v1_to_v2(state: &mut nih_plug::wrapper::state::PluginState) {
+    // On by default since 2026-12-28; a session from before it keeps its sound.
+    state.params.entry(AUTO_GAIN.id.to_owned()).or_insert(nih_plug::wrapper::state::ParamValue::Bool(false));
+}
 
 /// State 2 → 3: the phase choice is new. Absent, it reads as Minimum Phase.
 pub fn v2_to_v3(_state: &mut nih_plug::wrapper::state::PluginState) {}
@@ -45,9 +48,16 @@ pub const OUT_GAIN: ParamSpec = spec("out_gain", "Output", "dB", -24.0, 24.0, 0.
 pub const DELTA: BoolSpec = BoolSpec { id: "delta", name: "Delta", default: false };
 pub const BYPASS: BoolSpec = BoolSpec { id: "bypass", name: "Bypass", default: false };
 pub const SC_SOURCE: ChoiceSpec = ChoiceSpec { id: "sc_source", name: "Sidechain", choices: &["Internal", "External"], default: 0 };
-/// Each band given back what its settings take from music at a working level (`band_makeup_db`). Appended
-/// in state 2.
-pub const AUTO_GAIN: BoolSpec = BoolSpec { id: "auto_gain", name: "Auto Gain", default: false };
+/// Each band given back what its settings take from the sound itself (`mite_dsp::auto_gain`), or from
+/// music at a working level until it was heard (`band_makeup_db`). Appended in state 2; on by default
+/// since 2026-12-28.
+pub const AUTO_GAIN: BoolSpec = BoolSpec { id: "auto_gain", name: "Auto Gain", default: true };
+/// Session field: the measured auto gain and the sound it was measured on, once there is one.
+pub const AUTO_GAIN_KEY: &str = "auto_gain";
+/// Whether moving the parameter `id` asks for the auto gain again.
+pub fn auto_gain_matters(id: &str) -> bool {
+    !matches!(id, "mix" | "out_gain" | "delta" | "bypass" | "listen" | "phase") && !["_solo", "_mute", "_delta"].iter().any(|e| id.ends_with(e)) && !(id.starts_with('b') && id.ends_with("_gain"))
+}
 /// How the bands are split: LR4 crossovers (no latency; the phase turns at each) or linear-phase
 /// kernels (no phase turn, 90.7 ms of latency). Appended in state 3.
 pub const PHASE: ChoiceSpec = ChoiceSpec { id: "phase", name: "Phase", choices: &["Minimum Phase", "Linear Phase"], default: 0 };
@@ -318,6 +328,8 @@ pub struct MbParams {
     pub preset: std::sync::Arc<CurrentPreset>,
     /// The gain-reduction gauge's scale, dB (0: Auto).
     pub gr_range: std::sync::Arc<mite_core::AtomicF32>,
+    /// The measured auto gain (a session field, `auto_gain`, once there is one).
+    pub auto: std::sync::Arc<mite_dsp::auto_gain::AutoGain>,
 }
 
 impl Default for MbParams {
@@ -341,6 +353,7 @@ impl Default for MbParams {
             snapshots: std::sync::Arc::new(Snapshots::new()),
             preset: std::sync::Arc::new(CurrentPreset::default()),
             gr_range: std::sync::Arc::new(mite_core::AtomicF32::new(GR_RANGE_DEFAULT)),
+            auto: std::sync::Arc::default(),
         }
     }
 }
@@ -364,6 +377,7 @@ impl MbParams {
             bypass: self.bypass.value(),
             listen: external && self.listen.value(),
             auto_gain: self.auto_gain.value(),
+            auto_offset_db: [0.0; BANDS],
             linear_phase: self.phase.value() == 1,
         }
     }
@@ -376,12 +390,16 @@ unsafe impl Params for MbParams {
         let live = mite_plugin::state::live_values(self, &sound_ids());
         let mut fields = mite_plugin::state::session_fields(STATE_VERSION, &self.snapshots, &self.preset, live);
         mite_plugin::state::add_view_range(&mut fields, mite_plugin::state::GR_RANGE_KEY, self.gr_range.load(), GR_RANGE_DEFAULT);
+        if let Some(text) = self.auto.save() {
+            fields.insert(AUTO_GAIN_KEY.to_owned(), text);
+        }
         fields
     }
 
     fn deserialize_fields(&self, serialized: &std::collections::BTreeMap<String, String>) {
         mite_plugin::state::load_session_fields(serialized, &self.snapshots, &self.preset);
         self.gr_range.store(mite_plugin::state::view_range(serialized, mite_plugin::state::GR_RANGE_KEY, GR_RANGE_DEFAULT));
+        self.auto.load(serialized.get(AUTO_GAIN_KEY).map(String::as_str));
     }
 
     fn param_map(&self) -> Vec<(String, ParamPtr, String)> {

@@ -113,6 +113,32 @@ pub fn comp_auto_makeup_db(s: &CompSettings) -> f32 {
     let rest_db = if rest.iter().any(|st| st.on) { auto_makeup_db(&rest) } else { 0.0 };
     (vocal_db + rest_db).clamp(-24.0, 48.0) + s.auto_offset_db
 }
+
+impl crate::auto_gain::Measured for CompSettings {
+    fn question(&self) -> Self {
+        Self { makeup_db: 0.0, listen: false, solo: None, oversampling: 1, auto_offset_db: 0.0, ..*self }
+    }
+
+    fn law_db(&self) -> [f32; crate::auto_gain::PARTS] {
+        crate::auto_gain::whole(comp_auto_makeup_db(&Self { auto_offset_db: 0.0, ..*self }))
+    }
+
+    fn makeup_db(&self, sound: &crate::auto_gain::Sample) -> [Option<f32>; crate::auto_gain::PARTS] {
+        let mut s = Self { auto_makeup: false, ..self.question() };
+        if sound.main.len() == 1 {
+            // Both channels the same: the side is silent and the link has nothing to do.
+            s.mid_side = false;
+        }
+        let mut comp = Compressor::new(sound.rate);
+        comp.prepare(sound.rate, &s);
+        comp.reset(&s);
+        let out = sound.play(|x, key| {
+            comp.process(x, key.as_ref().map(|k| &k[..]), &s);
+        });
+        crate::auto_gain::whole(sound.lost_db(&sound.main, &out, comp.latency()))
+    }
+}
+
 /// Smart: crest factor that leaves the release alone, dB; programme below this level is silence.
 const CREST_REF_DB: f32 = 10.0;
 const PROGRAM_GATE_DB: f32 = -50.0;

@@ -26,7 +26,7 @@ pub mod widgets;
 pub mod window;
 
 pub use effects::Effects;
-pub use host::{write_if_changed, MemoryParamHost, ParamHost, RecordingHost};
+pub use host::{write_if_changed, MemoryParamHost, ParamHost, RecordingHost, TouchHost};
 pub use text::{Align, TextStyle, Typesetter};
 pub use tokens::{Theme, ThemeKind};
 pub use view::{DrawCx, Key, Modifiers, MouseButton, UiEvent, View};

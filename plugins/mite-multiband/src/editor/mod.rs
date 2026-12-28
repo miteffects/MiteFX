@@ -23,7 +23,7 @@ use mite_ui::widgets::rail::{draw_badge, draw_glyph, glyph as rail_glyph, hatch,
 use mite_ui::widgets::footer::draw_dropdown_button;
 use mite_ui::widgets::key_eq::KeySpectrum;
 use mite_ui::widgets::{Dropdown, DropdownEvent, Footer, FooterDial, FooterToggle, GrGauge, Help, KeyEq, Knob, KnobKind, Readout, ToggleGlyph, READOUT_FLOOR_DB};
-use mite_ui::{write_if_changed, Align, DrawCx, Key, Modifiers, MouseButton, ParamHost, RecordingHost, TextStyle, UiEvent, View};
+use mite_ui::{write_if_changed, Align, DrawCx, Key, Modifiers, MouseButton, ParamHost, RecordingHost, TextStyle, TouchHost, UiEvent, View};
 
 use crate::dsp::{record, HISTORY_RECORDS, HISTORY_SLICE_MS};
 use mite_ui::widgets::history::{self, HistoryLane};
@@ -168,6 +168,7 @@ pub fn settings(host: &dyn ParamHost) -> MbSettings {
         bypass: on(BYPASS.id),
         listen: external && on(LISTEN.id),
         auto_gain: on(AUTO_GAIN.id),
+        auto_offset_db: [0.0; BANDS],
         linear_phase: on(PHASE.id),
     }
 }
@@ -293,7 +294,7 @@ impl MbView {
             FOOTER_TOP,
             (WIDTH, HEIGHT),
             vec![
-                FooterToggle { id: AUTO_GAIN.id, glyph: ToggleGlyph::Auto, words: "Auto gain — gives each band back what its settings take from music at a normal level (fixed: it never follows the sound)" },
+                FooterToggle { id: AUTO_GAIN.id, glyph: ToggleGlyph::Auto, words: "Auto gain — gives each band back what its settings take from the last seconds heard; it moves only when you turn a control" },
                 FooterToggle { id: LISTEN.id, glyph: ToggleGlyph::Listen, words: "Listen — hear the sidechain as the external bands' detectors hear it (after its EQ)" },
                 FooterToggle { id: DELTA.id, glyph: ToggleGlyph::Delta, words: "Delta — hear only what the bands' dynamics change" },
                 FooterToggle { id: BYPASS.id, glyph: ToggleGlyph::Bypass, words: "Bypass — the input, latency kept" },
@@ -1451,6 +1452,8 @@ impl View for MbView {
     }
 
     fn event(&mut self, event: &UiEvent, host: &dyn ParamHost) -> bool {
+        let shared = self.shared.clone();
+        let host = &TouchHost::new(host, |id| if auto_gain_matters(id) { shared.auto.touch() });
         self.sync_knobs(host);
         self.session.begin(host);
         let recording = RecordingHost::new(host);
