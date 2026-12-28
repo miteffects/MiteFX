@@ -645,6 +645,14 @@ thickness show the level that plays. No phrase edits by hand here (Leveler has t
 level does that. Fixed with it: a note's edit still waiting for its render was lost when something
 else on the track changed at the same moment.
 
+**A track sounds from the first moment (2026-12-28,** user: "on first play, vocals are very quiet at
+first and then they gain their volume"**).** Until a clip's notes were found, its track played
+silence: 3 s of the first play after opening the user's project (measured in REAPER, one track
+alone). Clips now play as sung, with their leveling, as soon as their audio is read
+(`AraState::play_as_sung`), and turn to their render when it comes, what differs fading over 5 ms.
+An edited note is therefore heard unedited for those first seconds. An offline render waits for
+every clip instead (`Session::unsettled`, at most 60 s): it could start without the vocal.
+
 ### 16. Mite DeNoise. Rival: Acon Digital DeNoise
 
 Spectral noise reduction (user, 2026-11-09: "the functionality of Acon Digital's DeNoise but

@@ -93,6 +93,20 @@ impl PartialEq for Key {
     }
 }
 
+/// The automatic target of a track, LUFS: the loudness its clips (`takes`) have as sung.
+pub fn auto_target(model: &mite_ara::Model, takes: &[(u64, Arc<Analysis>)]) -> Option<f32> {
+    let parts: Vec<(&Analysis, usize, usize)> = model.regions.values().filter_map(|r| {
+        let a = &takes.iter().find(|t| t.0 == r.modification)?.1;
+        Some((&**a, (r.start_in_modification.max(0.0) * a.fs) as usize, ((r.start_in_modification + r.duration_in_modification).max(0.0) * a.fs) as usize))
+    }).collect();
+    mite_dsp::leveler::loudness_of(&parts)
+}
+
+/// The gains of a take on its own time, before any note is moved.
+pub fn as_sung(take: &Analysis, settings: &Settings, target_db: f32) -> Arc<Curve> {
+    take.plan(settings, &Edits::default(), target_db).curve
+}
+
 /// The gains of a take of `len` samples toward `target_db`, on the time of its render. `old`
 /// is kept when nothing it came from changed.
 pub fn curve_of(take: &Arc<Analysis>, settings: &Settings, target_db: f32, notes: &melody::Analysis, edits: &[NoteEdit], len: usize, old: Option<&(Key, Arc<Curve>)>) -> (Key, Arc<Curve>) {
@@ -102,7 +116,7 @@ pub fn curve_of(take: &Arc<Analysis>, settings: &Settings, target_db: f32, notes
     if let Some(o) = old.filter(|o| o.0 == key) {
         return o.clone();
     }
-    let sung = take.plan(settings, &Edits::default(), target_db).curve;
+    let sung = as_sung(take, settings, target_db);
     let curve = if moved {
         let map = TimeMap::new(&notes.notes, edits, len);
         Arc::new(sung.warped(len, |out| map.map(out)))

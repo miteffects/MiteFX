@@ -11,6 +11,8 @@ use mite_core::{AtomicF32, SpectrumTap, StereoMeter};
 use mite_dsp::MINUS_INFINITY_DB;
 use nih_plug::prelude::*;
 
+// (Measured gains, dB: one happens to read 0.7071.)
+#[allow(clippy::approx_constant)]
 mod auto_gain;
 pub mod dsp;
 pub mod editor;

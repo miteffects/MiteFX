@@ -12,6 +12,9 @@ use crate::session::{RecordBuffer, Rendered, Session};
 /// The crossfade between the input and the take at the take's ends, ms.
 pub const EDGE_MS: f32 = 5.0;
 
+/// An offline render waits this long for its clips (a live one never waits).
+const OFFLINE_WAIT_S: u64 = 60;
+
 /// The transport as the plugin needs it.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Transport {
@@ -37,6 +40,23 @@ pub struct PitchEngine {
     local_gain: f32,
     blend_step: f32,
     glide: Glide,
+    /// Another render came while one played: what it would jump by, fading out over [`EDGE_MS`].
+    jump: f32,
+    jump_fade: f32,
+    offline: bool,
+}
+
+/// What `r` plays at timeline sample `at`, before its leveling, and the gain it wants.
+#[inline]
+fn read(r: &Rendered, at: i64) -> Option<(f32, f32)> {
+    let g = r.segments.iter().find(|g| at >= g.start && at < g.start + g.len as i64)?;
+    let from = g.offset as f64 + (at - g.start) as f64 * g.rate;
+    let v = match &g.sinc {
+        // A clip of another rate than the host's: read between its samples.
+        Some(t) => t.read(&g.audio, from),
+        None => g.audio.get(g.offset + (at - g.start) as usize).copied().unwrap_or(0.0),
+    };
+    Some((v, g.gain.as_ref().map_or(1.0, |c| c.at(from))))
 }
 
 /// The leveling gain as it plays: a new render's gain is reached from the last one over
@@ -81,6 +101,9 @@ impl PitchEngine {
             local_pos: 0,
             local_gain: 0.0,
             glide: Glide { last: 1.0, off: 0.0, fade: 0.0, fresh: false },
+            jump: 0.0,
+            jump_fade: 0.0,
+            offline: false,
         };
         e.prepare(sample_rate);
         e
@@ -90,7 +113,14 @@ impl PitchEngine {
         self.blend_step = 1.0 / (EDGE_MS * 0.001 * sample_rate).max(1.0);
     }
 
+    /// Whether the host renders offline: then playing waits until every clip is worked out (else
+    /// a bounce made right after opening a project starts without the edits).
+    pub fn set_offline(&mut self, on: bool) {
+        self.offline = on;
+    }
+
     pub fn reset(&mut self) {
+        self.jump_fade = 0.0;
         self.blend = 0.0;
         self.glide.fresh = false;
         self.glide.fade = 0.0;
@@ -130,9 +160,24 @@ impl PitchEngine {
                 self.stale_record = Some(back);
             }
         }
+        if self.offline && t.playing && s.unsettled.load(Ordering::Acquire) {
+            let t0 = std::time::Instant::now();
+            while s.unsettled.load(Ordering::Acquire) {
+                if t0.elapsed().as_secs() >= OFFLINE_WAIT_S {
+                    self.offline = false; // a host that never delivers must not stall each block
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        }
         if let Some(r) = s.renders.take() {
             // Something plays: its gain glides to the new one's.
             self.glide.fresh = self.blend > 0.0 || self.local_gain > 0.0;
+            if let (true, true, Some(pos), Some(old)) = (t.playing, self.blend > 0.0, t.pos, &self.rendered) {
+                if let (Some(was), Some(is)) = (read(old, pos), read(&r, pos)) {
+                    (self.jump, self.jump_fade) = (was.0 + self.jump * self.jump_fade - is.0, 1.0);
+                }
+            }
             if let Some(old) = self.rendered.replace(r) {
                 self.retire_render(s, old);
             }
@@ -203,17 +248,13 @@ impl PitchEngine {
         }
         for i in 0..len {
             let at = pos + i as i64;
-            let seg = r.segments.iter().find(|g| at >= g.start && at < g.start + g.len as i64);
+            let seg = read(r, at);
             self.blend = if seg.is_some() { (self.blend + self.blend_step).min(1.0) } else { (self.blend - self.blend_step).max(0.0) };
-            let (v, to) = seg.map_or((0.0, 1.0), |g| {
-                let from = g.offset as f64 + (at - g.start) as f64 * g.rate;
-                let v = match &g.sinc {
-                    // A clip of another rate than the host's: read between its samples.
-                    Some(t) => t.read(&g.audio, from),
-                    None => g.audio.get(g.offset + (at - g.start) as usize).copied().unwrap_or(0.0),
-                };
-                (v, g.gain.as_ref().map_or(1.0, |c| c.at(from)))
-            });
+            let (mut v, to) = seg.unwrap_or((0.0, 1.0));
+            if self.jump_fade > 0.0 {
+                v += self.jump * self.jump_fade;
+                self.jump_fade = (self.jump_fade - self.blend_step).max(0.0);
+            }
             let v = if seg.is_some() { v * self.glide.to(to, self.blend_step) } else { v };
             for ch in channels.iter_mut().take(n_ch) {
                 let dry = if ara { 0.0 } else { ch[i] };

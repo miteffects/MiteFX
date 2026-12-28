@@ -102,6 +102,7 @@ impl Plugin for MitePitch {
         context: &mut impl InitContext<Self>,
     ) -> bool {
         self.engine.prepare(config.sample_rate);
+        self.engine.set_offline(config.process_mode == ProcessMode::Offline);
         self.shared.sample_rate.store(config.sample_rate);
         self.shared.session.set_sample_rate(config.sample_rate);
         context.set_latency_samples(0);

@@ -81,7 +81,7 @@ fn main() {
     let l: Vec<f32> = inter.iter().step_by(2).copied().collect();
     let r: Vec<f32> = inter.iter().skip(1).step_by(2).copied().collect();
     let half = (l.len() / 2) / BLOCK * BLOCK;
-    let spans: [(f64, f64); 8] = [(0.0, 0.025), (0.025, 0.05), (0.05, 0.1), (0.1, 0.2), (0.2, 0.5), (0.5, 1.0), (1.0, 2.0), (2.0, 4.0)];
+    let spans: [(f64, f64); 10] = [(0.0, 0.025), (0.025, 0.05), (0.05, 0.1), (0.1, 0.2), (0.2, 0.5), (0.5, 1.0), (1.0, 2.0), (2.0, 4.0), (4.0, 8.0), (8.0, 16.0)];
     print!("{:<34}", "plugin  [low/mid/high dB, restarted - straight]");
     for (a, b) in spans {
         print!(" {:>17}", format!("{}-{} s", a, b));

@@ -281,3 +281,53 @@ fn a_clip_of_another_rate_plays_in_time_at_the_hosts_rate() {
     // It ends where the region ends (1.5 s of song).
     assert!(out[(2.51 * FS) as usize..].iter().all(|v| v.abs() < 1e-3));
 }
+
+/// Two minutes of singing on one clip, bound as REAPER's player: nothing waited for.
+fn just_opened(tag: &str) -> (TestHost, std::sync::Arc<Session>, PitchEngine, Vec<f32>) {
+    let x: Vec<f32> = std::iter::repeat_with(take).flatten().take(120 * FS as usize).collect();
+    let mut host = TestHost::new(mite_ara::factory(&mite_pitch::ara::INFO));
+    let (_src, _md, rg) = host.add_clip(Audio { fs: FS, l: x.clone(), r: x.clone() }, c"src-long", c"mod-long", 0.0, 0.0, 120.0);
+    let s = session(tag);
+    // SAFETY: the test host's document controller, made by our factory.
+    let inst = unsafe { mite_ara::bind(host.dc, 7, 1) };
+    host.render(inst.extension(), rg);
+    s.bind_ara(inst);
+    (host, s, PitchEngine::new(FS as f32), x)
+}
+
+/// The track was silent until its notes were found, 3 s into the first play after opening a
+/// project (user, 2026-12-28).
+#[test]
+fn a_clip_is_heard_before_its_notes_are_found() {
+    let (_host, s, mut e, x) = just_opened("ara-first");
+    let t0 = std::time::Instant::now();
+    let at = 30_000i64;
+    let mut heard = false;
+    while !heard && t0.elapsed() < Duration::from_secs(30) {
+        heard = song(&mut e, &s, at, 960)[480..].iter().zip(&x[at as usize + 480..]).all(|(a, b)| (a - b).abs() < 1e-6);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(heard && s.unsettled.load(std::sync::atomic::Ordering::Acquire), "heard only once worked out, after {:?}", t0.elapsed());
+    // As sung, and the same through the moment its render comes.
+    let mut pos = at + 960;
+    song(&mut e, &s, pos, 960);
+    pos += 960;
+    while s.unsettled.load(std::sync::atomic::Ordering::Acquire) || pos < at + 96_000 {
+        let from = pos as usize % (x.len() - 960);
+        let y = song(&mut e, &s, from as i64, 480);
+        let worst = y.iter().zip(&x[from..]).map(|(a, b)| (a - b).abs()).enumerate().fold((0, 0.0f32), |w, d| if d.1 > w.1 { d } else { w });
+        assert!(worst.1 < 1e-6, "at {pos}: {worst:?}, {} against {}", y[worst.0], x[from + worst.0]);
+        pos = from as i64 + 480;
+        std::thread::sleep(Duration::from_millis(1));
+        assert!(t0.elapsed() < Duration::from_secs(60));
+    }
+}
+
+#[test]
+fn an_offline_render_waits_for_every_clip() {
+    let (_host, s, mut e, x) = just_opened("ara-bounce");
+    e.set_offline(true);
+    let y = song(&mut e, &s, 0, 48_000);
+    assert!(!s.unsettled.load(std::sync::atomic::Ordering::Acquire));
+    assert!(y[480..].iter().zip(&x[480..]).all(|(a, b)| (a - b).abs() < 1e-6));
+}

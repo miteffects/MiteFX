@@ -285,6 +285,8 @@ pub struct Session {
     jobs: Mutex<Option<mpsc::Sender<Job>>>,
     /// Jobs waiting or running (for tests and the status).
     busy: AtomicUsize,
+    /// A playback renderer whose clips are not all worked out yet: an offline render waits.
+    pub unsettled: AtomicBool,
     /// Bumped whenever the notes or edits change (the editor redraws).
     pub version: AtomicU64,
     /// The song's time as the host's transport last gave it (the audio thread writes it): the
@@ -350,6 +352,7 @@ impl Session {
             recording: Mutex::new(None),
             jobs: Mutex::new(None),
             busy: AtomicUsize::new(0),
+            unsettled: AtomicBool::new(false),
             version: AtomicU64::new(0),
             renders_made: AtomicUsize::new(0),
             history: Mutex::new(History::new()),
@@ -387,9 +390,11 @@ impl Session {
         /// Binds to an ARA document (the host's call, through the CLAP plugin extension): from now on
     /// the take is the clip the host gives, not a transfer.
     pub fn bind_ara(&self, inst: Arc<mite_ara::Instance>) {
+        let renders = AraState::renders(&inst);
         *self.ara.lock().unwrap_or_else(|e| e.into_inner()) = Some(inst);
         self.armed.store(false, Ordering::Release);
         self.lock().status = Status::Analysing;
+        self.unsettled.store(renders, Ordering::Release);
         self.send(Job::Sync);
     }
 
@@ -993,6 +998,10 @@ struct AraState {
     sincs: Vec<((u64, u64), Arc<SincTable>)>,
     /// The host's rate the regions were placed at.
     host: f64,
+    /// Clips played as sung while their notes are being found: the audio and its leveling.
+    sung: std::collections::HashMap<u64, (Arc<Vec<f32>>, Option<Arc<Curve>>)>,
+    /// Every region played has its render.
+    settled: bool,
 }
 
 impl AraState {
@@ -1037,7 +1046,8 @@ impl AraState {
         wanted.extend(shown.iter().filter_map(|id| model.regions.get(id).map(|r| r.modification)));
         wanted.sort_unstable();
         wanted.dedup();
-        let mut changed = false;
+        let mut changed = self.place(s, &st, &model);
+        self.play_as_sung(s, &inst, &model);
         let mut pending = false;
         // The clips worked out afresh from the document.
         let mut renewed: Vec<u64> = Vec::new();
@@ -1083,34 +1093,12 @@ impl AraState {
                 changed = true;
             }
         }
+        self.sung.clear();
+        self.settled = !self.regions.is_empty() && self.regions.iter().all(|r| self.mods.contains_key(&r.0));
         self.mods.retain(|m, _| model.modifications.contains_key(m));
         self.sources.retain(|id, _| model.sources.contains_key(id));
         // The gains (kept apart from `changed`: they replace nothing being edited).
         let relevel = self.level(s, &inst, &model, current_region.as_ref());
-        // Where each played region sits.
-        // The timeline counts the host's samples; the clip, its own (they differ when the clip's
-        // file has another rate than the project).
-        let host = s.host_rate();
-        self.host = host;
-        let regions: Vec<(u64, i64, usize, usize, f64)> = st
-            .playback
-            .iter()
-            .filter_map(|id| {
-                let r = model.regions.get(id)?;
-                let fs = model.modifications.get(&r.modification).and_then(|m| model.sources.get(&m.source)).map(|s| s.sample_rate)?;
-                Some((r.modification, (r.start_in_playback * host).round() as i64, (r.start_in_modification * fs).round().max(0.0) as usize, (r.duration_in_playback * host).round().max(0.0) as usize, fs / host))
-            })
-            .collect();
-        for &(_, _, _, _, rate) in &regions {
-            let key = ((rate * host).to_bits(), host.to_bits());
-            if (rate - 1.0).abs() > 1e-9 && !self.sincs.iter().any(|(k, _)| *k == key) {
-                self.sincs.push((key, Arc::new(SincTable::for_rates(rate * host, host))));
-            }
-        }
-        if regions != self.regions {
-            self.regions = regions;
-            changed = true;
-        }
         // The editor's take: the current region's modification.
         let current = current_region.as_ref().and_then(|r| {
             let fs = model.modifications.get(&r.modification).and_then(|m| model.sources.get(&m.source)).map(|s| s.sample_rate)?;
@@ -1204,6 +1192,62 @@ impl AraState {
         (changed || relevel, take)
     }
 
+    /// Places the regions this instance plays. Returns whether any moved.
+    fn place(&mut self, s: &Session, st: &mite_ara::InstanceState, model: &mite_ara::Model) -> bool {
+        // Where each played region sits.
+        // The timeline counts the host's samples; the clip, its own (they differ when the clip's
+        // file has another rate than the project).
+        let host = s.host_rate();
+        self.host = host;
+        let regions: Vec<(u64, i64, usize, usize, f64)> = st
+            .playback
+            .iter()
+            .filter_map(|id| {
+                let r = model.regions.get(id)?;
+                let fs = model.modifications.get(&r.modification).and_then(|m| model.sources.get(&m.source)).map(|s| s.sample_rate)?;
+                Some((r.modification, (r.start_in_playback * host).round() as i64, (r.start_in_modification * fs).round().max(0.0) as usize, (r.duration_in_playback * host).round().max(0.0) as usize, fs / host))
+            })
+            .collect();
+        for &(_, _, _, _, rate) in &regions {
+            let key = ((rate * host).to_bits(), host.to_bits());
+            if (rate - 1.0).abs() > 1e-9 && !self.sincs.iter().any(|(k, _)| *k == key) {
+                self.sincs.push((key, Arc::new(SincTable::for_rates(rate * host, host))));
+            }
+        }
+        let moved = regions != self.regions;
+        self.regions = regions;
+        moved
+    }
+
+    /// Sends the played clips not worked out yet as they were sung, at the level they will have:
+    /// finding the notes takes seconds, and until then the track was silent (user, 2026-12-28:
+    /// "on first play, vocals are very quiet at first"). [`Self::segments`] turns to a clip's
+    /// render once there is one.
+    fn play_as_sung(&mut self, s: &Session, inst: &mite_ara::Instance, model: &mite_ara::Model) {
+        let source = |m: &mite_ara::AudioModification| model.sources.get(&m.source);
+        let track_of = |m: u64| model.regions.values().find(|r| r.modification == m).map(|r| r.sequence);
+        let mut late: Vec<u64> = self.regions.iter().map(|r| r.0).filter(|m| !self.mods.contains_key(m)).collect();
+        late.sort_unstable();
+        late.dedup();
+        for m in late {
+            let Some(md) = model.modifications.get(&m) else { continue };
+            let Some((audio, fs)) = source(md).and_then(|src| Some((src.audio.clone()?, src.sample_rate))) else { continue };
+            let clips: Vec<&mite_ara::AudioModification> = model.modifications.values().filter(|c| track_of(c.id) == track_of(m)).collect();
+            let settings = clips.iter().find_map(|c| level::of_state(&c.state)).unwrap_or(level::OFF);
+            let mut gain = None;
+            if level::active(&settings) {
+                // The automatic target is the whole track's: known once all of it is read.
+                let Some(takes) = clips.iter().map(|c| { let src = source(c)?; Some((c.id, level::take_of(src.audio.as_ref()?, src.sample_rate))) }).collect::<Option<Vec<_>>>() else { continue };
+                let target = settings.target_db.or_else(|| level::auto_target(model, &takes)).unwrap_or(level::FALLBACK_DB);
+                gain = Some(level::as_sung(&level::take_of(&audio, fs), &settings, target));
+            }
+            self.sung.insert(m, (audio, gain));
+        }
+        if !self.sung.is_empty() {
+            s.renders.send(Box::new(Rendered { segments: self.segments(), ara: Self::renders(inst), take: None }));
+        }
+    }
+
     /// Works out the gains of the clips held, track by track, and publishes the leveling of
     /// `current`'s track. Returns whether any gain changed.
     fn level(&mut self, s: &Session, inst: &mite_ara::Instance, model: &mite_ara::Model, current: Option<&mite_ara::PlaybackRegion>) -> bool {
@@ -1229,11 +1273,7 @@ impl AraState {
                     Some((m.id, level::take_of(src.audio.as_ref()?, src.sample_rate)))
                 }).collect();
                 let take = |m: u64| takes.iter().find(|t| t.0 == m).map(|t| &t.1);
-                let parts: Vec<(&leveler::Analysis, usize, usize)> = model.regions.values().filter_map(|r| {
-                    let a = take(r.modification)?;
-                    Some((&**a, (r.start_in_modification.max(0.0) * a.fs) as usize, ((r.start_in_modification + r.duration_in_modification).max(0.0) * a.fs) as usize))
-                }).collect();
-                auto_db = leveler::loudness_of(&parts);
+                auto_db = level::auto_target(model, &takes);
                 let target = settings.target_db.or(auto_db).unwrap_or(level::FALLBACK_DB);
                 for m in &clips {
                     // The host must play it through us, edited or not.
@@ -1319,14 +1359,17 @@ impl AraState {
         self.regions
             .iter()
             .filter_map(|&(m, start, offset, len, rate)| {
-                let c = self.mods.get(&m)?;
-                let len = len.min((c.render.len().saturating_sub(offset) as f64 / rate) as usize);
+                let (audio, gain) = match self.mods.get(&m) {
+                    Some(c) => (c.render.clone(), self.gains.get(&m).map(|g| g.1.clone())),
+                    None => self.sung.get(&m).cloned()?,
+                };
+                let len = len.min((audio.len().saturating_sub(offset) as f64 / rate) as usize);
                 let same = (rate - 1.0).abs() <= 1e-9;
                 let sinc = if same { None } else { self.sincs.iter().find(|(k, _)| *k == ((rate * self.host).to_bits(), self.host.to_bits())).map(|(_, t)| t.clone()) };
                 if !same && sinc.is_none() {
                     return None;
                 }
-                Some(Segment { start, offset, len, audio: c.render.clone(), rate: if same { 1.0 } else { rate }, sinc, gain: self.gains.get(&m).map(|g| g.1.clone()) })
+                Some(Segment { start, offset, len, audio, rate: if same { 1.0 } else { rate }, sinc, gain })
             })
             .collect()
     }
@@ -1358,6 +1401,7 @@ fn worker(session: Weak<Session>, rx: mpsc::Receiver<Job>) {
     // The current take's render, kept here so an edit re-renders only its stretch.
     let mut current: Option<(i64, Vec<f32>)> = None;
     let mut ara = AraState::default();
+    let mut bound_at: Option<std::time::Instant> = None;
     // The transfer's gains, and what they came from.
     let mut own: Option<(level::Key, Arc<Curve>)> = None;
     let diag = std::env::var_os("MITE_PITCH_DIAG").is_some();
@@ -1502,6 +1546,12 @@ fn worker(session: Weak<Session>, rx: mpsc::Receiver<Job>) {
             } else if let Some(inst) = s.ara() {
                 s.renders.send(Box::new(Rendered { segments: ara.segments(), ara: AraState::renders(&inst), take: None }));
             }
+        }
+        if let Some(inst) = s.ara() {
+            // (After its render is sent. A player the host has given no clip by now has none.)
+            let bound = *bound_at.get_or_insert_with(std::time::Instant::now);
+            let empty = ara.regions.is_empty() && bound.elapsed() > std::time::Duration::from_secs(1);
+            s.unsettled.store(AraState::renders(&inst) && !ara.settled && !empty, Ordering::Release);
         }
         s.busy.fetch_sub(n, Ordering::AcqRel);
     }
