@@ -179,6 +179,33 @@ fn plan(work: &Path) -> Result<Vec<(String, Setting, std::path::PathBuf)>, Strin
             p.push((format!("vocalrange_t-40_range{range}"), Setting { threshold: -40.0, range, style: VOCAL, ..BASE }, stepped.clone()));
         }
     }
+    // MITEFX_ATTACK_MAP=1: Pro-C 3's auto gain over attack (and release) times, and both plugins on
+    // real music (`signals/<name>-44100.wav`, put there by hand), with and without auto gain.
+    if std::env::var_os("MITEFX_ATTACK_MAP").is_some() {
+        let stepped = sig("stepped", &|| signals::stepped_tone(RATE))?;
+        for a in [0.005, 0.05, 0.2, 1.0, 3.0, 10.0, 30.0, 100.0, 250.0] {
+            for (t, r, k) in [(-40.0, 4.0, 0.0), (-20.0, 4.0, 0.0), (-40.0, 10.0, 24.0)] {
+                p.push((format!("atk_t{t}_r{r}_k{k}_a{a}"), Setting { threshold: t, ratio: r, knee: k, attack: a, auto_makeup: true, ..BASE }, stepped.clone()));
+            }
+            p.push((format!("atkvocal_a{a}"), Setting { threshold: -40.0, style: VOCAL, attack: a, auto_makeup: true, ..BASE }, stepped.clone()));
+        }
+        for rel in [10.0, 500.0, 2000.0] {
+            p.push((format!("atkrel{rel}"), Setting { threshold: -40.0, attack: 10.0, release: rel, auto_makeup: true, ..BASE }, stepped.clone()));
+        }
+        let mut music: Vec<_> = std::fs::read_dir(work.join("signals")).map_err(|e| e.to_string())?.flatten().filter_map(|e| Some((e.file_name().to_str()?.strip_prefix("music-")?.strip_suffix("-44100.wav")?.to_owned(), e.path()))).collect();
+        music.sort();
+        for (name, path) in &music {
+            for style in [0, VOCAL] {
+                for t in [-10.0, -20.0, -30.0, -40.0] {
+                    for a in [0.1, 10.0, 30.0] {
+                        for (auto_makeup, tag) in [(true, "mk"), (false, "raw")] {
+                            p.push((format!("music_{name}_s{style}_t{t}_a{a}_{tag}"), Setting { style, threshold: t, knee: 12.0, attack: a, release: 100.0, auto_makeup, ..BASE }, path.clone()));
+                        }
+                    }
+                }
+            }
+        }
+    }
     // Timed three times (a render's time swings with the host): the fastest counts.
     for k in 0..CPU_RUNS {
         p.push((format!("cpu{k}"), Setting { threshold: -30.0, attack: 10.0, release: 100.0, ..BASE }, noise.clone()));

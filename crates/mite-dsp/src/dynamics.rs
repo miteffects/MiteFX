@@ -67,10 +67,27 @@ const AUTO_SLOW_MS: (f32, f32) = (300.0, 5000.0);
 /// before that the curve cancelled at −12 dBFS.)
 pub const AUTO_MAKEUP_SHARE: f32 = 0.324;
 
-/// Auto makeup for `stages` (as they play), dB: [`AUTO_MAKEUP_SHARE`] of the curve's cut at
-/// 0 dBFS (a lift there gives a cut back the same way).
+/// The share for a compressing stage on the Peak detector. It cuts music 3–6 dB deeper than Pro-C 3
+/// at the same threshold (RMS and Loudness cut about as much or less), so with Pro-C's share a vocal came
+/// out 8 dB down at −30 dB where Pro-C's was 3 (user, 2026-12-28: "how come fabfilter just works
+/// well if i have auto gain and i change threshold"). Chosen on a vocal and a mix at −34 to −16 dBFS
+/// RMS: near Pro-C at one threshold, and no further off over all levels than before (`cargo xtask
+/// compare comp` with `MITEFX_ATTACK_MAP=1`). Pro-C 3 also gives less at slow attacks (its share is
+/// e^(−1 − (attack / 22 ms)^⅔)); that is left out on purpose: at 30 ms it lands 10 dB down.
+pub const PEAK_MAKEUP_SHARE: f32 = 0.44;
+
+/// Auto makeup for `stages` (as they play), dB: each stage's share ([`AUTO_MAKEUP_SHARE`],
+/// [`PEAK_MAKEUP_SHARE`]) of what it takes at 0 dBFS (a lift there gives a cut back the same way).
 pub fn auto_makeup_db(stages: &[Stage; STAGES]) -> f32 {
-    (-AUTO_MAKEUP_SHARE * curve_db(stages, 0.0, 0.0)).clamp(-24.0, 24.0)
+    let chained = chained(stages);
+    let (mut level, mut makeup) = (0.0, 0.0);
+    for i in order(stages) {
+        let gain = stage_gain_db(&chained[i], level, 0.0);
+        let peak = stages[i].detector == Detector::Peak && stages[i].quadrant == Quadrant::Compress;
+        makeup -= if peak { PEAK_MAKEUP_SHARE } else { AUTO_MAKEUP_SHARE } * gain;
+        level += gain;
+    }
+    makeup.clamp(-24.0, 24.0)
 }
 
 /// Pro-C 3's Vocal style makes up more: [`VOCAL_MAKEUP_SHARE`] of the threshold's depth, or of
@@ -2147,7 +2164,7 @@ mod tests {
             (-30.0, 4.0, 6.0, 1.93),
             (-30.0, 4.0, 18.0, 5.82),
         ] {
-            let st = Stage { range_db: range, ..stage(Quadrant::Compress, threshold, ratio) };
+            let st = Stage { range_db: range, detector: Detector::Rms, ..stage(Quadrant::Compress, threshold, ratio) };
             let s = CompSettings { auto_makeup: true, ..settings(&[st]) };
             let makeup = auto_makeup_db(&s.stages);
             // A soft range cap bends back over a few dB: its cut at 0 dBFS is a little under the range.
@@ -2167,6 +2184,33 @@ mod tests {
         for (a, b) in a.iter().zip(&b).skip(FS as usize) {
             assert!((a - b * db_to_gain(3.0)).abs() < 1e-5);
         }
+    }
+
+    #[test]
+    fn a_threshold_sweep_holds_the_level_on_either_detector() {
+        // Music at −22 dBFS RMS, the threshold pulled from −10 to −30 dB, 4:1: the level stays
+        // within 6 dB of the input (on Peak it fell 8), and Peak lands near RMS.
+        let mut x = material(8 * FS as usize, -6.0, true);
+        let rms = |x: &[f32]| 10.0 * (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).log10();
+        let k = db_to_gain(-22.0 - rms(&x));
+        x.iter_mut().for_each(|v| *v *= k);
+        for t in [-10.0, -20.0, -30.0] {
+            let at = |detector| {
+                let st = Stage { detector, knee_db: 12.0, attack_ms: 0.1, release_ms: 100.0, ..stage(Quadrant::Compress, t, 4.0) };
+                let y = run_blocks(&CompSettings { auto_makeup: true, ..settings(&[st]) }, &x, 512);
+                rms(&y[FS as usize..]) - rms(&x[FS as usize..])
+            };
+            let (peak, power) = (at(Detector::Peak), at(Detector::Rms));
+            println!("{t} dB: Peak {peak:+.1}, RMS {power:+.1}");
+            assert!(peak.abs() < 6.0 && power.abs() < 6.0 && (peak - power).abs() < 5.0, "{t} dB: Peak {peak:+.1}, RMS {power:+.1}");
+        }
+        // One stage's share leaves the others' alone.
+        let (a, b) = (stage(Quadrant::Compress, -40.0, 2.0), stage(Quadrant::Compress, -20.0, 4.0));
+        let on = |d: Detector, st: Stage| Stage { detector: d, ..st };
+        let both = |x, y| auto_makeup_db(&settings(&[on(x, a), on(y, b)]).stages);
+        let (rr, pp) = (both(Detector::Rms, Detector::Rms), both(Detector::Peak, Detector::Peak));
+        assert!((rr / pp - AUTO_MAKEUP_SHARE / PEAK_MAKEUP_SHARE).abs() < 1e-3);
+        assert!((both(Detector::Peak, Detector::Rms) + both(Detector::Rms, Detector::Peak) - rr - pp).abs() < 1e-3);
     }
 
     #[test]
