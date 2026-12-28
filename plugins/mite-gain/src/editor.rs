@@ -7,7 +7,7 @@ use mite_core::StereoMeter;
 use mite_ui::kurbo::{Affine, Line, Point, Rect, Stroke};
 use mite_ui::peniko::Fill;
 use mite_ui::widgets::brand::{draw_mark, draw_title};
-use mite_ui::widgets::{Knob, KnobKind, LevelMeter};
+use mite_ui::widgets::{Help, Knob, KnobKind, LevelMeter};
 use mite_ui::{Align, DrawCx, ParamHost, TextStyle, UiEvent, View};
 
 use crate::params::GAIN;
@@ -24,6 +24,8 @@ pub struct GainView {
     knob: Knob,
     meter: LevelMeter,
     last_gain: f32,
+    /// The pointer is over the dial.
+    over: bool,
 }
 
 impl GainView {
@@ -34,6 +36,7 @@ impl GainView {
             knob: Knob::new(GAIN, "GAIN", KnobKind::Bipolar, Point::new(150.0, body_mid - 8.0), 120.0),
             meter: LevelMeter::new(Rect::new(296.0, HEADER + 18.0, 329.0, HEIGHT - HELP - 34.0)),
             last_gain: f32::NAN,
+            over: false,
         }
     }
 
@@ -47,19 +50,8 @@ impl GainView {
     }
 
     fn draw_help(&self, cx: &mut DrawCx<'_>) {
-        let theme = cx.theme;
-        let top = HEIGHT - HELP;
-        cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.help_strip, None, &Rect::new(0.0, top, WIDTH, HEIGHT));
-        cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, theme.line, None, &Line::new((0.0, top + 0.5), (WIDTH, top + 0.5)));
-        cx.text.draw(
-            cx.scene,
-            "Drag · Shift for fine · wheel nudges · double-click resets",
-            14.0,
-            top + 7.0,
-            TextStyle::BODY.sized(11.0),
-            theme.text_mid,
-            Align::Left,
-        );
+        let words = if self.over { "Drag, wheel or type a value · Shift is fine · double-click: 0 dB" } else { "Gain — in dB, click-free" };
+        Help::default().text(words).draw(cx, Rect::new(0.0, HEIGHT - HELP, WIDTH, HEIGHT));
     }
 }
 
@@ -81,7 +73,13 @@ impl View for GainView {
     }
 
     fn event(&mut self, event: &UiEvent, host: &dyn ParamHost) -> bool {
-        self.knob.event(event, host)
+        let over = match *event {
+            UiEvent::PointerMove { pos, .. } => self.knob.bounds().contains(pos),
+            UiEvent::PointerLeft => false,
+            _ => self.over,
+        };
+        let moved = std::mem::replace(&mut self.over, over) != over;
+        self.knob.event(event, host) || moved
     }
 
     fn tick(&mut self, host: &dyn ParamHost) -> bool {

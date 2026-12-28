@@ -4,6 +4,7 @@
 //! Plugin crates declare their parameters once as [`ParamSpec`]s. `mite-plugin` turns them into
 //! host parameters; tests turn them into the frozen golden manifest (BLUEPRINT §5 rule 5).
 
+pub mod background;
 pub mod handover;
 pub mod modmatrix;
 pub mod param;

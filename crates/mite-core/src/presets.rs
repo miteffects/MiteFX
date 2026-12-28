@@ -25,7 +25,7 @@ pub struct Preset {
     pub values: PresetValues,
     /// Built in (cannot be overwritten), or the user's file.
     pub factory: bool,
-    /// State beyond the parameters, as the plugin writes it (Mite Rig's board).
+    /// State beyond the parameters, as the plugin writes it.
     pub extra: Option<String>,
     /// The plugin's state version the values were saved under (`None`: before presets recorded
     /// it). A library given a lift ([`PresetLibrary::with_state`]) brings older ones up to date.

@@ -302,11 +302,7 @@ impl MbView {
         rail.labels = false;
         Self {
             // The header's controls 36 px further right: "Multiband" is the longest title.
-            session: Session::new(SessionConfig { plugin: PLUGIN, factory: FACTORY, sound_ids: preset_ids(), snapshot_ids: preset_ids() }, shared.snapshots.clone(), shared.preset.clone()).with_layout({
-                let d = HeaderLayout::default();
-                let sh = |x: (f64, f64)| (x.0 + 36.0, x.1 + 36.0);
-                HeaderLayout { prev: sh(d.prev), name: sh(d.name), next: sh(d.next), undo: sh(d.undo), redo: sh(d.redo), slot_x0: d.slot_x0 + 36.0, ..d }
-            }),
+            session: Session::new(SessionConfig { plugin: PLUGIN, factory: FACTORY, sound_ids: preset_ids(), snapshot_ids: preset_ids() }, shared.snapshots.clone(), shared.preset.clone()).with_layout(HeaderLayout::shifted(36.0)),
             footer,
             rail,
             pointer: None,
@@ -1219,13 +1215,13 @@ impl MbView {
         if self.eq_open {
             let in_panel = |p: Point| EQ_PANEL.contains(p);
             let ours = match *event {
-                UiEvent::PointerDown { pos, .. } | UiEvent::DoubleClick { pos, .. } | UiEvent::Wheel { pos, .. } => in_panel(pos),
+                UiEvent::PointerDown { pos, .. } | UiEvent::DoubleClick { pos, .. } | UiEvent::Wheel { pos, .. } | UiEvent::Type { pos, .. } => in_panel(pos),
                 _ => true,
             };
             if (ours || self.key_eq.menu_open()) && self.key_eq.event(event, host) {
                 return true;
             }
-            if let UiEvent::PointerDown { pos, .. } | UiEvent::DoubleClick { pos, .. } | UiEvent::Wheel { pos, .. } = *event {
+            if let UiEvent::PointerDown { pos, .. } | UiEvent::DoubleClick { pos, .. } | UiEvent::Wheel { pos, .. } | UiEvent::Type { pos, .. } = *event {
                 if in_panel(pos) {
                     return true;
                 }

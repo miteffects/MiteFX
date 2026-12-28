@@ -26,7 +26,7 @@ use mite_ui::session::{Session, SessionConfig};
 use mite_ui::widgets::brand::{draw_mark, draw_title};
 use mite_ui::widgets::footer::draw_dropdown_button;
 use mite_ui::widgets::rail::{draw_badge, draw_glyph, glyph as rail_glyph, hatch, BandMenu, MenuAsk, Rail, RailHot, RailParams};
-use mite_ui::widgets::{active_routes, draw_matrix_button, knob_modulation, Dropdown, DropdownEvent, Footer, FooterDial, FooterToggle, Help, Knob, KnobKind, MatrixConfig, MatrixPanel, ToggleGlyph};
+use mite_ui::widgets::{InOut, active_routes, draw_matrix_button, knob_modulation, Dropdown, DropdownEvent, Footer, FooterDial, FooterToggle, Help, Knob, KnobKind, MatrixConfig, MatrixPanel, ToggleGlyph};
 use mite_ui::{write_if_changed, Align, DrawCx, Key, Modifiers, MouseButton, ParamHost, RecordingHost, TextStyle, UiEvent, View};
 
 use crate::dsp::record;
@@ -62,7 +62,7 @@ const METER_TOP: f64 = DISPLAY_TOP + 20.0;
 const PHASE_BUTTON: Rect = Rect::new(380.0, FOOTER_TOP + 9.0, 540.0, FOOTER_TOP + 47.0);
 const MATRIX_BUTTON: Rect = Rect::new(268.0, FOOTER_TOP + 15.0, 364.0, FOOTER_TOP + 41.0);
 const MATRIX_PANEL: Rect = Rect::new(8.0, DISPLAY_TOP + 226.0, 1172.0, HELP_TOP - 4.0);
-const METER_BOTTOM: f64 = DISPLAY_TOP + 592.0;
+const METER_BOTTOM: f64 = DISPLAY_TOP + 578.0;
 /// The bands' peaks on their curves: 60 ms up, 300 ms down (as the spectrum).
 const PEAK_RISE_S: f64 = 0.06;
 const PEAK_FALL_S: f64 = 0.3;
@@ -366,6 +366,7 @@ pub struct SatView {
     history: VecDeque<[f32; record::WIDTH]>,
     seen: usize,
     meters: [f32; 4],
+    levels: InOut,
     last_fresh: Instant,
     last_tick: Instant,
     /// 0 = one band's layout, 1 = several (eased between).
@@ -421,6 +422,7 @@ impl SatView {
             history: VecDeque::with_capacity(64),
             seen: 0,
             meters: [-150.0; 4],
+            levels: InOut::default(),
             last_fresh: Instant::now(),
             last_tick: Instant::now(),
             grow: 0.0,
@@ -976,9 +978,7 @@ impl SatView {
                 }
             }
         }
-        for (x, t) in [(1209.0, "IN"), (1251.0, "OUT")] {
-            cx.text.draw(cx.scene, t, x, DISPLAY_TOP + 596.0, TextStyle::LABEL.sized(9.0), theme.text_lo, Align::Center);
-        }
+        self.levels.draw(cx, [1209.0, 1251.0], METER_BOTTOM + 4.0);
     }
 
     fn draw_footer(&mut self, cx: &mut DrawCx<'_>) {
@@ -1701,6 +1701,7 @@ impl View for SatView {
         let probe = self.update_probe(host, &layout, dt);
         let spectrum = self.spectrum.update(&self.shared, dt);
         let flowing = self.last_fresh.elapsed().as_secs_f32() < 0.25;
-        fresh || flowing || moved || grew || probe || spectrum || self.busy() || self.matrix_open || self.meters.iter().any(|&m| m > -149.0)
+        let figures = self.levels.follow(self.meters[0].max(self.meters[1]), self.meters[2].max(self.meters[3]), dt as f32);
+        figures || fresh || flowing || moved || grew || probe || spectrum || self.busy() || self.matrix_open || self.meters.iter().any(|&m| m > -149.0)
     }
 }

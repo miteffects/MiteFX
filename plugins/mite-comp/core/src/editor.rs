@@ -271,6 +271,13 @@ pub fn memory_host() -> mite_ui::MemoryParamHost {
     host
 }
 
+/// The help strip's words for the quadrant buttons.
+fn quadrant_help(hits: &PanelHits, p: Point) -> Option<Help> {
+    let i = hits.quadrants.iter().position(|r| r.contains(p))?;
+    let words = ["turns down what is over the threshold", "turns down what is under it: more contrast, less bleed", "turns up what is under it: quiet detail comes forward", "turns up what is over it: more punch"][i];
+    Some(Help::default().text(format!("{} — {words}", Quadrant::NAMES[i])))
+}
+
 /// Default settings a stage gets when it is made, by quadrant (the design's leveller, gate,
 /// compressor and lifter): knee, attack, release, range, detector.
 fn quadrant_defaults(q: Quadrant) -> (f32, f32, f32, f32, Detector) {
@@ -1790,6 +1797,9 @@ impl CompView {
         if Self::on(host, LISTEN.id) {
             return Help::default().text("Listening to the detector — the plugin outputs the filtered sidechain, not your track. Click the headphones again to stop.");
         }
+        if let Some(help) = quadrant_help(&self.compact_hits, p).filter(|_| self.panel.is_none() || !self.hits.rect.contains(p)) {
+            return help;
+        }
         if let Some(panel) = self.panel {
             if self.hits.rect.contains(p) {
                 if let Some(k) = self.panel_knobs.iter().find(|k| k.bounds().contains(p)) {
@@ -1797,7 +1807,7 @@ impl CompView {
                     return Help::default().text(format!("{} · automatic — Smart · Vocal sets it (∞:1 over a very soft knee: the harder the voice pushes, the firmer it is held). Only the threshold matters.", k.label));
                 }
                     let (value, unit) = k.value_text(host);
-                    let words = if k.percent { " — relative under auto release: right is slower; drag; double-click resets" } else { " — drag; double-click resets" };
+                    let words = if k.percent { " — relative under auto release: right is slower; drag or type a value; double-click resets" } else { " — drag or type a value; double-click resets" };
                     return Help::default().text(format!("{} · ", k.label)).slot(format!("{value} {unit}"), k.spec.format(k.spec.max)).text(words);
                 }
                 if let Some(&(_, _, v)) = self.hits.icons.iter().find(|(r, id, _)| *id == OVERSAMPLING.id && r.contains(p)) {
@@ -1812,6 +1822,9 @@ impl CompView {
                 }
                 if self.hits.handles.iter().any(|(_, c)| c.distance(p) < 12.0) {
                     return Help::default().text("Drag sideways: attack (first handle) or release (second)");
+                }
+                if let Some(help) = quadrant_help(&self.hits, p) {
+                    return help;
                 }
                 if self.hits.auto_release.is_some_and(|r| r.contains(p)) {
                     return Help::default().text("Auto release — a short peak lets go at RELEASE, sustained compression recovers slowly, without pumping. Click to switch");
@@ -1855,7 +1868,7 @@ impl CompView {
                     return Help::default().text(format!("{} · automatic — Smart · Vocal sets it (∞:1 over a very soft knee: the harder the voice pushes, the firmer it is held). Only the threshold matters.", k.label));
                 }
                 let (value, unit) = k.value_text(host);
-                let words = if k.percent { " — relative under auto release: right is slower; drag; double-click resets" } else { " — drag; double-click resets" };
+                let words = if k.percent { " — relative under auto release: right is slower; drag or type a value; double-click resets" } else { " — drag or type a value; double-click resets" };
                 return Help::default().text(format!("{} · ", k.label)).slot(format!("{value} {unit}"), k.spec.format(k.spec.max)).text(words);
             }
             if self.compact_hits.auto_release.is_some_and(|r| r.contains(p)) {

@@ -19,7 +19,7 @@ use mite_ui::widgets::brand::{draw_mark, draw_title};
 use mite_ui::session::{Session, SessionConfig};
 use mite_ui::widgets::footer::draw_dropdown_button;
 use mite_ui::widgets::eq_icons::{draw_slope_icon, draw_type_icon};
-use mite_ui::widgets::{ease_range, Dropdown, DropdownEvent, Footer, FooterDial, FooterToggle, Help, Knob, KnobKind, LevelMeter, RangePicker, ToggleGlyph};
+use mite_ui::widgets::{ease_range, Dropdown, DropdownEvent, Footer, FooterDial, FooterToggle, Help, Knob, KnobKind, LevelMeter, RangePicker, Readout, ToggleGlyph, READOUT_FLOOR_DB};
 use mite_ui::{Align, DrawCx, Key, MouseButton, ParamHost, RecordingHost, TextStyle, UiEvent, View};
 
 use crate::dsp::{PhaseMode, LP_RESOLUTIONS};
@@ -562,7 +562,7 @@ impl Match {
     fn load(&mut self, path: std::path::PathBuf) {
         let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        mite_core::background::spawn("mite-eq-reference", move || {
             let _ = tx.send(crate::reference::analyze(&path));
         });
         self.loading = Some((name, rx));
@@ -883,6 +883,7 @@ pub struct EqView {
     /// scale as shown.
     range_target: f32,
     meter: LevelMeter,
+    level: Readout,
     analyzer: Analyzer,
     samples: Vec<f32>,
     power: Vec<f32>,
@@ -1015,7 +1016,8 @@ impl EqView {
                 shared.snapshots.clone(),
                 shared.preset.clone(),
             ),
-            meter: LevelMeter::new(Rect::new(1233.5, DISPLAY_TOP + 19.5, 1266.5, DISPLAY_TOP + 592.5)),
+            meter: LevelMeter::new(Rect::new(1233.5, DISPLAY_TOP + 19.5, 1266.5, DISPLAY_TOP + 578.5)),
+            level: Readout::new(-150.0, READOUT_FLOOR_DB),
             analyzer,
             samples: vec![0.0; ANALYZER_SIZE],
             power: vec![0.0; bins],
@@ -1559,7 +1561,7 @@ impl EqView {
         let aim: Vec<Option<f64>> = (0..POINTS).map(|i| (weight[i] > 0.5).then(|| current[i] + residual[i])).collect();
         let max = (bands.round() as usize).min(free);
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        mite_core::background::spawn("mite-eq-match", move || {
             let _ = tx.send(matching::fit(&freqs, &residual, &weight, max));
         });
         let m = self.matcher.as_mut().expect("open");
@@ -1680,6 +1682,9 @@ impl EqView {
             }
             if let Some(help) = self.footer.help(host) {
                 return help;
+            }
+            if let Some(i) = self.mode_hits.iter().position(|r| r.contains(p)) {
+                return Help::default().text(format!("{} — {}", PhaseMode::NAMES[i], ["no latency; the phase turns with the curves, as an analog EQ's does", "the analog shapes and phase kept exact up to the top, for under 5 ms of latency", "no phase shift at all, for more latency"][i]));
             }
             if let (Some(b), Some(h)) = (self.selected, self.panel_hits) {
                 if h.solo.is_some_and(|r| r.contains(p)) {
@@ -3609,7 +3614,7 @@ impl EqView {
                 return hits.panel.contains(pos).then_some(true);
             }
             UiEvent::PointerDown { pos, button: MouseButton::Left, .. } => pos,
-            UiEvent::PointerUp { pos, .. } | UiEvent::DoubleClick { pos, .. } | UiEvent::Wheel { pos, .. } => {
+            UiEvent::PointerUp { pos, .. } | UiEvent::DoubleClick { pos, .. } | UiEvent::Wheel { pos, .. } | UiEvent::Type { pos, .. } => {
                 return (changed || hits.panel.contains(pos)).then_some(true);
             }
             _ => return None,
@@ -3672,7 +3677,8 @@ impl View for EqView {
         self.draw_cursor(cx);
         self.meter.draw(cx);
         let r = self.meter.rect;
-        cx.text.draw(cx.scene, "OUT", r.center().x, DISPLAY_TOP + 596.0, TextStyle::LABEL.sized(9.0), theme.text_lo, Align::Center);
+        cx.text.draw(cx.scene, "OUT", r.center().x, DISPLAY_TOP + 582.0, TextStyle::LABEL.sized(9.0), theme.text_lo, Align::Center);
+        self.level.draw(cx, r.center().x, DISPLAY_TOP + 596.0, 9.0, theme.text_hi);
         self.draw_panel(cx, &bands);
         self.draw_match_panel(cx);
         self.draw_help(cx);
@@ -3708,6 +3714,8 @@ impl View for EqView {
         // frame rate instead of stepping from block to block.
         let dt = self.last_live.elapsed().as_secs_f64().min(0.1);
         self.last_live = Instant::now();
+        self.level.follow(l.max(r), dt as f32, Readout::level);
+        dirty |= std::mem::take(&mut self.level.changed);
         // The plot's range: Auto keeps ±12 and widens to ±30 when a band (with its dynamic range)
         // would leave the plot (its edge is 1.5 × the range); a picked range is kept. It glides.
         let needed = (0..BANDS)
@@ -3883,6 +3891,10 @@ impl EqView {
         }
         let in_panel = |hits: &Option<PanelHits>, p: Point| hits.is_some_and(|h| h.panel.contains(p));
 
+        if let UiEvent::Type { pos, .. } = *event {
+            // The dial being typed on keeps its keys, even once the panel has moved from under it.
+            return (in_panel(&self.panel_hits, pos) || self.panel_knobs.iter().any(Knob::is_typing)) && self.panel_knobs.iter_mut().any(|k| k.event(event, host));
+        }
         match *event {
             UiEvent::PointerMove { pos, mods } => {
                 self.pointer = Some(pos);

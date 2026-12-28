@@ -23,7 +23,7 @@ use mite_ui::session::{Session, SessionConfig};
 use mite_ui::widgets::brand::{draw_mark, draw_title};
 use mite_ui::widgets::footer::draw_dropdown_button;
 use mite_ui::widgets::rail::{draw_badge, draw_glyph, fmt_freq, glyph as rail_glyph, hatch, BandMenu, MenuAsk, Rail, RailHot, RailParams};
-use mite_ui::widgets::{Dropdown, DropdownEvent, Footer, FooterDial, FooterToggle, Help, Knob, KnobKind, ToggleGlyph};
+use mite_ui::widgets::{InOut, Dropdown, DropdownEvent, Footer, FooterDial, FooterToggle, Help, Knob, KnobKind, ToggleGlyph};
 use mite_ui::{write_if_changed, Align, DrawCx, Key, Modifiers, MouseButton, ParamHost, RecordingHost, TextStyle, UiEvent, View};
 
 use crate::dsp::record;
@@ -64,7 +64,7 @@ const LEVEL_RANGE_DB: f64 = 48.0;
 /// Meter release (tokens.json `meter.releaseDbPerSec`).
 const METER_RELEASE_DB_S: f32 = 20.0;
 const METER_TOP: f64 = DISPLAY_TOP + 20.0;
-const METER_BOTTOM: f64 = DISPLAY_TOP + 592.0;
+const METER_BOTTOM: f64 = DISPLAY_TOP + 578.0;
 
 /// The crossover rail: 20 Hz at x 14, 20 kHz at x 1166.
 const RAIL_X0: f64 = 14.0;
@@ -346,6 +346,7 @@ pub struct ShapeView {
     history: VecDeque<[f32; record::WIDTH]>,
     seen: usize,
     meters: [f32; 4],
+    levels: InOut,
     last_fresh: Instant,
     last_tick: Instant,
     /// 0 = one band's layout, 1 = several (eased between).
@@ -409,6 +410,7 @@ impl ShapeView {
             history: VecDeque::with_capacity(crate::dsp::HISTORY_RECORDS),
             seen: 0,
             meters: [-150.0; 4],
+            levels: InOut::default(),
             last_fresh: Instant::now(),
             last_tick: Instant::now(),
             grow: 0.0,
@@ -1072,9 +1074,7 @@ impl ShapeView {
                 }
             }
         }
-        for (x, t) in [(1209.0, "IN"), (1251.0, "OUT")] {
-            cx.text.draw(cx.scene, t, x, DISPLAY_TOP + 596.0, TextStyle::LABEL.sized(9.0), theme.text_lo, Align::Center);
-        }
+        self.levels.draw(cx, [1209.0, 1251.0], METER_BOTTOM + 4.0);
     }
 
     fn draw_states(&self, cx: &mut DrawCx<'_>) {
@@ -1336,7 +1336,7 @@ impl ShapeView {
         }
         if let Some(k) = self.card_knobs.iter().find(|k| k.bounds().contains(p)) {
             let v = Self::plain(host, &k.id);
-            return Help::default().text(format!("{} · ", k.label)).slot(k.spec.format(v), k.spec.format(k.spec.min)).text(" — drag; double-click resets");
+            return Help::default().text(format!("{} · ", k.label)).slot(k.spec.format(v), k.spec.format(k.spec.min)).text(" — drag or type a value; double-click resets");
         }
         let last = self.history.back();
         let now = |k: usize| last.map_or(-150.0, |r| r[k].max(r[k + 1]));
@@ -1620,7 +1620,7 @@ impl ShapeView {
         }
         let over_panel = |p: Point, s: &Self| s.panel.is_some() && s.hits.rect.contains(p);
         let pos = match *event {
-            UiEvent::PointerMove { pos, .. } | UiEvent::PointerDown { pos, .. } | UiEvent::DoubleClick { pos, .. } | UiEvent::Wheel { pos, .. } => Some(pos),
+            UiEvent::PointerMove { pos, .. } | UiEvent::PointerDown { pos, .. } | UiEvent::DoubleClick { pos, .. } | UiEvent::Wheel { pos, .. } | UiEvent::Type { pos, .. } => Some(pos),
             _ => None,
         };
         if !pos.is_some_and(|p| over_panel(p, self)) || matches!(event, UiEvent::PointerUp { .. }) {
@@ -2027,7 +2027,8 @@ impl View for ShapeView {
         }
         let spectrum = self.update_spectrum(dt, Self::layout(host).n > 0);
         let flowing = self.last_fresh.elapsed().as_secs_f32() < 0.25;
-        fresh || flowing || grew || spectrum || self.drag.is_some() || self.rail.busy() || self.meters.iter().any(|&m| m > -149.0)
+        let figures = self.levels.follow(self.meters[0].max(self.meters[1]), self.meters[2].max(self.meters[3]), dt as f32);
+        figures || fresh || flowing || grew || spectrum || self.drag.is_some() || self.rail.busy() || self.meters.iter().any(|&m| m > -149.0)
     }
 }
 

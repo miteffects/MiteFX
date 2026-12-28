@@ -143,6 +143,35 @@ pub struct Readout {
     floor: f32,
 }
 
+/// The figures under an IN and an OUT meter.
+pub struct InOut([Readout; 2]);
+
+impl Default for InOut {
+    fn default() -> Self {
+        Self(std::array::from_fn(|_| Readout::new(-150.0, READOUT_FLOOR_DB)))
+    }
+}
+
+impl InOut {
+    /// Follows what the two meters show (the louder channel of each). `true`: a figure changed.
+    pub fn follow(&mut self, input: f32, output: f32, dt: f32) -> bool {
+        let mut changed = false;
+        for (r, v) in self.0.iter_mut().zip([input, output]) {
+            r.follow(v, dt, Readout::level);
+            changed |= std::mem::take(&mut r.changed);
+        }
+        changed
+    }
+
+    /// Centred under the meters at `x`, the names' line at `y`.
+    pub fn draw(&self, cx: &mut DrawCx<'_>, x: [f64; 2], y: f64) {
+        for ((r, x), name) in self.0.iter().zip(x).zip(["IN", "OUT"]) {
+            cx.text.draw(cx.scene, name, x, y, TextStyle::LABEL.sized(9.0), cx.theme.text_lo, Align::Center);
+            r.draw(cx, x, y + 14.0, 9.0, cx.theme.text_hi);
+        }
+    }
+}
+
 impl Readout {
     pub fn new(value: f32, floor: f32) -> Self {
         let mut r = Self { held: value, since: 0.0, tenths: i32::MAX, text: String::with_capacity(16), changed: false, floor };

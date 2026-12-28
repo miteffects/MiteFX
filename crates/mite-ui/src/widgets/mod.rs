@@ -15,8 +15,8 @@ pub mod rail;
 pub mod range;
 
 pub use dropdown::{Dropdown, DropdownEvent};
-pub use footer::{Footer, FooterDial, FooterToggle, ToggleGlyph};
-pub use gauge::{GrGauge, Readout, READOUT_FLOOR_DB};
+pub use footer::{dial_centers, Footer, FooterDial, FooterToggle, ToggleGlyph};
+pub use gauge::{GrGauge, InOut, Readout, READOUT_FLOOR_DB};
 pub use help::Help;
 pub use history::HistoryLane;
 pub use key_eq::KeyEq;

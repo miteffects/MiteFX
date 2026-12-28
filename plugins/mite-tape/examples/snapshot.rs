@@ -50,6 +50,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     shared.sample_rate.store(fs as f32);
     let s = settings(&host);
     let mut engine = TapeEngine::new(fs as f32, &s);
+    shared.latency.store(engine.latency() as f32);
     let x = music::music(3.0, fs);
     let mut view = TapeView::new(shared.clone());
     for block in x.chunks(800) {

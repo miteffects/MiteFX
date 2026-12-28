@@ -113,6 +113,8 @@ fn run_designer(mut requests: RequestReader<SplitRequest>, kernels: Arc<Handover
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Switch {
     Steady,
+    /// Faded out before the clip stage, whose oversampler still plays its last samples.
+    Draining(usize),
     /// Muted, waiting (for Linear Phase's first kernels).
     Waiting,
     /// Muted while the new path fills (its latency), so the sound comes back with the fade.
@@ -158,6 +160,8 @@ pub struct ShapeEngine {
     /// The latency switch: fades out, applies the new lookahead, fades back in.
     dip: LinearSmoother,
     lookahead_ms: f32,
+    /// Listen as heard now.
+    listen: bool,
     /// The clip stage in force (a change waits for the dip, as it changes the latency), its
     /// resamplers and high-rate buffer, and its glides.
     clip_on: bool,
@@ -227,6 +231,7 @@ impl ShapeEngine {
             pan: LinearSmoother::new(0.0),
             dip: LinearSmoother::new_s_curve(1.0),
             lookahead_ms: s.lookahead_ms,
+            listen: s.listen,
             clip_on: false,
             os: Oversampler::new(1),
             hi: Vec::new(),
@@ -297,6 +302,7 @@ impl ShapeEngine {
     /// Clears the state and snaps every glide to `s` and `out`.
     pub fn reset(&mut self, s: &ShapeSettings, out: &Output) {
         self.lookahead_ms = s.lookahead_ms;
+        self.listen = s.listen;
         self.clip_on = out.clip;
         self.os.set_factor(if out.clip { CLIP_OVERSAMPLING } else { 1 });
         self.os.reset();
@@ -432,7 +438,7 @@ impl ShapeEngine {
 
     /// `s` with the lookahead in force (a change waits for the dip).
     fn active(&self, s: &ShapeSettings) -> ShapeSettings {
-        ShapeSettings { lookahead_ms: self.lookahead_ms, ..*s }
+        ShapeSettings { lookahead_ms: self.lookahead_ms, listen: self.listen, ..*s }
     }
 
     /// Processes one host block in place, pushes the history records it completes, and the input
@@ -448,7 +454,7 @@ impl ShapeEngine {
             push_mono(input, channels);
         }
         // Listen replaces the output with what the detector hears: no mix, delta or bypass then.
-        let (mix, delta, bypass) = if s.listen { (1.0, false, false) } else { (out.mix, out.delta, out.bypass) };
+        let (mix, delta, bypass) = if self.listen { (1.0, false, false) } else { (out.mix, out.delta, out.bypass) };
         self.mix.set_target(mix);
         self.delta.set_target(if delta { 1.0 } else { 0.0 });
         self.bypass.set_target(if bypass { 1.0 } else { 0.0 });
@@ -467,17 +473,23 @@ impl ShapeEngine {
                 self.update_kernels(s);
             }
             match self.switch {
-                Switch::Steady if s.lookahead_ms != self.lookahead_ms || clip != self.clip_on || out.linear != self.linear => {
+                Switch::Steady if s.lookahead_ms != self.lookahead_ms || clip != self.clip_on || out.linear != self.linear || s.listen != self.listen => {
                     self.dip.set_target(0.0);
                     if self.dip.current() == 0.0 {
-                        self.switch = Switch::Waiting;
+                        self.switch = Switch::Draining(self.os.latency());
                     }
                 }
+                Switch::Draining(0) => self.switch = Switch::Waiting,
+                _ => {}
+            }
+            match self.switch {
                 Switch::Waiting => {
                     if out.linear && !self.linear && !self.install_kernels(s) {
                         // Still designing: stay muted.
                     } else {
                         self.lookahead_ms = s.lookahead_ms;
+                        self.listen = s.listen;
+                        let clip_filling = clip && !self.clip_on;
                         if clip != self.clip_on {
                             self.clip_on = clip;
                             self.os.set_factor(if clip { CLIP_OVERSAMPLING } else { 1 });
@@ -489,7 +501,7 @@ impl ShapeEngine {
                             self.shaper.reset(&self.active(s));
                         }
                         self.dry.set_delay(self.latency());
-                        self.switch = Switch::Filling(if refill { self.latency() } else { 0 });
+                        self.switch = Switch::Filling(if refill { self.latency() } else if clip_filling { self.os.latency() } else { 0 });
                     }
                 }
                 Switch::Filling(0) => {
@@ -500,7 +512,7 @@ impl ShapeEngine {
             }
             let n = (len - start).min(CHUNK).min(self.slice_len - self.slice_pos);
             let n = match self.switch {
-                Switch::Filling(left) if left > 0 => n.min(left),
+                Switch::Filling(left) | Switch::Draining(left) if left > 0 => n.min(left),
                 _ => n,
             };
             let end = start + n;
@@ -534,6 +546,9 @@ impl ShapeEngine {
             };
             if let Switch::Filling(left) = self.switch {
                 self.switch = Switch::Filling(left.saturating_sub(n));
+            }
+            if let Switch::Draining(left) = self.switch {
+                self.switch = Switch::Draining(left.saturating_sub(n));
             }
             let mut out_peak = [0.0f32; 2];
             for i in 0..n {

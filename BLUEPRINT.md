@@ -110,8 +110,7 @@ MiteFX/
 | Per-slice history telemetry (levels, GR) | `mite_core::HistoryTap` (Comp records one per 5 ms) |
 | Drawing that history: columns, grid, level lanes, GR from the top | `mite_ui::widgets::history` (`HistoryLane`; Comp and Limit, 2026-11-03) |
 | Loudness (BS.1770-4 / R128: M, S, I, LRA) and true peak | `mite_dsp::loudness` (Limit, 2026-11-03) |
-| Neural amp captures (NAM `.nam` 0.5–0.7: A1, A2, LSTM, containers), allocation-free | `mite_nam::NamModel` (Rig, 2026-11-11) |
-| Running a model at its own rate inside a host of another (sinc bracket, exact latency) | `mite_rig::bracket` (move to `mite-dsp` when a second plugin needs it) |
+| Neural amp captures (NAM `.nam` 0.5–0.7: A1, A2, LSTM, containers), allocation-free | `mite_nam::NamModel` (no plugin uses it now) |
 | Dynamics: stages, detectors, Characters, Smart | `mite_dsp::dynamics` (Limit, Multiband, Gate and DeEss can build on it) |
 | Reverb: modulated 32-line FDN with per-line absorption (decay time per frequency from free decay bands: bell, shelves, tilt), a tone EQ of `mite_dsp::eq` bands on its output, its T60 curve for drawing | `mite_dsp::reverb` (`Reverb`, `decay_at`, `decay_curve`; Verb, 2026-11-04; Delay's diffusion can build on it) |
 | Delay: up to four echo lines with feedback, a loop EQ of `mite_dsp::eq` bands, Digital/Tape/BBD machines (saturation, losses, crossfade or glide on a time change), diffusion, ping-pong, width and ducking; each echo's level and the loop's gain for drawing | `mite_dsp::delay` (`DelayLine`, `loop_gain`, `echoes`; Delay, 2026-11-04) |
@@ -130,7 +129,7 @@ MiteFX/
 | Accent colours, checked: every accent clears the ramp and the semantics by CIEDE2000 15 except the pairs in `rules.accentExceptions` | `docs/design/tokens.json`, test `accents_clear_the_ramp_and_semantics` in `mite_ui::tokens` |
 | CI bundling and validation | add the package to `PACKAGES` and its bundle name to `BUNDLES` in `.github/workflows/ci.yml` |
 
-| A plugin another plugin embeds (Mite Rig's blocks) | split it: `plugins/mite-<name>/core` (`mite_<name>_core`: engine, params, editor, presets, `*Shared`) and the plugin crate (the nih-plug struct and exports, re-exporting the core); Comp, Delay, Verb, Mod, Double, Tuner are split (2026-11-11) |
+| A plugin another plugin embeds (or the Nova DAW) | split it: `plugins/mite-<name>/core` (`mite_<name>_core`: engine, params, editor, presets, `*Shared`) and the plugin crate (the nih-plug struct and exports, re-exporting the core); Comp, Delay, Verb, Mod, Double, Tuner are split (2026-11-11) |
 
 `mite-test` does not exist yet; measurement helpers live in the crates' tests and examples.
 
@@ -166,7 +165,7 @@ re-derived, re-tested in Rust, and improved where Nova was weak.
 | Delta / listen / sidechain-listen everywhere | Comp, Limiter, Shaper, Gate | Required feature on every dynamics plugin. |
 | Latency reported to the host | EQ, Limiter, Gate, Shaper, Amp | Latency changes are **signalled** to the host, not polled. |
 | Test philosophy: 85 DSP tests, NaN/Inf recovery for every effect, parameter-ramp click tests, parameter golden file | `engine/test/NativeDspTest.cpp`, `engine/test/data/native_params.json` | Carry over as the minimum bar for every plugin (§10). |
-| NAM neural amp hosting | `NovaAmp.h`, `dsp/NamSlot.h` | Done (Mite Rig, 2026-11-11): a pure-Rust NAM implementation (`crates/mite-nam`). |
+| NAM neural amp hosting | `NovaAmp.h`, `dsp/NamSlot.h` | Done (2026-11-11, for the dropped Mite Rig): a pure-Rust NAM implementation (`crates/mite-nam`). |
 
 ### 4.2 Fix or replace (weak in Nova)
 
@@ -199,6 +198,7 @@ re-derived, re-tested in Rust, and improved where Nova was weak.
 9. **NaN/Inf guard:** output is scrubbed. Recovery is alloc-free `reset()`, tested per plugin.
 10. **DSP crates are framework-free.** Nothing in `mite-dsp` or `mite-core` imports nih-plug, baseview or wgpu.
 11. **The UI never owns DSP state.** It reads parameters and telemetry, and writes parameters through gestures (begin, set, end) for correct host undo and automation.
+15. **No thread outlives the plugin's code (2026-12-28).** A worker is joined when its owner goes, or starts through `mite_core::background::spawn`, which keeps the library loaded on Windows. Mite Tape measured its auto gain on a loose thread and crashed Windows hosts on every scan.
 12. **Mono, stereo and sidechain must all work**, and every plugin must handle `max_block` = 1…8192, plus variable block sizes. The output does not depend on the block size: anything worked out once per block runs on the engine's own clock instead (Comp: a 64-sample control step since 2026-12-19, as Smart Adaptive's release scale moved with the host's blocks).
 14. **A reset plays as a fresh start, and the same section sounds the same every time** (2026-12-19 sweep, after the user: "dynamics is not always ensured to be the same"). `reset()` puts back every state a fresh engine starts with, random walks included (`crates/mite-dsp/tests/reset.rs`: Delay's tape wander carried on, 2.4 dB). Nothing levels by measuring program over seconds unless the user asked for exactly that: auto gain is a function of the settings (Comp, Multiband, Sat, Tape, Limit's Unity Gain); Comp's Smart Master no longer slides thresholds; DeEss and Shape have none. What must be measured (Sat's automatic dynamics threshold, user 2026-11-03) learns its first second as the plain mean of what it heard, so a fresh start, and so every stop and play, is right at once: seeded from its first reading, taken while Linear Phase's latency faded the music in, it read 33 dB low and the lifted bands came back 10 dB louder for 3 s after every play (user, 2026-12-20: "first more treble, which fades into the full sound"). `crates/mite-plugin/examples/reset_probe.rs` replays a project's saved states across a stop and play, against straight playback, per band over time: on the user's song every Mite plugin is within 0.2 dB after 0.2 s.
 13. **CPU budget:** every plugin documents its cost in §8-style tables, and CI fails on a >10 % regression in the `criterion` benchmarks.
@@ -272,6 +272,8 @@ Measured against Pro-C 3 feature by feature in [`docs/compare/pro-c-3.md`](docs/
   - Bands draggable directly on the spectrum, like EQ bands.
 
 **Status (2026-11-03): designed in-house** (user decision): `docs/design/multiband-brief.md`. Accent mint. Scope: Pro-MB baseline plus sidechain (six bands on the shared crossover and rail, Comp's dynamics per band, solo, mute, bypass, Delta, external sidechain with the shared sidechain EQ). DSP in `mite_dsp::multiband`. Auto gain (2026-11-04): each band's own loudness-matched makeup (Comp's, whose trim became a closed loop the same day).
+
+**Bands made and removed without a click (2026-12-28):** turning a crossover on or off was a +54 dB step. `Multiband` runs a second core with the new bands, waits until its lookahead is full, and crossfades to it over 10 ms; solo, mute, a band's Delta and Listen fade on S curves.
 
 **Auto gain at a band's own level (2026-12-26, user: "i turn on auto gain and it explodes with like +5 db"):** Comp's law (below) gives back 32 % of the cut at 0 dBFS, but one band of a mix never gets near 0 dBFS: with the user's bands it added 4.4 to 9.3 dB whatever they lost. `multiband::band_makeup_db` now works out the power each band's curve takes from music at −26 dBFS RMS (pink to 3.5 kHz, falling above; levels spread by 4.5 dB) between its crossovers, and gives that back. Still a function of the settings alone, no meter and no memory, so material much louder or quieter than that comes out a little quieter or louder. The reference is a mix before its limiter: −20 dBFS, tried first the same day, left the user's Necu mix 3 dB louder, because it reaches the plugin near −24 with 12.75 dB of limiter gain after it. At −23 to −26 dBFS that mix now comes out within 0.8 dB of its input, and the other one 0.3 to 1.2 dB under; a mix at −17 comes out 4 dB under.
 
@@ -660,22 +662,12 @@ Accent linen.
 **Status (2026-11-09):** first version built. All tests pass, installed, 0.8 % CPU at 48 kHz,
 120 fps. Not yet heard by the user; open questions in the brief §4.
 
-### 15. Mite Rig (was Mite Amp)
+### 15. Mite Rig (dropped, 2026-12-28)
 
-A guitar and bass signal chain (brief: `docs/design/rig-brief.md`; the Amp's own brief kept as
-`docs/design/rig-amp-legacy-brief.md`).
-
-- A board read IN → OUT; splits fork it into 2–3 parallel lanes (level, pan) that merge in time.
-- Blocks: NAM captures (pedals, amps, full rigs; A1/A2, pure Rust `crates/mite-nam`), cabinets
-  (zero-latency IRs), gate, tone, boost, volume; the suite's own effects next (slice 2), their
-  full editors inside (slice 3), wah/octaver (slice 4), macros and board presets (slice 5).
-- TONE3000 inside the plugin; captures at other rates in a resampling bracket (latency reported,
-  lanes aligned).
-
-**Status (2026-11-11):** slices 1–5 built (4: wah, octaver, split routing and mix, the palette;
-5: macros, MIDI learn and program changes, board presets and undo). Earlier: slices 1–3 built (board, graph swaps keeping running units, TONE3000
-into blocks; the suite's pedals; Comp, Delay, Reverb, Mod, Double and Tuner blocks are those
-plugins, engine and full editor, through their `core` crates). Not yet heard by the user.
+A guitar and bass board with NAM captures and TONE3000, built 2026-11-11 and dropped by the user
+("let's drop support for mite rig, that one is not needed"). The code is in the git history up to
+this date, the briefs in `docs/design/rig-*.md`. Its NAM engine, `crates/mite-nam`, stays; no
+plugin uses it.
 
 Shared engines across the suite:
 - **Filter bank:** EQ, Comp sidechain, Verb decay EQ, DeEss.
@@ -706,8 +698,8 @@ Under it the deck from Sat (reels at the tape's speed, the transport's speed tra
 into the tape against operating level and MOL, speed and EQ chips, five dials); IN/OUT meters;
 MIX, OUTPUT and Bypass in the footer. **Auto gain (2026-11-26, state 2, user: "tape doesnt have auto gain"):** on by default (`migrate::v1_to_v2` turns it off in older sessions); `mite_dsp::output::LoudnessMatch` (shared, reusable): K-weighted loudness of the tape before its own gain against the latency-aligned input, metered as a running average of all sound heard settling into 3 s (only while the input sounds, so gaps and phrases don't move it), the gain gliding over 300 ms, ±12 dB; it applies to the tape's side of the mix only, so MIX blends equal loudness and Bypass compares fairly. Measured: LEVEL +18 dB is −3.6 dB without it, +24 dB under-biased −6.6 dB, −12 dB over-biased +1.3 dB; with it each within 0.01 dB, and the gain holds within 0.3 dB over hits and gaps (tested). Six factory presets. Not embeddable yet (no `core` split):
 
-**Auto gain from the settings (2026-12-19, user: "just implement same auto makeup that fabfilter has", after the loudness meter made a quiet section come out up to 6 dB louder after a loud one):** Saturn 2's law, as in Mite Sat: the deck's gain for a 1 kHz sine at −14 dBFS, given back. The deck is measured, not modelled (core, emphasis and heads all play a part): a table per speed and equaliser over record level (2 dB steps) and bias (5 points) at 48 kHz, 0.25 s each; the one in use is measured in `prepare`, the other seven on a thread of their own, and the audio thread only reads finished tables (`dsp::auto_makeup_db`). A tone at the reference comes out within 0.01 dB at any setting; a quiet passage after a loud one is bit-identical to one played alone (tests). `mite_dsp::output::LoudnessMatch` is gone.
-split it when Rig wants a tape block.
+**Auto gain from the settings (2026-12-19, user: "just implement same auto makeup that fabfilter has", after the loudness meter made a quiet section come out up to 6 dB louder after a loud one):** Saturn 2's law, as in Mite Sat: the deck's gain for a 1 kHz sine at −14 dBFS, given back. The deck is measured, not modelled (core, emphasis and heads all play a part): a table per speed and equaliser over record level (2 dB steps) and bias (5 points) at 48 kHz, built in since 2026-12-28 (`auto_gain.rs`, checked against the deck by a test; bless with `MITEFX_BLESS=1`), read by `dsp::auto_makeup_db`. Measured by the plugin on a thread, they crashed Windows hosts that unloaded it meanwhile (rule 15). A tone at the reference comes out within 0.01 dB at any setting; a quiet passage after a loud one is bit-identical to one played alone (tests). `mite_dsp::output::LoudnessMatch` is gone.
+split it when a host wants to embed it.
 
 ### 18. Mite Cut. Rival: Strip Silence, REAPER Dynamic Split, Cubase Hitpoints, Beat Detective
 
@@ -898,7 +890,9 @@ FabFilter's strengths:
   - Alt-drag adjusts the secondary parameter.
   - Mouse wheel adjusts Q or width.
   - Right-click opens a context menu.
-  - Multi-select, lasso, group-drag and numeric entry on any value.
+  - Multi-select, lasso and group-drag.
+  - **Numeric entry on every dial (2026-12-28).** With the pointer over a dial, a digit, minus or decimal point (or comma) opens a small field on it; Enter or a click anywhere sets the value, Esc leaves it. The window offers each key as `UiEvent::Type` before `KeyDown`, and a dial that takes it says so (`mite_ui::typing`), so names being typed, shortcuts and the host's keys go on as before. A panel that covers dials keeps `Type` from them, as it does the wheel.
+  - Every level meter has its figure under it (`InOut`, or `Readout`), every control has its line in the help strip, and no text is under 7.5 px at 1×.
 - **Reduction meters (2026-12-26, user: "the gauge should only be tied to the compression level"; "indication of reduction on all meters"):** a gain-reduction display has its own dB scale, never the levels': `mite_ui::widgets::GrGauge`, 6, 12, 24 or 48 dB, or Auto, which fits only the reduction in view. Threshold and input level never move it, and a picked scale stays. Defaults: Comp 24, Gate 48, Limit 12, Multiband 12, DeEss 12 dB. Every reduction meter has dB numbers beside it (ticks alone on Multiband's narrowest cards) and a figure under it (`Readout`: the peak, held 1.5 s); IN and OUT have figures too. A lift counts from the foot. Level scales default to a fixed range as well (Comp and Gate 60, Limit 36 dB), and a picked one is never widened for a deeper threshold: its grip waits at the end of the scale. Both are view settings saved with the session, not parameters.
 - **Floating band panel** next to the selected item, following FabFilter's pattern, with richer content.
 - **Help overlay:** hover any control to see an explanation in the help strip (Nova's `NativeHelp` idea), plus a "?" mode that annotates the whole UI.
@@ -1091,7 +1085,7 @@ Done and verified on Linux:
   - parameter values were not rescanned after a state load.
 - **Design:** third-pass tokens (`mitefx-tokens/3`) and `docs/design/interaction.md` are wired in.
 
-CI (Windows, macOS, Linux) runs on every push: tests, clippy, bundles, clap-validator and pluginval strictness 10 (GUI tests skipped: hosted runners have no GPU). Since 2026-10-22 it bundles and validates every plugin (Mite Gain and Mite EQ), not only Mite Gain.
+**Platforms by choice (2026-12-28, user: "not every build needs to be for building executable on each platform"):** a push is checked on Linux only; Windows and macOS checks, and the public downloads, are started by hand for the platforms chosen (README, "Releases"). CI runs: tests, clippy, bundles, clap-validator and pluginval strictness 10 (GUI tests skipped: hosted runners have no GPU). Since 2026-10-22 it bundles and validates every plugin (Mite Gain and Mite EQ), not only Mite Gain.
 
 Open:
 - AU via clap-wrapper.
@@ -1202,6 +1196,10 @@ AAX, AUv3/iPad, standalone, LV2 and surround layouts.
 - [ ] DSP unit tests, including frequency, phase and group-delay measurements against analytic references.
 - [ ] **Null tests:** bypass, mix 0 % and neutral settings null to −140 dBFS after latency compensation.
 - [ ] **Aliasing and THD+N measurements** with sine sweeps at every oversampling setting, stored as reports in `docs/dsp/`.
+- [ ] **Switch tests (2026-12-28):** every switch and choice flipped under a steady tone stays under +12 dB of the tone's own second difference (a fade's corner reads up to +9 dB, a hard switch +20 dB and more). Rendered offline, or a worker thread makes it a race.
+- [ ] **Robustness (`robustness_tests!`):** a host can type back every value it is shown and tell the parameters apart; a broken state (numbers out of range, NaN, rubbish) neither crashes nor breaks the sound; random settings stay finite and save as they are; a reset plays like a fresh start.
+- [ ] **Editor gates (`ux_tests!`, `tests/ux.rs`):** a monkey at the editor leaves no gesture open, begun twice or written outside one; every text is on the window, apart from its neighbours and the dials, and readable; nothing the wheel or a click changes is missing from the help strip.
+- [ ] **Practices (`xtask/tests/practices.rs`):** CI validates every bundled plugin, every plugin has its gates, a skipped gate gives its reason, the shared crates do not know the framework, no debug printing or `make_bypass()` ships, and the test profile keeps debug assertions (without them `assert_no_alloc` checks nothing).
 - [ ] **Ramp tests:** automating every continuous parameter at its full range in one block produces no step discontinuity above the threshold.
 - [ ] NaN/Inf injection recovers via `reset()` without allocating.
 - [ ] Block sizes 1, 7, 64, 128, 4096 and 8192 plus random variable blocks give identical output (where the DSP is block-invariant).

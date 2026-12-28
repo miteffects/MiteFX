@@ -20,7 +20,7 @@ use mite_ui::peniko::Fill;
 use mite_ui::session::{Session, SessionConfig};
 use mite_ui::widgets::brand::{draw_mark, draw_title};
 use mite_ui::widgets::history::{self, HistoryLane};
-use mite_ui::widgets::{Dropdown, DropdownEvent, Footer, FooterDial, FooterToggle, Help, Knob, KnobKind, ToggleGlyph};
+use mite_ui::widgets::{InOut, Dropdown, DropdownEvent, Footer, FooterDial, FooterToggle, Help, Knob, KnobKind, ToggleGlyph};
 use mite_ui::{write_if_changed, Align, DrawCx, MouseButton, ParamHost, RecordingHost, TextStyle, UiEvent, View};
 
 use crate::dsp::{record, HISTORY_RECORDS, HISTORY_SLICE_MS};
@@ -63,7 +63,7 @@ const PILL_H: f64 = 26.0;
 
 const WELLS: [f64; 2] = [1206.0, 1238.0];
 const METER_TOP: f64 = DISPLAY_TOP + 20.0;
-const METER_BOTTOM: f64 = DISPLAY_TOP + 592.0;
+const METER_BOTTOM: f64 = DISPLAY_TOP + 578.0;
 const METER_RANGE: f64 = 60.0;
 const SILENT: f32 = -150.0;
 
@@ -171,6 +171,7 @@ pub struct DoubleView {
     drag: Option<(Puck, Point, Point)>,
     menu: Option<(usize, Dropdown)>,
     meters: [f32; 3],
+    levels: InOut,
     /// Each puck's level as drawn (dBFS) and the correlation as drawn.
     rings: [f32; 4],
     corr: f32,
@@ -228,6 +229,7 @@ impl DoubleView {
             drag: None,
             menu: None,
             meters: [SILENT; 3],
+            levels: InOut::default(),
             rings: [SILENT; 4],
             corr: 1.0,
             shared,
@@ -248,9 +250,7 @@ impl DoubleView {
     }
 
     fn gesture(host: &dyn ParamHost, id: &str, v: f32) {
-        host.begin_gesture(id);
         Self::set(host, id, v);
-        host.end_gesture(id);
     }
 
     /// How many doubles play.
@@ -503,9 +503,7 @@ impl DoubleView {
                 cx.scene.stroke(&stroke, Affine::IDENTITY, color, None, &line);
             }
         }
-        for (x, t) in [(WELLS[0], "IN"), (WELLS[1], "OUT")] {
-            cx.text.draw(cx.scene, t, x + 10.0, DISPLAY_TOP + 596.0, TextStyle::LABEL.sized(9.0), theme.text_lo, Align::Center);
-        }
+        self.levels.draw(cx, [WELLS[0] + 10.0, WELLS[1] + 10.0], METER_BOTTOM + 4.0);
     }
 
     // ---- help -------------------------------------------------------------------------------
@@ -823,6 +821,7 @@ impl View for DoubleView {
                 self.corr = sounding.iter().sum::<f32>() / sounding.len() as f32;
             }
         }
-        fresh || busy || self.meters.iter().chain(&self.rings).any(|&m| m > SILENT + 1.0)
+        let figures = self.levels.follow(self.meters[0], self.meters[1].max(self.meters[2]), dt);
+        figures || fresh || busy || self.meters.iter().chain(&self.rings).any(|&m| m > SILENT + 1.0)
     }
 }

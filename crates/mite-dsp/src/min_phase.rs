@@ -653,6 +653,9 @@ fn dot(h: &[f32], x: &[f32]) -> f32 {
 pub struct CorrectionFilter {
     kernel: Option<Box<Correction>>,
     previous: Option<Box<Correction>>,
+    /// The plain signal the first kernel fades in from, made here so that the audio thread, which
+    /// takes the kernels, does not have to.
+    plain: Option<Box<Correction>>,
     fade_len: usize,
     faded: usize,
     block: usize,
@@ -696,6 +699,7 @@ impl CorrectionFilter {
         Self {
             kernel: None,
             previous: None,
+            plain: Some(Box::new(Correction::identity())),
             fade_len: fade.max(1),
             faded: 0,
             block,
@@ -756,7 +760,7 @@ impl CorrectionFilter {
         self.faded = 0;
         if self.previous.is_none() {
             // From nothing: fade in from the plain signal.
-            self.previous = Some(Box::new(Correction::identity()));
+            self.previous = self.plain.take();
         }
         // The old kernel's tail output moves to the previous slot; the new one's, for the block
         // under way, comes from the input already in the delay line.
@@ -772,15 +776,26 @@ impl CorrectionFilter {
     /// The kernel that finished fading out, for the caller to give back.
     pub fn retired(&mut self) -> Option<Box<Correction>> {
         if self.previous.is_some() && self.faded >= self.fade_len {
-            return self.previous.take();
+            let old = self.previous.take();
+            return self.keep_plain(old);
         }
         None
+    }
+
+    /// Keeps `old` for the next start from nothing if it is the plain signal and none is kept.
+    fn keep_plain(&mut self, old: Option<Box<Correction>>) -> Option<Box<Correction>> {
+        if self.plain.is_none() && old.as_deref().is_some_and(Correction::is_identity) {
+            self.plain = old;
+            return None;
+        }
+        old
     }
 
     /// Drops the current kernel at once (a mode switch, under the engine's dip) and hands it back.
     pub fn clear(&mut self) -> [Option<Box<Correction>>; 2] {
         self.faded = 0;
-        [self.kernel.take(), self.previous.take()]
+        let (kernel, previous) = (self.kernel.take(), self.previous.take());
+        [self.keep_plain(kernel), self.keep_plain(previous)]
     }
 
     fn push(&mut self, stream: usize, x: f32) {
@@ -1080,7 +1095,11 @@ mod tests {
         assert_eq!(l[0], 1.0);
         assert!((l[63] - 0.5).abs() < 1e-6 && r.iter().all(|&v| (v - 1.0).abs() < 1e-6));
         assert!(l.windows(2).all(|w| w[1] <= w[0] + 1e-6), "fades smoothly");
-        assert!(f.retired().is_some_and(|k| k.is_identity()));
+        // The plain signal it faded from stays with the filter, for the next start from nothing.
+        assert!(f.is_fading());
+        assert!(f.retired().is_none());
+        assert!(!f.is_fading());
+        assert!(f.plain.is_some());
         // A one-sample delay kernel shows the history works: the output lags by one.
         let delay = Correction::new([vec![0.0, 1.0], vec![0.0, 1.0]], None);
         assert!(f.offer(Box::new(delay)).is_none());

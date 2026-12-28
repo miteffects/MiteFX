@@ -69,16 +69,34 @@ pub struct Footer {
     pointer: Option<Point>,
 }
 
+/// How far right of its dial a name and value start.
+const LABEL_X: f64 = 22.0;
+
+/// The dials' centres (x) in a footer `width` wide: [`DIAL_STEP`] apart, or as much further as a
+/// long name or a wide value needs to stay clear of the next dial. The last sits 84 px from the
+/// right edge.
+pub fn dial_centers(width: f64, dials: &[(ParamSpec, &str)]) -> Vec<f64> {
+    let mut x = width - 84.0;
+    let mut centers = vec![x; dials.len()];
+    for (i, (spec, name)) in dials.iter().enumerate().rev().skip(1) {
+        // The letters' widths at the sizes drawn: 7 px a capital, 6 px a digit.
+        let digits = spec.format(spec.min).chars().count().max(spec.format(spec.max).chars().count());
+        let text = (7.0 * name.chars().count() as f64).max(6.0 * digits as f64);
+        x -= DIAL_STEP.max(LABEL_X + text + 20.0);
+        centers[i] = x;
+    }
+    centers
+}
+
 impl Footer {
     /// A footer from `top` to the bottom of a window of `size`, with `toggles` left of `dials`
     /// (both left to right; the last dial sits 84 px from the right edge).
     pub fn new(top: f64, size: (f64, f64), toggles: Vec<FooterToggle>, dials: Vec<FooterDial>) -> Self {
-        let n = dials.len();
+        let centers = dial_centers(size.0, &dials.iter().map(|d| (d.spec, d.name)).collect::<Vec<_>>());
         let dials = dials
             .into_iter()
-            .enumerate()
-            .map(|(i, d)| {
-                let x = size.0 - 84.0 - DIAL_STEP * (n - 1 - i) as f64;
+            .zip(centers)
+            .map(|(d, x)| {
                 let mut k = Knob::new(d.spec, "", d.kind, Point::new(x, top + 28.0), DIAL);
                 k.value_inside = false;
                 (k, d)
@@ -123,7 +141,7 @@ impl Footer {
             self.toggle_hits[i] = r;
         }
         for (k, d) in &self.dials {
-            let x = k.center.x + 22.0;
+            let x = k.center.x + LABEL_X;
             cx.text.draw(cx.scene, d.name, x, top + 15.0, TextStyle::LABEL.sized(9.0), theme.text_lo, Align::Left);
             cx.text.draw(cx.scene, &k.spec.format(plain(cx.host, k.spec.id)), x, top + 28.0, TextStyle::READOUT.sized(11.0), theme.text_hi, Align::Left);
         }
@@ -178,7 +196,7 @@ impl Footer {
         // The slot fits the widest value the dial can show.
         let (lo, hi) = (k.spec.format(k.spec.min), k.spec.format(k.spec.max));
         let widest = if lo.chars().count() >= hi.chars().count() { lo } else { hi };
-        Some(Help::default().text(d.words).text(" · ").slot(k.spec.format(plain(host, k.spec.id)), widest).text(" — drag; double-click resets"))
+        Some(Help::default().text(d.words).text(" · ").slot(k.spec.format(plain(host, k.spec.id)), widest).text(" — drag or type a value; double-click resets"))
     }
 }
 

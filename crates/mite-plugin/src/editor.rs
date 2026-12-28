@@ -56,6 +56,7 @@ where
     V: View,
     F: Fn() -> V + Send + Sync + 'static,
 {
+    crate::state::note_ranges(title, params.as_ref());
     let probe = make_view();
     let design = probe.logical_size();
     let (w, h) = (design.0 * probe.zoom(), design.1 * probe.zoom());

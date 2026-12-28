@@ -42,6 +42,9 @@ fn delay_resets_to_a_fresh_start() {
         let mut s = DelaySettings { mode, mod_depth: 0.5, diffusion: 0.4, drive: 0.4, ..DelaySettings::default() };
         s.taps[0].on = true;
         s.taps[0].feedback = 0.6;
+        // The loop EQ kept its filters' state through a reset until 2026-12-28.
+        s.eq[0].enabled = true;
+        s.eq[0].gain_db = 6.0;
         let run = |d: &mut DelayLine, x: &[f32]| {
             let (mut l, mut r) = (vec![0.0f32; x.len()], vec![0.0f32; x.len()]);
             for ((a, b), c) in l.chunks_mut(512).zip(r.chunks_mut(512)).zip(x.chunks(512)) {

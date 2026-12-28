@@ -2,7 +2,7 @@
 //! The audio passes untouched (or muted); the editor reads the input from a tap and finds its
 //! pitch (`mite_dsp::pitch`, the McLeod pitch method).
 //!
-//! The plugin itself: everything else is in `mite_tuner_core` (also what Mite Rig embeds).
+//! The plugin itself: everything else is in `mite_tuner_core` (also what a host that embeds it links).
 
 use std::sync::Arc;
 use nih_plug::prelude::*;
@@ -45,6 +45,7 @@ impl Plugin for MiteTuner {
 
     fn filter_state(state: &mut PluginState) {
         mite_plugin::state::migrate(state, params::STATE_VERSION, &[]);
+        mite_plugin::state::keep_in_range("Mite Tuner", state);
     }
 
     fn params(&self) -> Arc<dyn Params> {

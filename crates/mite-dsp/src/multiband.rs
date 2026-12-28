@@ -137,6 +137,24 @@ impl Default for MbTelemetry {
     }
 }
 
+impl MbTelemetry {
+    /// This and the stretch after it as one: the peaks of both, the gains at their most.
+    fn merged(&self, next: &Self) -> Self {
+        let mut t = *next;
+        let raise = |to: &mut [f32], from: &[f32]| to.iter_mut().zip(from).for_each(|(a, b)| *a = a.max(*b));
+        raise(&mut t.in_peak_db, &self.in_peak_db);
+        raise(&mut t.out_peak_db, &self.out_peak_db);
+        raise(&mut t.band_in_db, &self.band_in_db);
+        raise(&mut t.band_det_db, &self.band_det_db);
+        for (a, b) in t.band_gain_db.iter_mut().zip(&self.band_gain_db) {
+            if b.abs() > a.abs() {
+                *a = *b;
+            }
+        }
+        t
+    }
+}
+
 /// Which bands are heard: the soloed ones if any, else all but the muted.
 pub fn audible(s: &MbSettings, layout: &Layout<BANDS>) -> [bool; BANDS] {
     let live = |b: usize| layout.position(b).is_some();
@@ -241,7 +259,130 @@ fn by_slot(
     out
 }
 
+/// The processor: one [`Core`] at work, and a second that a band made or removed crossfades to.
+///
+/// The band's audio changes hands there, from one compressor's gain to another's, all at once: a
+/// step of whatever they differ by (+54 dB over the music in the §10 switch test). So the other
+/// core takes over the state, splits it the new way, and is faded in once what was delayed under
+/// the old split has played out.
 pub struct Multiband {
+    cores: Vec<Core>,
+    active: usize,
+    /// The old core still plays under its crossovers: samples since the change.
+    changing: Option<(usize, [Option<f32>; CROSSOVERS])>,
+    fade_len: usize,
+    was: [Vec<f32>; 2],
+}
+
+impl Multiband {
+    /// Allocates.
+    pub fn new(sample_rate: f32) -> Self {
+        Self {
+            cores: vec![Core::new(sample_rate), Core::new(sample_rate)],
+            active: 0,
+            changing: None,
+            fade_len: ((SWITCH_MS * 0.001 * sample_rate) as usize).max(1),
+            was: [vec![0.0; CHUNK], vec![0.0; CHUNK]],
+        }
+    }
+
+    /// Clears the state and snaps every glide to `s`. No allocation.
+    pub fn reset(&mut self, s: &MbSettings) {
+        self.changing = None;
+        self.cores[self.active].reset(s);
+    }
+
+    /// The latency (the lookahead), samples.
+    pub fn latency(&self) -> usize {
+        self.cores[self.active].latency()
+    }
+
+    /// The band layout in force.
+    pub fn layout(&self) -> Layout<BANDS> {
+        self.cores[self.active].layout
+    }
+
+    /// Processes `channels` (one or two) in place; `key` is the sidechain (silent without it).
+    pub fn process(&mut self, channels: &mut [&mut [f32]], key: Option<&[&[f32]]>, s: &MbSettings) -> MbTelemetry {
+        let n_ch = channels.len().min(2);
+        let len = channels.iter().take(2).map(|c| c.len()).min().unwrap_or(0);
+        let mut total: Option<MbTelemetry> = None;
+        let mut start = 0;
+        while start < len {
+            // The bands that exist now; a further change waits for the crossfade.
+            let now = self.cores[self.active].crossovers;
+            let made_or_removed = (0..CROSSOVERS).any(|k| now[k].is_some() != s.crossovers[k].is_some());
+            let mut s = *s;
+            if made_or_removed {
+                if self.changing.is_some() {
+                    s.crossovers = now;
+                } else {
+                    let (a, b) = self.cores.split_at_mut(1);
+                    let (from, to) = if self.active == 0 { (&a[0], &mut b[0]) } else { (&b[0], &mut a[0]) };
+                    to.copy_from(from);
+                    self.active = 1 - self.active;
+                    self.changing = Some((0, now));
+                }
+            }
+            let Some((at, old)) = self.changing else {
+                // The whole of the block that is left, in place.
+                let mut rest: [&mut [f32]; 2] = [&mut [], &mut []];
+                for (r, c) in rest.iter_mut().zip(channels.iter_mut()) {
+                    *r = &mut c[start..len];
+                }
+                let key = key.map(|k| [tail(k, 0, start), tail(k, 1, start)]);
+                let t = self.cores[self.active].process(&mut rest[..n_ch], key.as_ref().map(|k| &k[..]), &s);
+                return total.map_or(t, |sum| sum.merged(&t));
+            };
+            let n = (len - start).min(CHUNK);
+            let key = key.map(|k| [tail(k, 0, start), tail(k, 1, start)]);
+            let key = key.as_ref().map(|k| &k[..]);
+            for (w, c) in self.was.iter_mut().zip(channels.iter()) {
+                w[..n].copy_from_slice(&c[start..start + n]);
+            }
+            {
+                let [a, b] = &mut self.was;
+                let mut parts: [&mut [f32]; 2] = [&mut a[..n], &mut b[..n]];
+                self.cores[1 - self.active].process(&mut parts[..n_ch], key, &MbSettings { crossovers: old, ..s });
+            }
+            let mut parts: [&mut [f32]; 2] = [&mut [], &mut []];
+            for (r, c) in parts.iter_mut().zip(channels.iter_mut()) {
+                *r = &mut c[start..start + n];
+            }
+            let t = self.cores[self.active].process(&mut parts[..n_ch], key, &s);
+            total = Some(total.map_or(t, |sum| sum.merged(&t)));
+            let wait = self.latency();
+            for i in 0..n {
+                let u = ((at + i).saturating_sub(wait) as f32 / self.fade_len as f32).min(1.0);
+                let u = u * u * (3.0 - 2.0 * u);
+                for (c, w) in parts.iter_mut().zip(&self.was).take(n_ch) {
+                    c[i] = w[i] * (1.0 - u) + c[i] * u;
+                }
+            }
+            self.changing = (at + n < wait + self.fade_len).then_some((at + n, old));
+            start += n;
+        }
+        total.unwrap_or_default()
+    }
+}
+
+/// Channel `c` (or the only one) of the key from `start` on.
+fn tail<'a>(key: &[&'a [f32]], c: usize, start: usize) -> &'a [f32] {
+    let k: &'a [f32] = key.get(c).or(key.first()).copied().unwrap_or(&[]);
+    k.get(start..).unwrap_or(&[])
+}
+
+/// Where each band's fader goes (solo, mute, and with a band Delta on only those bands), and
+/// whether what is heard is what the dynamics change.
+fn faders(s: &MbSettings, layout: &Layout<BANDS>) -> ([f32; BANDS], f32) {
+    let heard = audible(s, layout);
+    let any_delta = (0..BANDS).any(|b| heard[b] && s.bands[b].delta);
+    (std::array::from_fn(|b| if heard[b] && (!any_delta || s.bands[b].delta) { 1.0 } else { 0.0 }), if any_delta { 1.0 } else { 0.0 })
+}
+
+struct Core {
+    /// The crossovers it splits at (which are on says which bands exist).
+    crossovers: [Option<f32>; CROSSOVERS],
     fs: f64,
     layout: Layout<BANDS>,
     split: Split<BANDS>,
@@ -278,14 +419,19 @@ pub struct Multiband {
     /// A lookahead change: fade out, reset every band at the new lookahead, fade back in.
     dip: LinearSmoother,
     lookahead_ms: f32,
+    /// Each band's fader (solo, mute) and its Delta, and Listen, as they fade.
+    heard: [LinearSmoother; BANDS],
+    parts: LinearSmoother,
+    listen: LinearSmoother,
 }
 
-impl Multiband {
+impl Core {
     /// Allocates.
     pub fn new(sample_rate: f32) -> Self {
         let fs = f64::from(sample_rate);
         let max = (crate::dynamics::MAX_LOOKAHEAD_MS * 0.001 * sample_rate).ceil() as usize + 2;
         let mut m = Self {
+            crossovers: [None; CROSSOVERS],
             fs,
             layout: Layout::new(&[None; CROSSOVERS]),
             split: Split::default(),
@@ -315,15 +461,18 @@ impl Multiband {
             sum_scratch: [vec![0.0; CHUNK], vec![0.0; CHUNK]],
             mix: LinearSmoother::new(1.0),
             out: LinearSmoother::new(1.0),
-            delta: LinearSmoother::new(0.0),
-            bypass: LinearSmoother::new(0.0),
+            delta: LinearSmoother::new_s_curve(0.0),
+            bypass: LinearSmoother::new_s_curve(0.0),
             dip: LinearSmoother::new_s_curve(1.0),
             lookahead_ms: 0.0,
+            heard: std::array::from_fn(|_| LinearSmoother::new_s_curve(1.0)),
+            parts: LinearSmoother::new_s_curve(0.0),
+            listen: LinearSmoother::new_s_curve(0.0),
         };
         for sm in [&mut m.mix, &mut m.out] {
             sm.set_ramp(sample_rate, GLIDE_MS);
         }
-        for sm in [&mut m.delta, &mut m.bypass, &mut m.dip] {
+        for sm in [&mut m.delta, &mut m.bypass, &mut m.dip, &mut m.parts, &mut m.listen].into_iter().chain(&mut m.heard) {
             sm.set_ramp(sample_rate, SWITCH_MS);
         }
         // The only allocation: each band's delay lines.
@@ -340,6 +489,7 @@ impl Multiband {
     #[allow(clippy::needless_range_loop)] // crossover slots index three arrays
     pub fn reset(&mut self, s: &MbSettings) {
         self.layout = Layout::new(&s.crossovers);
+        self.crossovers = s.crossovers;
         self.split.reset();
         self.key_split.reset();
         self.reorder = None;
@@ -365,6 +515,43 @@ impl Multiband {
         self.out.reset(db_to_gain(s.out_db));
         self.delta.reset(if s.delta { 1.0 } else { 0.0 });
         self.bypass.reset(if s.bypass { 1.0 } else { 0.0 });
+        let faders = faders(s, &self.layout);
+        for (f, on) in self.heard.iter_mut().zip(faders.0) {
+            f.reset(on);
+        }
+        self.parts.reset(faders.1);
+        self.listen.reset(if s.listen { 1.0 } else { 0.0 });
+    }
+
+    /// Takes over everything `other` (built alike) holds but its work buffers. No allocation.
+    fn copy_from(&mut self, other: &Core) {
+        self.crossovers = other.crossovers;
+        self.layout = other.layout;
+        self.split = other.split;
+        self.key_split = other.key_split;
+        self.cross = other.cross;
+        self.log_freq = other.log_freq;
+        self.reorder = other.reorder;
+        self.old_layout = other.old_layout;
+        self.old_split = other.old_split;
+        self.old_key_split = other.old_key_split;
+        self.old_cross = other.old_cross;
+        self.comps.iter_mut().zip(&other.comps).for_each(|(a, b)| a.copy_from(b));
+        self.key_sections = other.key_sections;
+        self.key_designed = other.key_designed;
+        self.key_filters = other.key_filters;
+        self.dry_ap.copy_from(&other.dry_ap);
+        self.dry_in.copy_from(&other.dry_in);
+        self.dry_band.iter_mut().zip(&other.dry_band).for_each(|(a, b)| a.copy_from(b));
+        self.mix = other.mix.clone();
+        self.out = other.out.clone();
+        self.delta = other.delta.clone();
+        self.bypass = other.bypass.clone();
+        self.dip = other.dip.clone();
+        self.lookahead_ms = other.lookahead_ms;
+        self.heard = other.heard.clone();
+        self.parts = other.parts.clone();
+        self.listen = other.listen.clone();
     }
 
     fn design_key(&mut self, s: &MbSettings, force: bool) {
@@ -390,11 +577,6 @@ impl Multiband {
         self.comps[0].latency()
     }
 
-    /// The band layout in force.
-    pub fn layout(&self) -> Layout<BANDS> {
-        self.layout
-    }
-
     /// Processes `channels` (one or two) in place; `key` is the sidechain (silent without it).
     #[allow(clippy::needless_range_loop)] // channels, slots and positions indexed together
     pub fn process(
@@ -410,6 +592,8 @@ impl Multiband {
         }
         let len = channels.iter().map(|c| c.len()).min().unwrap_or(0);
         self.design_key(s, false);
+        self.crossovers = s.crossovers;
+        let before = self.layout;
         let mut layout = Layout::new(&s.crossovers);
         if layout.reordered(&self.layout) {
             if self.reorder.is_none() {
@@ -485,10 +669,18 @@ impl Multiband {
             }
             self.layout = layout;
         }
-        let heard = audible(s, &layout);
+        let faders = faders(s, &layout);
+        for (b, f) in self.heard.iter_mut().enumerate() {
+            f.set_target(faders.0[b]);
+            if before.position(b).is_none() {
+                // A new band: as loud as it is to be from its first sample.
+                f.reset(faders.0[b]);
+            }
+        }
+        self.parts.set_target(faders.1);
+        self.listen.set_target(if s.listen { 1.0 } else { 0.0 });
         let any_external =
-            s.listen || (0..BANDS).any(|b| layout.position(b).is_some() && s.bands[b].external);
-        let any_delta = (0..BANDS).any(|b| heard[b] && s.bands[b].delta);
+            s.listen || self.listen.current() != 0.0 || (0..BANDS).any(|b| layout.position(b).is_some() && s.bands[b].external);
         let key_len = key.map_or(0, |k| k.iter().map(|c| c.len()).min().unwrap_or(0));
         self.mix.set_target(s.mix);
         self.out.set_target(db_to_gain(s.out_db));
@@ -645,30 +837,27 @@ impl Multiband {
                     self.bypass.next_value(),
                 );
                 let out = self.out.next_value() * self.dip.next_value();
+                let (parts, listen) = (self.parts.next_value(), self.listen.next_value());
+                let mut fader = [0.0f32; BANDS];
+                for p in 0..=layout.n {
+                    let slot = layout.owners[p];
+                    fader[slot] = self.heard[slot].next_value();
+                }
                 for c in 0..n_ch {
                     let mut wet = 0.0f32;
                     for p in 0..=layout.n {
                         let slot = layout.owners[p];
-                        if !heard[slot] {
-                            continue;
+                        if fader[slot] != 0.0 {
+                            let v = self.band[slot][c][i];
+                            let v = if parts == 0.0 { v } else { v - parts * self.dry_band[slot].read(c, i) };
+                            wet += fader[slot] * v;
                         }
-                        if any_delta {
-                            if s.bands[slot].delta {
-                                wet += self.band[slot][c][i] - self.dry_band[slot].read(c, i);
-                            }
-                        } else {
-                            wet += self.band[slot][c][i];
-                        }
-                    }
-                    if s.listen {
-                        channels[c][start + i] = self.key_sum[c][i];
-                        peak_out[c] = peak_out[c].max(self.key_sum[c][i].abs());
-                        continue;
                     }
                     let dry = self.dry_ap.read(c, i);
                     let mixed = dry * (1.0 - mix) + wet * mix;
                     let y = (mixed * (1.0 - delta) + (wet - dry) * delta) * out;
                     let y = y * (1.0 - bypass) + self.dry_in.read(c, i) * bypass;
+                    let y = if listen == 0.0 { y } else { y * (1.0 - listen) + self.key_sum[c][i] * listen };
                     channels[c][start + i] = y;
                     peak_out[c] = peak_out[c].max(y.abs());
                 }

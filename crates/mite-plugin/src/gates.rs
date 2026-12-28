@@ -96,9 +96,22 @@ impl Gates {
     }
 
     fn instance(&self, rate: f64) -> ClapInstance {
+        self.loaded(rate, false)
+    }
+
+    /// The same, rendering offline: what a worker thread designs is there from the block that
+    /// asked for it. In real time a test outruns the worker, and what it measures is a race.
+    fn offline_instance(&self, rate: f64) -> ClapInstance {
+        self.loaded(rate, true)
+    }
+
+    fn loaded(&self, rate: f64, offline: bool) -> ClapInstance {
         let mut p = ClapInstance::new(self.entry, &self.id);
         if let Some(s) = &self.state {
             assert!(p.load(s), "the state did not load");
+        }
+        if offline {
+            p.set_render_offline(true);
         }
         p.activate(rate, MAX_BLOCK);
         p
@@ -233,7 +246,7 @@ impl Gates {
             })
             .collect();
         let measure = |from: f64, to: f64| -> f64 {
-            let mut p = self.instance(rate);
+            let mut p = self.offline_instance(rate);
             let mut out: [Vec<f32>; 2] = [Vec::with_capacity(n), Vec::with_capacity(n)];
             let mut at = 0;
             let mut first = true;
@@ -270,9 +283,225 @@ impl Gates {
         };
         Step { param: param.name.clone(), up_db: measure(param.min, param.max), down_db: measure(param.max, param.min) }
     }
+
+    /// Each parameter whose text a host cannot rely on, and why: a value that reads back as
+    /// something that shows differently, an empty text, or typed nonsense taken as a value that
+    /// is not a number or lies outside the range.
+    pub fn parameter_text(&self) -> Vec<String> {
+        let p = ClapInstance::new(self.entry, &self.id);
+        let mut bad = Vec::new();
+        for i in p.params() {
+            for k in 0..=16 {
+                let v = i.min + (i.max - i.min) * f64::from(k) / 16.0;
+                let v = if i.stepped { v.round() } else { v };
+                let text = p.value_to_text(i.id, v).unwrap_or_default();
+                if text.trim().is_empty() {
+                    bad.push(format!("{}: no text at {v}", i.name));
+                    break;
+                }
+                let Some(back) = p.text_to_value(i.id, &text) else {
+                    bad.push(format!("{}: refuses its own text {text:?}", i.name));
+                    break;
+                };
+                let again = p.value_to_text(i.id, back).unwrap_or_default();
+                if again != text {
+                    bad.push(format!("{}: {text:?} typed back shows {again:?}", i.name));
+                    break;
+                }
+            }
+            for typed in ["", " ", "-", "nan", "NaN", "inf", "-inf", "1e999", "-1e999", "abc", "1.2.3", "−", "∞", "9".repeat(60).as_str()] {
+                if let Some(v) = p.text_to_value(i.id, typed) {
+                    if !v.is_finite() || v < i.min - 1e-6 || v > i.max + 1e-6 {
+                        bad.push(format!("{}: typing {typed:?} sets {v}", i.name));
+                        break;
+                    }
+                }
+            }
+        }
+        bad
+    }
+
+    /// Parameters a host's list cannot tell apart, or whose default lies outside their range.
+    pub fn parameter_list(&self) -> Vec<String> {
+        let p = ClapInstance::new(self.entry, &self.id);
+        let mut seen = std::collections::HashSet::new();
+        let mut bad = Vec::new();
+        for i in p.params() {
+            if i.name.trim().is_empty() || !seen.insert(i.name.to_lowercase()) {
+                bad.push(format!("{:?}: empty or used twice", i.name));
+            }
+            if !(i.default >= i.min && i.default <= i.max) {
+                bad.push(format!("{}: default {} outside {}…{}", i.name, i.default, i.min, i.max));
+            }
+        }
+        bad
+    }
+
+    /// Loads states no plugin wrote (cut short, wrong types, extreme numbers) and plays after
+    /// each: which left the output non-finite. (A panic in the plugin aborts the test.)
+    pub fn broken_states(&self) -> Vec<String> {
+        let good = self.instance(self.sample_rate).save();
+        let json: serde_json::Value = serde_json::from_slice(&good).expect("the state is JSON");
+        let mut cases: Vec<(String, Vec<u8>)> = vec![
+            ("empty".into(), Vec::new()),
+            ("not JSON".into(), b"MiteFX".to_vec()),
+            ("null".into(), b"null".to_vec()),
+            ("{}".into(), b"{}".to_vec()),
+        ];
+        for cut in [1, good.len() / 3, good.len() / 2, good.len().saturating_sub(1)] {
+            cases.push((format!("cut to {cut} bytes"), good[..cut].to_vec()));
+        }
+        let mut with = |name: &str, f: &dyn Fn(&mut serde_json::Value)| {
+            let mut j = json.clone();
+            f(&mut j);
+            cases.push((name.to_owned(), serde_json::to_vec(&j).expect("JSON")));
+        };
+        let each = |j: &mut serde_json::Value, key: &str, f: &dyn Fn(&mut serde_json::Value)| {
+            if let Some(o) = j.get_mut(key).and_then(|v| v.as_object_mut()) {
+                o.values_mut().for_each(f);
+            }
+        };
+        with("numbers of 1e30", &|j| {
+            each(j, "params", &|v| {
+                if let Some(o) = v.as_object_mut() {
+                    o.values_mut().for_each(|x| if x.is_f64() { *x = 1e30.into() } else if x.is_i64() { *x = i64::from(i32::MAX).into() });
+                }
+            });
+        });
+        with("numbers of −1e30", &|j| {
+            each(j, "params", &|v| {
+                if let Some(o) = v.as_object_mut() {
+                    o.values_mut().for_each(|x| if x.is_f64() { *x = (-1e30).into() } else if x.is_i64() { *x = i64::from(i32::MIN).into() });
+                }
+            });
+        });
+        with("parameters as text", &|j| each(j, "params", &|v| *v = "x".into()));
+        with("fields emptied", &|j| each(j, "fields", &|v| *v = "".into()));
+        with("fields of another type", &|j| each(j, "fields", &|v| *v = "[1,{\"a\":null}]".into()));
+        with("no parameters", &|j| j["params"] = serde_json::json!({}));
+        let input = test_signal(self.sample_rate, 8 * 512);
+        cases
+            .into_iter()
+            .filter_map(|(name, state)| {
+                let mut p = ClapInstance::new(self.entry, &self.id);
+                // Refusing it is fine; whatever it did, the plugin must still play.
+                p.load(&state);
+                p.activate(self.sample_rate, MAX_BLOCK);
+                let mut finite = true;
+                for k in 0..8 {
+                    let mut b: Vec<Vec<f32>> = input.iter().map(|c| c[k * 512..(k + 1) * 512].to_vec()).collect();
+                    p.process(&mut b, &[]);
+                    finite &= b.iter().flatten().all(|v| v.is_finite());
+                }
+                (!finite).then_some(name)
+            })
+            .collect()
+    }
+
+    /// `rounds` sets of random values for every parameter a host can automate, each played for a
+    /// few blocks (with the values also changing mid-block): the faults found, each with its
+    /// round. The output must stay finite; what is saved must load as the same values.
+    pub fn random_settings(&self, rounds: u32) -> Vec<String> {
+        let mut bad = Vec::new();
+        let mut p = self.instance(self.sample_rate);
+        let params: Vec<ParamInfo> = p.params().into_iter().filter(|i| !i.internal).collect();
+        let input = test_signal(self.sample_rate, 6 * 512);
+        let mut seed = 0x1357_9bdfu32;
+        for round in 0..rounds {
+            let mut change = |offset: u32| -> Vec<ParamChange> {
+                params
+                    .iter()
+                    .map(|i| {
+                        seed ^= seed << 13;
+                        seed ^= seed >> 17;
+                        seed ^= seed << 5;
+                        // Ends of the range as often as its middle: that is where faults sit.
+                        let u = f64::from(seed) / f64::from(u32::MAX);
+                        let u = ((u - 0.25) * 2.0).clamp(0.0, 1.0);
+                        let v = i.min + (i.max - i.min) * u;
+                        ParamChange { offset, id: i.id, value: if i.stepped { v.round() } else { v } }
+                    })
+                    .collect()
+            };
+            for k in 0..6 {
+                let changes = if k == 0 { change(0) } else if k == 3 { change(200) } else { Vec::new() };
+                let mut b: Vec<Vec<f32>> = input.iter().map(|c| c[k * 512..(k + 1) * 512].to_vec()).collect();
+                p.process(&mut b, &changes);
+                if let Some(at) = b.iter().flatten().position(|v| !v.is_finite()) {
+                    bad.push(format!("round {round}, block {k}: sample {at} is not finite"));
+                    p.reset();
+                }
+            }
+            if round % 8 == 7 {
+                let copy = ClapInstance::new(self.entry, &self.id);
+                if !copy.load(&p.save()) {
+                    bad.push(format!("round {round}: its own state does not load"));
+                    continue;
+                }
+                for i in &params {
+                    let (a, b) = (p.param_value(i.id).unwrap_or(f64::NAN), copy.param_value(i.id).unwrap_or(f64::NAN));
+                    if a.is_nan() || b.is_nan() || (a - b).abs() > 1e-5 * (i.max - i.min) {
+                        bad.push(format!("round {round}: {} saved as {a}, loaded as {b}", i.name));
+                    }
+                }
+            }
+        }
+        bad.truncate(20);
+        bad
+    }
+
+    /// Plays the test signal, resets, and plays it again: the largest difference between the
+    /// second pass and a fresh instance's first (BLUEPRINT §5 rule 14). Offline, so a kernel
+    /// designed on a worker is there from the block that asked for it.
+    pub fn reset_replay(&self) -> f32 {
+        let n = (0.75 * self.sample_rate) as usize / 512;
+        let input = test_signal(self.sample_rate, n * 512);
+        let fresh = || self.offline_instance(self.sample_rate);
+        let play = |p: &mut ClapInstance| -> Vec<f32> {
+            let mut out = Vec::with_capacity(2 * n * 512);
+            for k in 0..n {
+                let mut b: Vec<Vec<f32>> = input.iter().map(|c| c[k * 512..(k + 1) * 512].to_vec()).collect();
+                p.process(&mut b, &[]);
+                out.extend(b.into_iter().flatten());
+            }
+            out
+        };
+        let mut p = fresh();
+        play(&mut p);
+        p.reset();
+        let again = play(&mut p);
+        play(&mut fresh()).iter().zip(&again).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max)
+    }
+
+    /// With the parameter named `Bypass` on, the output against the input delayed by the
+    /// latency reported: the largest difference once settled, dBFS. `None` without the parameter.
+    pub fn bypass_null(&self) -> Option<f64> {
+        let mut p = self.instance(self.sample_rate);
+        let id = p.params().into_iter().find(|i| i.name.eq_ignore_ascii_case("bypass"))?.id;
+        let input = test_signal(self.sample_rate, 2 * self.sample_rate as usize / 512 * 512);
+        let mut out = [Vec::new(), Vec::new()];
+        for k in 0..input[0].len() / 512 {
+            let mut b: Vec<Vec<f32>> = input.iter().map(|c| c[k * 512..(k + 1) * 512].to_vec()).collect();
+            let on = [ParamChange { offset: 0, id, value: 1.0 }];
+            p.process(&mut b, if k == 0 { &on } else { &[] });
+            for (o, b) in out.iter_mut().zip(b) {
+                o.extend(b);
+            }
+        }
+        let latency = p.latency() as usize;
+        let n = input[0].len();
+        let worst = (0..2).flat_map(|c| (n / 2..n).map(move |i| (c, i))).map(|(c, i)| (out[c][i] - input[c][i - latency]).abs()).fold(0.0f32, f32::max);
+        Some(20.0 * f64::from(worst.max(1e-12)).log10())
+    }
+
+    /// The stepped parameters (switches and choices), minus `skip`.
+    pub fn stepped(&self, skip: &[&str]) -> Vec<ParamInfo> {
+        let p = ClapInstance::new(self.entry, &self.id);
+        p.params().into_iter().filter(|i| i.stepped && !i.internal && i.max > i.min && !skip.contains(&i.name.as_str())).collect()
+    }
 }
 
-/// The four gate tests for a plugin crate's `tests/gates.rs`:
+/// The gate tests for a plugin crate's `tests/gates.rs`:
 ///
 /// ```ignore
 /// mite_plugin::gate_tests!(mite_comp, MiteComp, "mite_comp", block_tolerance = 0.0, skip = []);
@@ -336,6 +565,8 @@ macro_rules! gate_tests {
             assert!(finite, "non-finite output after reset");
         }
 
+        $crate::robustness_tests!(skip = [$($skip),*]);
+
         #[test]
         fn no_continuous_parameter_clicks_when_it_jumps_end_to_end() {
             let g = gates();
@@ -346,6 +577,66 @@ macro_rules! gate_tests {
             }
             let clicks: Vec<_> = steps.iter().filter(|s| s.worst_db() > 6.0).map(|s| format!("{} ({:+.1} dB)", s.param, s.worst_db())).collect();
             assert!(clicks.is_empty(), "{} of {} click: {}", clicks.len(), steps.len(), clicks.join(", "));
+        }
+    };
+}
+
+/// The gates every plugin passes without exceptions, over the test file's own `gates()`
+/// ([`gate_tests!`] includes them).
+#[macro_export]
+macro_rules! robustness_tests {
+    (skip = [$($skip:literal),* $(,)?]) => {
+        #[test]
+        fn every_value_a_host_shows_can_be_typed_back() {
+            let bad = gates().parameter_text();
+            assert!(bad.is_empty(), "{} parameters:\n{}", bad.len(), bad.join("\n"));
+        }
+
+        #[test]
+        fn a_host_can_tell_the_parameters_apart() {
+            let bad = gates().parameter_list();
+            assert!(bad.is_empty(), "{}", bad.join("\n"));
+        }
+
+        #[test]
+        fn a_broken_state_neither_crashes_it_nor_breaks_the_sound() {
+            let bad = gates().broken_states();
+            assert!(bad.is_empty(), "not finite after: {}", bad.join(", "));
+        }
+
+        #[test]
+        fn random_settings_stay_finite_and_save_as_they_are() {
+            let bad = gates().random_settings(48);
+            assert!(bad.is_empty(), "{}", bad.join("\n"));
+        }
+
+        #[test]
+        fn a_reset_plays_like_a_fresh_start() {
+            let diff = gates().reset_replay();
+            println!("largest difference {diff:e}");
+            assert!(diff < 1e-5, "{diff:e}");
+        }
+
+        #[test]
+        fn bypass_is_the_input_at_the_latency_reported() {
+            if let Some(db) = gates().bypass_null() {
+                println!("bypass leaves {db:.0} dBFS");
+                assert!(db < -120.0, "{db:.1} dBFS");
+            }
+        }
+
+        /// Every switch and choice, flipped under a steady tone. A fade's own corner reads up to
+        /// +9 dB; a hard switch +20 dB and more.
+        #[test]
+        fn no_switch_clicks() {
+            let g = gates();
+            let mut steps: Vec<_> = g.stepped(&[$($skip),*]).iter().map(|p| g.step(p)).collect();
+            steps.sort_by(|a, b| b.worst_db().total_cmp(&a.worst_db()));
+            for s in steps.iter().filter(|s| s.worst_db() > 6.0) {
+                println!("SWITCH {:<32} up {:+6.1} dB  down {:+6.1} dB", s.param, s.up_db, s.down_db);
+            }
+            let bad: Vec<String> = steps.iter().filter(|s| s.worst_db() > 12.0).map(|s| format!("{}: {:+.1} dB", s.param, s.worst_db())).collect();
+            assert!(bad.is_empty(), "{}", bad.join("\n"));
         }
     };
 }

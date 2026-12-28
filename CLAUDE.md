@@ -13,7 +13,7 @@ Package names use underscores (`mite_gain`); bundle names come from `bundler.tom
 
 ```bash
 cargo test --workspace                          # DSP, core, UI and plugin tests
-cargo test --profile fasttest --lib --tests -p mite_sat   # one crate, release speed, rebuilds in seconds
+cargo test --profile fasttest --lib --tests -p mite_sat   # one crate, release speed, rebuilds in seconds (debug assertions on: allocations in process() abort)
 cargo clippy --workspace --all-targets
 cargo xtask bundle mite_gain --release          # CLAP + VST3 into target/bundled/
 cargo xtask bundle mite_gain                    # debug build: allocations in process() abort
@@ -26,13 +26,14 @@ cargo run -p mite_gain --example snapshot -- out.png 2   # editor → PNG (GPU, 
 ## Layout
 
 - `crates/mite-dsp`: DSP primitives (smoother, meter, dB).
-- `crates/mite-nam`: Neural Amp Modeler captures (`.nam` A1/A2) in pure Rust, matched to NeuralAmpModelerCore.
+- `crates/mite-nam`: Neural Amp Modeler captures (`.nam` A1/A2) in pure Rust, matched to NeuralAmpModelerCore (no plugin uses it since Mite Rig was dropped).
 - `crates/mite-core`: `ParamSpec`, telemetry atomics, golden manifest, presets, snapshots A–D, undo history.
 - `crates/mite-ui`: tokens (from `docs/design/tokens.json`), text (embedded Manrope), widgets, the header `Session`, effects (bloom, glass), window, offscreen render.
 - `crates/mite-ara`: ARA 2's C API (bindgen output, regenerate with `crates/mite-ara/gen`), the plug-in side of an ARA document, a test host.
-- `crates/mite-embed`: the embeddable plugins behind one typed interface (`Embedded`), for hosts that are not a plugin wrapper: Mite Rig's blocks and the Nova DAW (`~/nova-rs`). The plugins themselves never depend on it, so the standalone bundles are unchanged.
+- `crates/mite-embed`: the embeddable plugins behind one typed interface (`Embedded`), for hosts that are not a plugin wrapper: the Nova DAW (`~/nova-rs`). The plugins themselves never depend on it, so the standalone bundles are unchanged.
 - `crates/mite-plugin`: the only nih-plug glue; `state` (versions, migrations) and `testing` (CLAP test host, golden states).
-- `plugins/<name>`: the plugin crates; an embeddable one keeps its engine, params and editor in `plugins/<name>/core` (`mite_<name>_core`), which Mite Rig (through `mite-embed`) and the Nova DAW link; Comp, Delay, Verb, Mod, Double, Tuner, EQ, Gate, Sat and Limit have one. A test that needs two plugins' engines links their cores: two plugin crates in one binary clash on the entry points.
+- `plugins/<name>`: the plugin crates; an embeddable one keeps its engine, params and editor in `plugins/<name>/core` (`mite_<name>_core`), which the Nova DAW links; Comp, Delay, Verb, Mod, Double, Tuner, EQ, Gate, Sat and Limit have one. A test that needs two plugins' engines links their cores: two plugin crates in one binary clash on the entry points.
+- `xtask/tests/practices.rs`: checks of the repository itself. Every plugin has `tests/gates.rs` (`gate_tests!`) and `tests/ux.rs` (`ux_tests!`).
 - `tests/golden/`: frozen parameter manifests and golden states (`<plugin>.state.v<N>.json`; bless a new version with `MITEFX_BLESS=1`).
 
 A new plugin reuses these instead of copying from the EQ: see BLUEPRINT.md §3, "What a new plugin reuses".
@@ -44,6 +45,7 @@ A new plugin reuses these instead of copying from the EQ: see BLUEPRINT.md §3, 
 - `mite-dsp` and `mite-core` never import nih-plug, baseview or wgpu. Only `mite-plugin` touches the framework.
 - Parameter IDs are frozen once released. State is versioned and migrated, with golden tests for every version.
 - Reported latency equals measured group delay (tested). Latency changes are signalled to the host.
+- A thread is joined by its owner or started with `mite_core::background::spawn` (a loose one crashes a Windows host on unload).
 - Every continuous parameter is click-free (ramp test). Bypass, mix 0 % and neutral settings null.
 - The UI reads parameters and telemetry and writes parameters only via begin/set/end gestures. It never owns DSP state.
 

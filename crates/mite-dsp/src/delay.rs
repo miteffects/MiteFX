@@ -251,6 +251,15 @@ fn saturate(x: f32, k: f32) -> f32 {
     if k < 1e-3 { x } else { (k * x).tanh() / k }
 }
 
+/// A loop EQ band as it runs in the loop: stereo, never dynamic.
+fn loop_band(b: &BandSettings) -> BandSettings {
+    BandSettings {
+        placement: Placement::Stereo,
+        dynamics: Dynamics::default(),
+        ..*b
+    }
+}
+
 /// Holds a loop under 2 × SAFE, transparent under SAFE (slope-continuous at the knee).
 #[inline]
 fn safety(x: f32) -> f32 {
@@ -443,6 +452,10 @@ impl DelayLine {
     pub fn reset(&mut self, s: &DelaySettings) {
         for t in &mut self.taps {
             t.clear();
+            // The loop EQ too: its filters rang on into the section after a transport jump.
+            for (p, b) in t.eq.iter_mut().zip(&s.eq) {
+                p.reset(&loop_band(b));
+            }
             t.idle = true;
         }
         self.phase = [0.0, 0.25];
@@ -661,11 +674,7 @@ impl DelayLine {
                 {
                     let [bl, br] = buf;
                     for (p, b) in line.eq.iter_mut().zip(&s.eq) {
-                        p.set_target(&BandSettings {
-                            placement: Placement::Stereo,
-                            dynamics: Dynamics::default(),
-                            ..*b
-                        });
+                        p.set_target(&loop_band(b));
                         p.process(&mut [&mut bl[..len], &mut br[..len]]);
                     }
                 }

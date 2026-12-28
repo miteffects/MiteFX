@@ -14,12 +14,13 @@
 //! to the list it passes to [`migrate`] from `Plugin::filter_state`. Its golden test keeps a
 //! state file of every version (`tests/golden/<plugin>.state.v<N>.json`) and loads them all.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::RwLock;
 
 use mite_core::presets::CurrentPreset;
 use mite_core::snapshots::{Snapshots, Values};
 use nih_plug::prelude::Params;
-use nih_plug::wrapper::state::PluginState;
+use nih_plug::wrapper::state::{ParamValue, PluginState};
 
 /// The state format version's field (frozen).
 pub const STATE_VERSION_KEY: &str = "mitefx_state";
@@ -52,6 +53,48 @@ pub fn migrate(state: &mut PluginState, current: u32, steps: &[Migration]) {
     if version_of(state) < current {
         state.fields.insert(STATE_VERSION_KEY.to_owned(), current.to_string());
     }
+}
+
+/// Every plugin's parameter ranges, by its display name and the parameters' ids.
+type Ranges = HashMap<&'static str, HashMap<String, (f32, f32)>>;
+static RANGES: RwLock<Option<Ranges>> = RwLock::new(None);
+
+/// Notes the ranges of `plugin`'s parameters for [`keep_in_range`]. `create_editor` calls it as
+/// the host creates an instance, so they are there before any state is loaded.
+pub(crate) fn note_ranges(plugin: &'static str, params: &dyn Params) {
+    let Ok(mut all) = RANGES.write() else { return };
+    all.get_or_insert_with(HashMap::new).entry(plugin).or_insert_with(|| {
+        params
+            .param_map()
+            .into_iter()
+            .map(|(id, p, _)| {
+                // SAFETY: the pointers are valid while `params` is borrowed.
+                let (a, b) = unsafe { (p.preview_plain(0.0), p.preview_plain(1.0)) };
+                (id, (a.min(b), a.max(b)))
+            })
+            .collect()
+    });
+}
+
+/// Puts `state`'s numbers inside their parameters' ranges and drops those that are none:
+/// nih-plug stores a loaded value as it is, so a damaged or hand-edited project handed the DSP
+/// 1e30 dB, and out came NaN. Call it after [`migrate`], with the name `create_editor` got.
+///
+/// A state can arrive while the audio runs: the ranges were noted beforehand, and reading them
+/// never waits.
+pub fn keep_in_range(plugin: &str, state: &mut PluginState) {
+    let Ok(all) = RANGES.try_read() else { return };
+    let Some(ranges) = all.as_ref().and_then(|a| a.get(plugin)) else { return };
+    state.params.retain(|id, value| {
+        let Some(&(min, max)) = ranges.get(id) else { return true };
+        match value {
+            ParamValue::F32(v) if v.is_nan() => return false,
+            ParamValue::F32(v) => *v = v.clamp(min, max),
+            ParamValue::I32(v) => *v = (*v).clamp(min as i32, max as i32),
+            _ => {}
+        }
+        true
+    });
 }
 
 /// The fields every plugin saves: its state version.

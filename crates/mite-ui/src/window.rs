@@ -23,6 +23,7 @@ use crate::effects::{Compositor, Effects};
 use crate::present::{Offscreen, PresentMode, Presenter};
 use crate::text::Typesetter;
 use crate::tokens::{Theme, ThemeKind};
+use crate::typing::Typing;
 use crate::view::{DrawCx, Key, Modifiers, MouseButton, UiEvent, View};
 
 /// UI tick. Cheap when nothing is due; it only decides whether an animation frame is due, so
@@ -165,6 +166,8 @@ struct State {
     last_click: Option<(Instant, Point)>,
     /// baseview reports the position only on `CursorMoved`; buttons and wheel use the last one.
     cursor: Point,
+    /// A value being typed onto a dial.
+    typing: Typing,
 }
 
 struct UiWindow {
@@ -265,6 +268,7 @@ impl UiWindow {
             logical_size: (size.logical.width, size.logical.height),
             last_click: None,
             cursor: Point::ZERO,
+            typing: Typing::default(),
         };
         Ok(Self {
             #[cfg(target_os = "linux")]
@@ -290,8 +294,10 @@ impl UiWindow {
 
     fn dispatch(&self, event: UiEvent) -> EventStatus {
         let mut st = self.state.borrow_mut();
-        let State { view, host, .. } = &mut *st;
-        let changed = view.event(&event, host.as_ref());
+        let State { view, host, typing, .. } = &mut *st;
+        // A press or the wheel sets a value being typed first.
+        let typed = matches!(event, UiEvent::PointerDown { .. } | UiEvent::DoubleClick { .. } | UiEvent::Wheel { .. }) && typing.commit(view.as_mut(), host.as_ref());
+        let changed = view.event(&event, host.as_ref()) || typed;
         drop(st);
         if changed {
             self.dirty.set(true);
@@ -339,8 +345,9 @@ impl UiWindow {
             _ => return EventStatus::Ignored,
         };
         let mut st = self.state.borrow_mut();
-        let State { view, host, .. } = &mut *st;
-        let used = view.event(&UiEvent::KeyDown { key, mods: mods(event.modifiers) }, host.as_ref());
+        let State { view, host, typing, cursor, .. } = &mut *st;
+        let mods = mods(event.modifiers);
+        let used = typing.key(view.as_mut(), host.as_ref(), *cursor, key, mods) || view.event(&UiEvent::KeyDown { key, mods }, host.as_ref());
         drop(st);
         if !used {
             return EventStatus::Ignored;

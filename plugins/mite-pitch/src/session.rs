@@ -367,9 +367,7 @@ impl Session {
         let (tx, rx) = mpsc::channel();
         *s.jobs.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
         let weak = Arc::downgrade(&s);
-        let _ = std::thread::Builder::new()
-            .name("mite-pitch-worker".into())
-            .spawn(move || worker(weak, rx));
+        mite_core::background::spawn("mite-pitch-worker", move || worker(weak, rx));
         s
     }
 

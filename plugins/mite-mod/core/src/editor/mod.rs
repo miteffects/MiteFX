@@ -24,7 +24,7 @@ use mite_ui::peniko::Fill;
 use mite_ui::session::{Session, SessionConfig};
 use mite_ui::widgets::brand::{draw_mark, draw_title};
 use mite_ui::widgets::history::{smooth_path, HistoryLane};
-use mite_ui::widgets::{active_routes, draw_matrix_button, knob_modulation, Dropdown, DropdownEvent, Footer, FooterDial, FooterToggle, Help, Knob, KnobKind, MatrixConfig, MatrixPanel, ToggleGlyph};
+use mite_ui::widgets::{InOut, active_routes, draw_matrix_button, knob_modulation, Dropdown, DropdownEvent, Footer, FooterDial, FooterToggle, Help, Knob, KnobKind, MatrixConfig, MatrixPanel, ToggleGlyph};
 use mite_ui::{write_if_changed, Align, DrawCx, MouseButton, ParamHost, RecordingHost, TextStyle, UiEvent, View};
 
 use crate::dsp::{record, HISTORY_RECORDS, HISTORY_SLICE_MS};
@@ -70,7 +70,7 @@ const RESP_DB: (f64, f64) = (-30.0, 18.0);
 
 const WELLS: [f64; 2] = [1206.0, 1238.0];
 const METER_TOP: f64 = DISPLAY_TOP + 20.0;
-const METER_BOTTOM: f64 = DISPLAY_TOP + 592.0;
+const METER_BOTTOM: f64 = DISPLAY_TOP + 578.0;
 const METER_RANGE: f64 = 60.0;
 const SILENT: f32 = -150.0;
 /// The modulation matrix: its button (footer, left) and the panel it opens over the lower view.
@@ -209,6 +209,7 @@ pub struct ModView {
     drag: Option<Drag>,
     menu: Option<Dropdown>,
     meters: [f32; 3],
+    levels: InOut,
     /// The sweep's span on the response view, for the settings it was worked out for.
     sweep: Option<(ModSettings, Vec<(f64, f64)>)>,
     matrix: MatrixPanel,
@@ -266,6 +267,7 @@ impl ModView {
             drag: None,
             menu: None,
             meters: [SILENT; 3],
+            levels: InOut::default(),
             sweep: None,
             matrix: MatrixPanel::new(MatrixConfig { targets: TARGETS, sidechain: false }, MATRIX_PANEL),
             matrix_open: false,
@@ -288,9 +290,7 @@ impl ModView {
     }
 
     fn gesture(host: &dyn ParamHost, id: &str, v: f32) {
-        host.begin_gesture(id);
         Self::set(host, id, v);
-        host.end_gesture(id);
     }
 
     pub fn mode(host: &dyn ParamHost) -> Mode {
@@ -982,9 +982,7 @@ impl ModView {
                 cx.scene.stroke(&stroke, Affine::IDENTITY, color, None, &line);
             }
         }
-        for (x, t) in [(WELLS[0], "IN"), (WELLS[1], "OUT")] {
-            cx.text.draw(cx.scene, t, x + 10.0, DISPLAY_TOP + 596.0, TextStyle::LABEL.sized(9.0), theme.text_lo, Align::Center);
-        }
+        self.levels.draw(cx, [WELLS[0] + 10.0, WELLS[1] + 10.0], METER_BOTTOM + 4.0);
     }
 
     // ---- help -------------------------------------------------------------------------------
@@ -1435,6 +1433,7 @@ impl View for ModView {
         }
         // The LFO moves while audio runs (and a beat after).
         let running = self.last_fresh.elapsed().as_secs_f32() < 0.25 && !self.history.is_empty();
-        fresh || busy || running || self.matrix_open || self.meters.iter().any(|&m| m > SILENT + 1.0)
+        let figures = self.levels.follow(self.meters[0], self.meters[1].max(self.meters[2]), dt);
+        figures || fresh || busy || running || self.matrix_open || self.meters.iter().any(|&m| m > SILENT + 1.0)
     }
 }

@@ -22,7 +22,7 @@ use mite_ui::peniko::Fill;
 use mite_ui::session::{Session, SessionConfig};
 use mite_ui::widgets::brand::{draw_mark, draw_title};
 use mite_ui::widgets::history::smooth_path;
-use mite_ui::widgets::{Footer, FooterDial, FooterToggle, Help, KnobKind, ToggleGlyph};
+use mite_ui::widgets::{InOut, Footer, FooterDial, FooterToggle, Help, KnobKind, ToggleGlyph};
 use mite_ui::{Align, DrawCx, ParamHost, RecordingHost, TextStyle, UiEvent, View};
 
 use crate::params::*;
@@ -52,7 +52,7 @@ const DECK: Rect = Rect::new(8.0, SPEC.y1 + 8.0, 1172.0, HELP_TOP - 8.0);
 
 const WELLS: [f64; 2] = [1206.0, 1238.0];
 const METER_TOP: f64 = DISPLAY_TOP + 20.0;
-const METER_BOTTOM: f64 = DISPLAY_TOP + 592.0;
+const METER_BOTTOM: f64 = DISPLAY_TOP + 578.0;
 const METER_RANGE: f64 = 60.0;
 const SILENT: f32 = -150.0;
 
@@ -121,6 +121,7 @@ pub struct TapeView {
     last_tick: Instant,
     pointer: Option<Point>,
     meters: [f32; 4],
+    levels: InOut,
 }
 
 impl TapeView {
@@ -147,6 +148,7 @@ impl TapeView {
             last_tick: Instant::now(),
             pointer: None,
             meters: [SILENT; 4],
+            levels: InOut::default(),
             shared,
         }
     }
@@ -256,9 +258,7 @@ impl TapeView {
                 cx.scene.stroke(&seg, Affine::IDENTITY, color, None, &line);
             }
         }
-        for (x, t) in [(WELLS[0], "IN"), (WELLS[1], "OUT")] {
-            cx.text.draw(cx.scene, t, x + 10.0, DISPLAY_TOP + 596.0, TextStyle::LABEL.sized(9.0), theme.text_lo, Align::Center);
-        }
+        self.levels.draw(cx, [WELLS[0] + 10.0, WELLS[1] + 10.0], METER_BOTTOM + 4.0);
     }
 
     fn help_text(&self, host: &dyn ParamHost) -> Help {
@@ -315,6 +315,7 @@ impl View for TapeView {
         self.draw_meters(cx);
         self.help_text(cx.host).draw(cx, Rect::new(0.0, HELP_TOP, VIEW_W, FOOTER_TOP));
         self.footer.draw_frame(cx);
+        self.footer.draw_latency(cx, 24.0, f64::from(self.shared.latency.load() / self.fs()) * 1000.0);
         self.footer.draw_controls(cx);
         self.session.draw_menu(cx);
     }
@@ -344,6 +345,7 @@ impl View for TapeView {
         self.deck.advance(host, reading);
         let spectrum = self.spectrum.update(&self.shared, f64::from(dt));
         let response = self.follow_response(host);
-        spectrum || response || busy || self.measuring.is_some() || self.deck.moving(reading) || self.meters.iter().any(|&m| m > SILENT + 1.0)
+        let figures = self.levels.follow(self.meters[0].max(self.meters[1]), self.meters[2].max(self.meters[3]), dt);
+        figures || spectrum || response || busy || self.measuring.is_some() || self.deck.moving(reading) || self.meters.iter().any(|&m| m > SILENT + 1.0)
     }
 }

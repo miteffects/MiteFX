@@ -1,6 +1,6 @@
 [package]
 name = "mite-embed"
-description = "The suite's plugins behind one interface, for hosts that embed them (Mite Rig, the Nova DAW)"
+description = "The suite's plugins behind one interface, for hosts that embed them (the Nova DAW)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

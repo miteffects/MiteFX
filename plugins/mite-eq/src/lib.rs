@@ -93,6 +93,7 @@ impl Plugin for MiteEq {
 
     fn filter_state(state: &mut PluginState) {
         mite_plugin::state::migrate(state, params::STATE_VERSION, &[]);
+        mite_plugin::state::keep_in_range("Mite EQ", state);
     }
 
     fn params(&self) -> Arc<dyn Params> {

@@ -62,3 +62,5 @@ fn it_runs_on_a_one_megabyte_stack() {
     let g = gates();
     std::thread::Builder::new().stack_size(1 << 20).spawn(move || g.smoke()).expect("a thread").join().expect("the plugin panicked on a 1 MB stack");
 }
+
+mite_plugin::robustness_tests!(skip = []);

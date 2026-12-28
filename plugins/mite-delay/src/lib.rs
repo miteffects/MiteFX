@@ -2,7 +2,7 @@
 //! the host's tempo or free, normal or ping-pong; Digital, Tape and BBD machines inside the loop
 //! with a free loop EQ, drive, modulation and diffusion; width and ducking.
 //!
-//! The plugin itself: everything else is in `mite_delay_core` (also what Mite Rig embeds).
+//! The plugin itself: everything else is in `mite_delay_core` (also what a host that embeds it links).
 
 use std::sync::Arc;
 use nih_plug::prelude::*;
@@ -55,6 +55,7 @@ impl Plugin for MiteDelay {
 
     fn filter_state(state: &mut PluginState) {
         mite_plugin::state::migrate(state, params::STATE_VERSION, &[migrate_v1_to_v2]);
+        mite_plugin::state::keep_in_range("Mite Delay", state);
     }
 
     fn params(&self) -> Arc<dyn Params> {

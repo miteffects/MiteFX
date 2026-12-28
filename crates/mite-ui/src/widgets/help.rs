@@ -31,6 +31,9 @@ impl Help {
     /// Draws the strip in `rect`: its background, a top rule, and the line.
     pub fn draw(&self, cx: &mut DrawCx<'_>, rect: Rect) {
         let theme = cx.theme;
+        if let Some(r) = &mut cx.text.record {
+            r.help = Some(self.plain());
+        }
         cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.help_strip, None, &rect);
         cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, theme.line, None, &Line::new((rect.x0, rect.y0 + 0.5), (rect.x1, rect.y0 + 0.5)));
         // Tabular digits, so every number in a slot takes the same width.

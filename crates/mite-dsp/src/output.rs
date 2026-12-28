@@ -31,6 +31,14 @@ impl DryDelay {
         self.write = 0;
     }
 
+    /// Takes over what `other` (sized alike) holds. No allocation.
+    pub fn copy_from(&mut self, other: &DryDelay) {
+        for (dst, src) in self.rings.iter_mut().zip(&other.rings) {
+            dst.copy_from_slice(src);
+        }
+        (self.write, self.delay) = (other.write, other.delay);
+    }
+
     /// The delay, samples (clamped to what it was sized for).
     pub fn set_delay(&mut self, delay: usize) {
         self.delay = delay.min(self.mask);

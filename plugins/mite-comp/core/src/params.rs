@@ -372,7 +372,7 @@ impl Default for CompParams {
 }
 
 /// The compressor's settings from plain values by id (what `CompParams::settings(None)` gives
-/// from the same values): for hosts other than the plugin's own (Mite Rig's Comp pedal).
+/// from the same values): for hosts other than the plugin's own.
 /// Allocates (the per-stage ids): not for the audio thread.
 pub fn comp_settings(p: impl Fn(&str) -> f32) -> CompSettings {
     let index = |v: f32| v.round().max(0.0) as usize;

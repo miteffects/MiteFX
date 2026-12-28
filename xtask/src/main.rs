@@ -140,7 +140,12 @@ fn copy_recursive(src: &Path, dest: &Path) -> std::io::Result<()> {
         }
         Ok(())
     } else {
-        std::fs::copy(src, dest).map(|_| ())
+        // Under another name, then moved over the old file: a host that has the old one loaded
+        // keeps it. Written in place, its code would change while it runs.
+        let mut fresh = dest.as_os_str().to_owned();
+        fresh.push(".new");
+        std::fs::copy(src, &fresh)?;
+        std::fs::rename(&fresh, dest)
     }
 }
 

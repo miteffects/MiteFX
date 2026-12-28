@@ -60,8 +60,12 @@ strip = "symbols"
 # Tests: release optimisation (DSP timings and figures stay realistic), without LTO (it does not
 # change floating-point results) and incremental, so an edit rebuilds in seconds, not minutes.
 # `cargo test --profile fasttest --lib --tests -p <crate>`; bundles still build with `release`.
+# Debug assertions stay on: without them `assert_no_alloc` is an empty wrapper, and the no-alloc
+# tests pass whatever the audio thread does.
 [profile.fasttest]
 inherits = "release"
+debug-assertions = true
+overflow-checks = true
 lto = false
 incremental = true
 strip = "none"

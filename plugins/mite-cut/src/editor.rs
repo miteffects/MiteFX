@@ -71,6 +71,7 @@ const RELEASE: ParamSpec = spec("release", "Ends", "dB", 0.0, 24.0, 6.0, ParamSc
 const FADE_OUT: ParamSpec = spec("fade_out", "Fade out", "ms", 1.0, 500.0, 40.0, ParamScale::Log, 0, ParamDisplay::Time);
 const FLOOR: ParamSpec = spec("floor", "Floor", "dB", -80.0, 0.0, -80.0, ParamScale::Linear, 1, ParamDisplay::Number);
 const DIAL_SPECS: [ParamSpec; 7] = [THRESH, BLEED, PRE_ROLL, HOLD, RELEASE, FADE_OUT, FLOOR];
+const DIAL_NAMES: [&str; 7] = ["THRESH", "BLEED", "PRE", "HOLD", "ENDS", "FADE", "FLOOR"];
 
 /// The dials' settings. `auto`: the automatic threshold the THRESH dial was put on (the track
 /// has none set by hand); the dial still there, it stays automatic.
@@ -113,7 +114,7 @@ pub fn memory_host() -> MemoryParamHost {
 
 /// Where the THRESH dial is (the first of the dials; as `Footer::new` lays them out).
 fn thresh_dial() -> Rect {
-    let x = WIDTH - 84.0 - 92.0 * (DIAL_SPECS.len() - 1) as f64;
+    let x = mite_ui::widgets::dial_centers(WIDTH, &DIAL_SPECS.into_iter().zip(DIAL_NAMES).collect::<Vec<_>>())[0];
     let y = HEIGHT - FOOTER - DIALS + 28.0;
     Rect::new(x - 20.0, y - 20.0, x + 20.0, y + 20.0)
 }
@@ -173,8 +174,7 @@ impl CutView {
             "How long the cut takes to close",
             "What is left between hits (−80 dB: as good as nothing)",
         ];
-        let names = ["THRESH", "BLEED", "PRE", "HOLD", "ENDS", "FADE", "FLOOR"];
-        let dials: Vec<FooterDial> = DIAL_SPECS.iter().zip(words).zip(names).map(|((s, w), n)| FooterDial { spec: *s, kind: KnobKind::Unipolar, name: n, words: w }).collect();
+                let dials: Vec<FooterDial> = DIAL_SPECS.iter().zip(words).zip(DIAL_NAMES).map(|((s, w), n)| FooterDial { spec: *s, kind: KnobKind::Unipolar, name: n, words: w }).collect();
         let dials = Footer::new(HEIGHT - FOOTER - DIALS, (WIDTH, HEIGHT - FOOTER), Vec::new(), dials);
         let toggles = vec![
             FooterToggle { id: REMOVED.id, glyph: ToggleGlyph::Delta, words: "Listen Removed: only what is cut (nothing real should be in it)" },
@@ -284,7 +284,10 @@ impl CutView {
             let x = self.x_of(t).round() + 0.5;
             cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, theme.grid_minor, None, &Line::new((x, r.y1 - 6.0), (x, LANES_BOTTOM)));
             let label = if step < 1.0 { format!("{}:{:05.2}", (t / 60.0).floor(), t % 60.0) } else { format!("{}:{:02}", (t / 60.0).floor(), (t % 60.0).round() as i64) };
-            cx.text.draw(cx.scene, &label, x + 4.0, r.y0 + 6.0, TextStyle::LABEL.sized(9.0), theme.text_lo, Align::Left);
+            let style = TextStyle::LABEL.sized(9.0);
+            if x + 4.0 + f64::from(cx.text.measure(&label, style)) <= r.x1 {
+                cx.text.draw(cx.scene, &label, x + 4.0, r.y0 + 6.0, style, theme.text_lo, Align::Left);
+            }
             t += step;
         }
         cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, theme.line, None, &Line::new((0.0, r.y1 - 0.5), (WIDTH, r.y1 - 0.5)));

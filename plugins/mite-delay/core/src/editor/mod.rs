@@ -25,7 +25,7 @@ use mite_ui::session::{Session, SessionConfig};
 use mite_ui::widgets::brand::{draw_mark, draw_title};
 use mite_ui::widgets::eq_icons::draw_type_icon;
 use mite_ui::widgets::history;
-use mite_ui::widgets::{active_routes, draw_matrix_button, knob_modulation, Dropdown, DropdownEvent, Footer, FooterDial, FooterToggle, Help, Knob, KnobKind, MatrixConfig, MatrixPanel, ToggleGlyph};
+use mite_ui::widgets::{InOut, active_routes, draw_matrix_button, knob_modulation, Dropdown, DropdownEvent, Footer, FooterDial, FooterToggle, Help, Knob, KnobKind, MatrixConfig, MatrixPanel, ToggleGlyph};
 use mite_ui::{write_if_changed, Align, DrawCx, MouseButton, ParamHost, RecordingHost, TextStyle, UiEvent, View};
 
 use crate::dsp::{record, HISTORY_RECORDS};
@@ -79,7 +79,7 @@ const PILL_H: f64 = 22.0;
 
 const WELLS: [f64; 2] = [1206.0, 1238.0];
 const METER_TOP: f64 = DISPLAY_TOP + 20.0;
-const METER_BOTTOM: f64 = DISPLAY_TOP + 592.0;
+const METER_BOTTOM: f64 = DISPLAY_TOP + 578.0;
 const METER_RANGE: f64 = 60.0;
 /// The modulation matrix: its button (footer, left) and the panel it opens over the lower view.
 const MATRIX_BUTTON: Rect = Rect::new(16.0, FOOTER_TOP + 15.0, 112.0, FOOTER_TOP + 41.0);
@@ -267,6 +267,7 @@ pub struct DelayView {
     drag: Option<Drag>,
     menu: Option<(MenuFor, Dropdown)>,
     meters: [f32; 4],
+    levels: InOut,
     history: VecDeque<[f32; record::WIDTH]>,
     seen: usize,
     last_tick: Instant,
@@ -326,6 +327,7 @@ impl DelayView {
             drag: None,
             menu: None,
             meters: [SILENT; 4],
+            levels: InOut::default(),
             history: VecDeque::with_capacity(HISTORY_RECORDS),
             seen: 0,
             last_tick: Instant::now(),
@@ -496,9 +498,7 @@ impl DelayView {
 
     /// Writes one parameter as its own undo step.
     fn gesture(host: &dyn ParamHost, id: &str, plain: f32) {
-        host.begin_gesture(id);
         Self::set(host, id, plain);
-        host.end_gesture(id);
     }
 
     fn node_params(node: Node) -> Vec<String> {
@@ -769,9 +769,7 @@ impl DelayView {
                 }
             }
         }
-        for (x, t) in [(WELLS[0], "IN"), (WELLS[1], "OUT")] {
-            cx.text.draw(cx.scene, t, x + 10.0, DISPLAY_TOP + 596.0, TextStyle::LABEL.sized(9.0), theme.text_lo, Align::Center);
-        }
+        self.levels.draw(cx, [WELLS[0] + 10.0, WELLS[1] + 10.0], METER_BOTTOM + 4.0);
     }
 
     fn draw_menu(&self, cx: &mut DrawCx<'_>) {
@@ -1368,6 +1366,7 @@ impl View for DelayView {
             }
         }
         let spectrum = self.spectrum.update(&self.shared, f64::from(dt));
-        fresh || spectrum || busy || self.matrix_open || self.meters.iter().any(|&m| m > SILENT + 1.0)
+        let figures = self.levels.follow(self.meters[0].max(self.meters[1]), self.meters[2].max(self.meters[3]), dt);
+        figures || fresh || spectrum || busy || self.matrix_open || self.meters.iter().any(|&m| m > SILENT + 1.0)
     }
 }

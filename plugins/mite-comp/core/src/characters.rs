@@ -1,7 +1,7 @@
 //! Mite Comp's Characters: `mite_dsp`'s six, Custom, and the two Comp added from FabFilter Pro-C
 //! 3's styles (2026-12-09, docs/compare/pro-c-3.md). The index is saved state (`character`):
 //! Custom stays at 6 and new ones are appended after it, so every older index keeps its meaning
-//! (Mite Rig stores the plain index); the menu shows them in [`MENU`] order instead.
+//! (a host that embeds it may store the plain index); the menu shows them in [`MENU`] order instead.
 //!
 //! A Character is six values ([`Style`]): attack and release scale and detector drive (what the
 //! knobs could do too), and the three that knobs cannot: the slow tail, program dependence and

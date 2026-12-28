@@ -11,6 +11,7 @@ use mite_core::{AtomicF32, SpectrumTap, StereoMeter};
 use mite_dsp::MINUS_INFINITY_DB;
 use nih_plug::prelude::*;
 
+mod auto_gain;
 pub mod dsp;
 pub mod editor;
 pub mod migrate;
@@ -111,6 +112,7 @@ impl Plugin for MiteTape {
 
     fn filter_state(state: &mut PluginState) {
         mite_plugin::state::migrate(state, params::STATE_VERSION, &[migrate::v1_to_v2]);
+        mite_plugin::state::keep_in_range("Mite Tape", state);
     }
 
     fn params(&self) -> Arc<dyn Params> {

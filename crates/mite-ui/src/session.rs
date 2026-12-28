@@ -76,6 +76,13 @@ impl Default for HeaderLayout {
 }
 
 impl HeaderLayout {
+    /// The header's controls `dx` further right, for a longer title.
+    pub fn shifted(dx: f64) -> Self {
+        let d = Self::default();
+        let sh = |x: (f64, f64)| (x.0 + dx, x.1 + dx);
+        Self { prev: sh(d.prev), name: sh(d.name), next: sh(d.next), undo: sh(d.undo), redo: sh(d.redo), slot_x0: d.slot_x0 + dx, ..d }
+    }
+
     fn rect(&self, x: (f64, f64)) -> Rect {
         Rect::new(x.0, self.row.0, x.1, self.row.1)
     }
@@ -103,7 +110,7 @@ struct Step {
     extra: Option<String>,
 }
 
-/// State beyond a plugin's parameters that its presets and undo carry too (Mite Rig's board).
+/// State beyond a plugin's parameters that its presets and undo carry too.
 pub trait SessionExtra: Send + Sync {
     /// The state now, as text.
     fn save(&self) -> String;
@@ -637,6 +644,17 @@ impl Session {
             if let Some(to) = slot_at(p).filter(|&to| to != from) {
                 return Some(Help::default().text(format!("Copy {} to {} — release to copy", SLOT_NAMES[from], SLOT_NAMES[to])));
             }
+        }
+        let on = |x: (f64, f64)| l.rect(x).contains(p);
+        if on(l.prev) || on(l.next) {
+            return Some(Help::default().text(if on(l.prev) { "Previous preset" } else { "Next preset" }));
+        }
+        if on(l.name) {
+            return Some(Help::default().text("Presets — click for the list, to save your own and to go back to the defaults"));
+        }
+        if on(l.undo) || on(l.redo) {
+            let (what, keys, some) = if on(l.undo) { ("Undo", "Ctrl+Z", self.history.can_undo()) } else { ("Redo", "Ctrl+Y", self.history.can_redo()) };
+            return Some(Help::default().text(format!("{what} ({keys}){}", if some { "" } else { " — nothing to go back to" })));
         }
         let i = slot_at(p)?;
         let store = &self.snapshots;

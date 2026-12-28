@@ -1030,14 +1030,14 @@ impl GateView {
         if self.eq_open {
             let in_panel = |p: Point| EQ_PANEL.contains(p);
             let ours = match *event {
-                UiEvent::PointerDown { pos, .. } | UiEvent::DoubleClick { pos, .. } | UiEvent::Wheel { pos, .. } => in_panel(pos),
+                UiEvent::PointerDown { pos, .. } | UiEvent::DoubleClick { pos, .. } | UiEvent::Wheel { pos, .. } | UiEvent::Type { pos, .. } => in_panel(pos),
                 _ => true,
             };
             if (ours || self.key_eq.menu_open()) && self.key_eq.event(event, host) {
                 return true;
             }
             // The rest of the panel is the panel's own: nothing under it reacts.
-            if let UiEvent::PointerDown { pos, .. } | UiEvent::DoubleClick { pos, .. } | UiEvent::Wheel { pos, .. } = *event {
+            if let UiEvent::PointerDown { pos, .. } | UiEvent::DoubleClick { pos, .. } | UiEvent::Wheel { pos, .. } | UiEvent::Type { pos, .. } = *event {
                 if in_panel(pos) {
                     return true;
                 }
@@ -1046,7 +1046,7 @@ impl GateView {
         if self.midi_open {
             let in_panel = |p: Point| MIDI_PANEL.contains(p);
             let ours = match *event {
-                UiEvent::PointerDown { pos, .. } | UiEvent::DoubleClick { pos, .. } | UiEvent::Wheel { pos, .. } => in_panel(pos),
+                UiEvent::PointerDown { pos, .. } | UiEvent::DoubleClick { pos, .. } | UiEvent::Wheel { pos, .. } | UiEvent::Type { pos, .. } => in_panel(pos),
                 UiEvent::PointerMove { pos, .. } => in_panel(pos) || self.midi.busy(),
                 _ => true,
             };
@@ -1057,7 +1057,7 @@ impl GateView {
                 }
                 return true;
             }
-            if let UiEvent::PointerDown { pos, .. } | UiEvent::DoubleClick { pos, .. } | UiEvent::Wheel { pos, .. } = *event {
+            if let UiEvent::PointerDown { pos, .. } | UiEvent::DoubleClick { pos, .. } | UiEvent::Wheel { pos, .. } | UiEvent::Type { pos, .. } = *event {
                 if in_panel(pos) {
                     return true;
                 }

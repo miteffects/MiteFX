@@ -269,6 +269,8 @@ impl MatrixPanel {
                 self.hot = self.hot_at(host, pos);
                 self.rect.contains(pos).then_some(true)
             }
+            // Its own dials did not take it: nor may those it covers.
+            UiEvent::Type { pos, .. } => self.rect.contains(pos).then_some(true),
             UiEvent::PointerLeft => {
                 self.pointer = None;
                 self.hot = None;

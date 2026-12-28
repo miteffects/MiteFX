@@ -1,7 +1,7 @@
 //! Mite Comp: the compressor (BLUEPRINT §6.2). Up to four stages in series on one transfer
 //! curve, seven Characters, Smart modes, a sidechain with its own detector EQ.
 //!
-//! The plugin itself: everything else is in `mite_comp_core` (also what Mite Rig embeds).
+//! The plugin itself: everything else is in `mite_comp_core` (also what a host that embeds it links).
 
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -73,6 +73,7 @@ impl Plugin for MiteComp {
 
     fn filter_state(state: &mut PluginState) {
         mite_plugin::state::migrate(state, params::STATE_VERSION, &[migrate::v1_to_v2, migrate::v2_to_v3, migrate::v3_to_v4]);
+        mite_plugin::state::keep_in_range("Mite Comp", state);
     }
 
     fn params(&self) -> Arc<dyn Params> {

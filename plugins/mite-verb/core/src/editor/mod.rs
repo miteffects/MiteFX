@@ -29,7 +29,7 @@ use mite_ui::peniko::{Color, Fill};
 use mite_ui::session::{Session, SessionConfig};
 use mite_ui::widgets::brand::{draw_mark, draw_title};
 use mite_ui::widgets::eq_icons::draw_type_icon;
-use mite_ui::widgets::{Dropdown, DropdownEvent, Footer, FooterDial, FooterToggle, Help, Knob, KnobKind, ToggleGlyph};
+use mite_ui::widgets::{InOut, Dropdown, DropdownEvent, Footer, FooterDial, FooterToggle, Help, Knob, KnobKind, ToggleGlyph};
 use mite_ui::{write_if_changed, Align, DrawCx, MouseButton, ParamHost, RecordingHost, TextStyle, UiEvent, View};
 
 use crate::dsp::{record, HISTORY_RECORDS};
@@ -86,7 +86,7 @@ const DIAL_DY: f64 = 55.0;
 
 const WELLS: [f64; 2] = [1206.0, 1238.0];
 const METER_TOP: f64 = DISPLAY_TOP + 20.0;
-const METER_BOTTOM: f64 = DISPLAY_TOP + 592.0;
+const METER_BOTTOM: f64 = DISPLAY_TOP + 578.0;
 const METER_RELEASE_DB_S: f32 = 20.0;
 const SILENT: f32 = -150.0;
 
@@ -327,6 +327,7 @@ pub struct VerbView {
     seen: usize,
     /// IN L/R, OUT L/R as drawn.
     meters: [f32; 4],
+    levels: InOut,
     last_fresh: Instant,
     last_tick: Instant,
 }
@@ -366,6 +367,7 @@ impl VerbView {
             history: VecDeque::with_capacity(HISTORY_RECORDS),
             seen: 0,
             meters: [SILENT; 4],
+            levels: InOut::default(),
             last_fresh: Instant::now(),
             last_tick: Instant::now(),
             shared,
@@ -706,9 +708,7 @@ impl VerbView {
                 }
             }
         }
-        for (x, t) in [(WELLS[0], "IN"), (WELLS[1], "OUT")] {
-            cx.text.draw(cx.scene, t, x + 10.0, DISPLAY_TOP + 596.0, TextStyle::LABEL.sized(9.0), theme.text_lo, Align::Center);
-        }
+        self.levels.draw(cx, [WELLS[0] + 10.0, WELLS[1] + 10.0], METER_BOTTOM + 4.0);
     }
 
     fn draw_menu(&self, cx: &mut DrawCx<'_>) {
@@ -1232,6 +1232,7 @@ impl View for VerbView {
         }
         let spectrum = self.spectrum.update(&self.shared, f64::from(dt));
         let flowing = self.last_fresh.elapsed().as_secs_f32() < 0.25;
-        relaid || fresh || flowing || spectrum || busy || self.meters.iter().any(|&m| m > SILENT + 1.0)
+        let figures = self.levels.follow(self.meters[0].max(self.meters[1]), self.meters[2].max(self.meters[3]), dt);
+        figures || relaid || fresh || flowing || spectrum || busy || self.meters.iter().any(|&m| m > SILENT + 1.0)
     }
 }

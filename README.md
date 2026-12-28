@@ -1,6 +1,6 @@
 # MiteFX
 
-Free, open-source audio plugins: 19 of them, VST3 and CLAP, for Windows, macOS and Linux.
+Free, open-source audio plugins: 18 of them, VST3 and CLAP, for Windows, macOS and Linux.
 
 **Website and downloads:** https://miteffects.github.io/MiteFX/ · **Releases:** [latest](https://github.com/miteffects/MiteFX/releases/latest)
 
@@ -9,8 +9,8 @@ Free, open-source audio plugins: 19 of them, VST3 and CLAP, for Windows, macOS a
 | Mite EQ | Mite Comp | Mite Verb | Mite Pitch |
 | Mite Sat | Mite Limit | Mite Delay | Mite Tuner |
 | Mite Shape | Mite Multiband | Mite Mod | Mite Analyzer |
-| Mite Double | Mite Gate | | Mite Rig (guitar and bass) |
-| Mite Tape | Mite DeEss | | Mite Gain |
+| Mite Double | Mite Gate | | Mite Gain |
+| Mite Tape | Mite DeEss | | |
 | | Mite DeNoise | | |
 
 This is an early release (0.1).
@@ -33,11 +33,19 @@ plugins: [`docs/compare/`](docs/compare/).
 
 ## Releases
 
-Every push to `main` builds every plugin on Windows, macOS (universal) and Linux, packs installers
-(Windows Setup.exe, macOS .pkg, Linux install.sh and .deb; `packaging/`) and replaces the downloads
-of the current version's GitHub Release (`v` + the workspace version in `Cargo.toml`);
-a newer push cancels a build still running (`.github/workflows/release.yml`). Bump the version
-for a new release. The website in `site/` is deployed with GitHub
+A push to `main` is tested on Linux only and publishes nothing. The rest is started by hand, on the
+platforms you choose (GitHub: Actions → pick the workflow → Run workflow; or with `gh`):
+
+```bash
+gh workflow run ci.yml -f windows=true -f macos=false -f linux=false                    # tests and validators
+gh workflow run release.yml -f windows=true -f macos=false -f linux=true                # build and publish
+gh workflow run release.yml -f windows=true -f macos=false -f linux=false -f publish=false   # build only
+```
+
+A release packs installers (Windows Setup.exe, macOS .pkg, Linux install.sh and .deb; `packaging/`)
+and replaces the downloads of the current version's GitHub Release (`v` + the workspace version in
+`Cargo.toml`); a platform left out keeps the file it has. Bump the version for a new release: it
+becomes the one the website serves once it has every platform's files. The website in `site/` is deployed with GitHub
 Pages (`.github/workflows/pages.yml`).
 
 ## License

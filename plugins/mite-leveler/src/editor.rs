@@ -61,6 +61,7 @@ const AMOUNT: ParamSpec = spec("amount", "Amount", "%", 0.0, 100.0, 80.0, 0);
 const DETAIL: ParamSpec = spec("detail", "Detail", "%", 0.0, 100.0, 50.0, 0);
 const BREATHS: ParamSpec = spec("breaths", "Breaths", "dB", -40.0, 12.0, 0.0, 1);
 const DIAL_SPECS: [ParamSpec; 4] = [TARGET, AMOUNT, DETAIL, BREATHS];
+const DIAL_NAMES: [&str; 4] = ["TARGET", "AMOUNT", "DETAIL", "BREATHS"];
 
 fn dial(h: &MemoryParamHost, s: &ParamSpec) -> f32 {
     h.plain(s.id, h.normalized(s.id))
@@ -100,7 +101,7 @@ pub fn memory_host() -> MemoryParamHost {
 
 /// Where the TARGET dial is (the first of the dials; as `Footer::new` lays them out).
 fn target_dial() -> Rect {
-    let c = Point::new(WIDTH - 84.0 - 92.0 * (DIAL_SPECS.len() - 1) as f64, HEIGHT - FOOTER - DIALS + 28.0);
+    let c = Point::new(mite_ui::widgets::dial_centers(WIDTH, &DIAL_SPECS.into_iter().zip(DIAL_NAMES).collect::<Vec<_>>())[0], HEIGHT - FOOTER - DIALS + 28.0);
     Rect::new(c.x - 20.0, c.y - 20.0, c.x + 20.0, c.y + 20.0)
 }
 
@@ -171,8 +172,7 @@ impl LevelerView {
             "How finely the voice is divided: from long phrases to single words",
             "The breaths, from as recorded (a phrase turned up never turns its breaths or its room up)",
         ];
-        let names = ["TARGET", "AMOUNT", "DETAIL", "BREATHS"];
-        let dials: Vec<FooterDial> = DIAL_SPECS.iter().zip(words).zip(names).map(|((s, w), n)| FooterDial { spec: *s, kind: if s.id == BREATHS.id { KnobKind::Bipolar } else { KnobKind::Unipolar }, name: n, words: w }).collect();
+                let dials: Vec<FooterDial> = DIAL_SPECS.iter().zip(words).zip(DIAL_NAMES).map(|((s, w), n)| FooterDial { spec: *s, kind: if s.id == BREATHS.id { KnobKind::Bipolar } else { KnobKind::Unipolar }, name: n, words: w }).collect();
         let dials = Footer::new(HEIGHT - FOOTER - DIALS, (WIDTH, HEIGHT - FOOTER), Vec::new(), dials);
         let toggles = vec![FooterToggle { id: BYPASS.id, glyph: ToggleGlyph::Bypass, words: "Bypass: the track as recorded" }];
         let footer = Footer::new(HEIGHT - FOOTER, (WIDTH, HEIGHT), toggles, Vec::new());
@@ -342,7 +342,10 @@ impl LevelerView {
             let c = (t.abs() * 100.0).round() as i64;
             let sign = if t < -0.005 { "-" } else { "" };
             let label = if step < 1.0 { format!("{sign}{}:{:02}.{:02}", c / 6000, c / 100 % 60, c % 100) } else { format!("{sign}{}:{:02}", c / 6000, c / 100 % 60) };
-            cx.text.draw(cx.scene, &label, x + 4.0, HEADER + 6.0, TextStyle::LABEL.sized(9.0), theme.text_lo, Align::Left);
+            let style = TextStyle::LABEL.sized(9.0);
+            if x + 4.0 + f64::from(cx.text.measure(&label, style)) <= X1 {
+                cx.text.draw(cx.scene, &label, x + 4.0, HEADER + 6.0, style, theme.text_lo, Align::Left);
+            }
             k += 1.0;
         }
         cx.end_clip();

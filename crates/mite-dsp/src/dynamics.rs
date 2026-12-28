@@ -758,6 +758,11 @@ impl Chan {
         }
     }
 
+    /// Its state but the audio in its delay line (an empty one: no allocation).
+    fn without_delay(&self) -> Self {
+        Self { delay: Vec::new(), k_weight: self.k_weight, key: self.key, sib_hp: self.sib_hp, sib_lp: self.sib_lp, ..*self }
+    }
+
     fn reset(&mut self) {
         let delay = std::mem::take(&mut self.delay);
         *self = Self {
@@ -908,6 +913,46 @@ pub struct Compressor {
 }
 
 impl Compressor {
+    /// Takes over everything `other` (prepared alike) holds, to carry on where it is. No
+    /// allocation: the delay lines are copied in place, and nothing else is on the heap.
+    pub fn copy_from(&mut self, other: &Compressor) {
+        for (dst, src) in self.chans.iter_mut().zip(&other.chans) {
+            let mut delay = std::mem::take(&mut dst.delay);
+            debug_assert_eq!(delay.len(), src.delay.len());
+            delay.copy_from_slice(&src.delay);
+            *dst = Chan { delay, ..src.without_delay() };
+        }
+        self.sample_rate = other.sample_rate;
+        self.base_rate = other.base_rate;
+        self.multiple = other.multiple;
+        self.glides = other.glides.clone();
+        self.makeup = other.makeup.clone();
+        self.write = other.write;
+        self.latency = other.latency;
+        self.k_coeffs = other.k_coeffs;
+        self.sib_hp = other.sib_hp;
+        self.sib_lp = other.sib_lp;
+        self.key_sections = other.key_sections;
+        self.key_designed = other.key_designed;
+        self.peak_a = other.peak_a;
+        self.rms_a = other.rms_a;
+        self.loud_a = other.loud_a;
+        self.fast_env = other.fast_env;
+        self.slow_sq = other.slow_sq;
+        self.program_env = other.program_env;
+        self.crest_db = other.crest_db;
+        self.sib_hf = other.sib_hf;
+        self.sib_bb = other.sib_bb;
+        self.sib_avg = other.sib_avg;
+        self.sib_guard = other.sib_guard;
+        self.offset_db = other.offset_db;
+        self.clock = other.clock;
+        self.auto_db = other.auto_db;
+        self.levels = other.levels;
+        self.levels_valid = other.levels_valid;
+        self.prepared = other.prepared;
+    }
+
     pub fn new(sample_rate: f32) -> Self {
         let s = CompSettings::default();
         let mut c = Self {

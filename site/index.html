@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MiteFX: free, open-source audio plugins</title>
-<meta name="description" content="19 free, open-source audio plugins (VST3 and CLAP) for Windows, macOS and Linux: EQ, compressor, limiter, saturation, reverb, delay, guitar rig and more.">
+<meta name="description" content="18 free, open-source audio plugins (VST3 and CLAP) for Windows, macOS and Linux: EQ, compressor, limiter, saturation, reverb, delay, pitch editor and more.">
 <meta property="og:title" content="MiteFX: free, open-source audio plugins">
-<meta property="og:description" content="19 free plugins, VST3 and CLAP, for Windows, macOS and Linux.">
+<meta property="og:description" content="18 free plugins, VST3 and CLAP, for Windows, macOS and Linux.">
 <meta property="og:image" content="img/mite-sat.webp">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23101217'/%3E%3Cg fill='none' stroke-linecap='round'%3E%3Cpath d='M11.2 14 L6.5 9.5 M10.4 17 L4.5 15 M10.2 20.5 L4.5 21.5 M10.8 24 L6 28 M20.8 14 L25.5 9.5 M21.6 17 L27.5 15 M21.8 20.5 L27.5 21.5 M21.2 24 L26 28' stroke='%23a3abb8' stroke-width='1.6'/%3E%3Cpath d='M16 11 C20.5 11 22 15 22 19 C22 24 19.5 28 16 28 C12.5 28 10 24 10 19 C10 15 11.5 11 16 11 Z M18.6 7.4 A2.6 2.6 0 1 1 13.4 7.4 A2.6 2.6 0 1 1 18.6 7.4 Z' stroke='%23e8ebf0' stroke-width='2'/%3E%3Cpath d='M11.8 21 C14 21 14.6 16.5 16 16.5 C17.4 16.5 18 21 20.2 21' stroke='%23F0284A' stroke-width='2.2'/%3E%3C/g%3E%3C/svg%3E">
 <link rel="stylesheet" href="style.css?v=__V__">
@@ -20,7 +20,7 @@
     <a href="#plugins">Plugins</a>
     <a href="#download">Download</a>
     <a href="#install">Install</a>
-    <a class="gh" data-repo-link href="https://github.com/">Source</a>
+    <a class="gh" href="https://github.com/miteffects/MiteFX">Source</a>
   </nav>
 </header>
 
@@ -29,16 +29,16 @@
   <canvas id="signal" aria-hidden="true"></canvas>
   <p class="eyebrow">Free · open source · VST3 &amp; CLAP</p>
   <h1>Studio-grade audio plugins,<br>free for everyone.</h1>
-  <p class="lede">Nineteen plugins for mixing, mastering and guitar: an EQ, compressors, a limiter, saturation, a tape machine,
-  reverb, delay, a pitch editor and a full guitar rig. For Windows, macOS and Linux, under the GNU GPL.</p>
+  <p class="lede">Eighteen plugins for mixing and mastering: an EQ, compressors, a limiter, saturation, a tape machine,
+  reverb, delay, noise reduction and a pitch editor. For Windows, macOS and Linux, under the GNU GPL.</p>
   <div class="cta" id="download">
-    <a class="btn" data-platform="Windows" href="#">Download for Windows</a>
-    <a class="btn" data-platform="macOS" href="#">Download for macOS</a>
-    <a class="btn" data-platform="Linux" href="#">Download for Linux</a>
+    <a class="btn" data-platform="Windows" href="https://github.com/miteffects/MiteFX/releases/latest/download/MiteFX-Windows-Setup.exe">Download for Windows</a>
+    <a class="btn" data-platform="macOS" href="https://github.com/miteffects/MiteFX/releases/latest/download/MiteFX-macOS.pkg">Download for macOS</a>
+    <a class="btn" data-platform="Linux" href="https://github.com/miteffects/MiteFX/releases/latest/download/MiteFX-Linux.tar.xz">Download for Linux</a>
   </div>
   <p class="fine">Version 0.1, an early release · about 20 MB · 64-bit · needs a GPU (the editors are GPU drawn)<br>
-  Also: <a data-platform="Windows-7z" href="#">Windows .7z</a> · <a data-platform="macOS-txz" href="#">macOS .tar.xz</a> ·
-  <a data-platform="Linux-deb" href="#">Linux .deb</a> · <a data-releases-link href="#">all releases</a></p>
+  Also: <a data-platform="Windows-7z" href="https://github.com/miteffects/MiteFX/releases/latest/download/MiteFX-Windows.7z">Windows .7z</a> · <a data-platform="macOS-txz" href="https://github.com/miteffects/MiteFX/releases/latest/download/MiteFX-macOS.tar.xz">macOS .tar.xz</a> ·
+  <a data-platform="Linux-deb" href="https://github.com/miteffects/MiteFX/releases/latest/download/MiteFX-Linux.deb">Linux .deb</a> · <a href="https://github.com/miteffects/MiteFX/releases">all releases</a></p>
   <figure class="hero-shot">
     <img src="img/mite-eq.webp?v=__V__" alt="Mite EQ: a spectrum with EQ bands drawn over it" width="1280" height="760">
   </figure>
@@ -53,7 +53,7 @@
 
 <section id="plugins">
   <h2>The plugins</h2>
-  <p class="sub">Every control is something you can see and grab: curves you drag, histories you read, honest meters. Click a plugin for more.</p>
+  <p class="sub">Every control is something you can see and grab: curves you drag, histories you read, honest meters with their figures. Point at a dial and type a value. Click a plugin for more.</p>
   <div class="grid" id="grid"></div>
 </section>
 
@@ -91,7 +91,7 @@ sudo ./MiteFX/install.sh --system</code></pre>
   <h2>Open source</h2>
   <p>MiteFX is written in Rust and licensed under the GNU General Public License v3: use it in any
   project, commercial or not, read every line, change it and share it under the same license.</p>
-  <p><a class="btn ghost" data-repo-link href="https://github.com/">Source code on GitHub</a></p>
+  <p><a class="btn ghost" href="https://github.com/miteffects/MiteFX">Source code on GitHub</a></p>
 </section>
 </main>
 
@@ -102,15 +102,6 @@ sudo ./MiteFX/install.sh --system</code></pre>
 <script>
 // Stamped with the commit at deploy (.github/workflows/pages.yml), so a new deploy is never served from a stale cache.
 const V = "__V__";
-// The owner and repository, from the Pages address (owner.github.io/repo); set here as a fallback.
-const FALLBACK = { owner: "miteffects", repo: "MiteFX" };
-const host = location.hostname.endsWith(".github.io") ? location.hostname.split(".")[0] : FALLBACK.owner;
-const repo = location.hostname.endsWith(".github.io") && location.pathname.split("/")[1] ? location.pathname.split("/")[1] : FALLBACK.repo;
-const base = `https://github.com/${host}/${repo}`;
-const files = { Windows: "MiteFX-Windows-Setup.exe", macOS: "MiteFX-macOS.pkg", Linux: "MiteFX-Linux.tar.xz", "Windows-7z": "MiteFX-Windows.7z", "macOS-txz": "MiteFX-macOS.tar.xz", "Linux-deb": "MiteFX-Linux.deb" };
-for (const a of document.querySelectorAll("[data-platform]")) a.href = `${base}/releases/latest/download/${files[a.dataset.platform]}`;
-for (const a of document.querySelectorAll("[data-repo-link]")) a.href = base;
-for (const a of document.querySelectorAll("[data-releases-link]")) a.href = `${base}/releases`;
 // The visitor's own system first.
 const ua = navigator.userAgent;
 const mine = /Windows/.test(ua) ? "Windows" : /Mac/.test(ua) ? "macOS" : /Linux|X11/.test(ua) ? "Linux" : null;
@@ -118,45 +109,43 @@ if (mine) document.querySelector(`.cta [data-platform="${mine}"]`).classList.add
 else document.querySelector(".cta [data-platform]").classList.add("primary");
 
 const plugins = [
-  ["mite-eq", "Mite EQ", "#0ED4F6", "Parametric EQ: dynamic bands, linear phase, a live spectrum, masking you can see and an auto shape that suggests a curve."],
-  ["mite-comp", "Mite Comp", "#E44A08", "Compressor with an honest history of what it did, styles from clean to vocal, and auto makeup that holds through phrases."],
+  ["mite-eq", "Mite EQ", "#0ED4F6", "Parametric EQ: dynamic bands, linear phase, a live spectrum, masking you can see, and a match to any reference."],
+  ["mite-comp", "Mite Comp", "#E44A08", "Compressor with an honest history of what it did, characters from clean and mastering to opto, FET and vari-mu, and up to four stages in one."],
   ["mite-limit", "Mite Limit", "#A4ACB4", "Mastering limiter: true-peak ceiling, loudness meters, a preview of what streaming platforms will do, clipper and transient protection."],
-  ["mite-multiband", "Mite Multiband", "#59FCE1", "Multiband compressor: up to five bands, sidechain and lookahead, each band's history drawn over the spectrum."],
+  ["mite-multiband", "Mite Multiband", "#59FCE1", "Multiband compressor: up to six bands, sidechain and lookahead, and what every band does drawn on the spectrum."],
   ["mite-shape", "Mite Shape", "#6BA208", "Transient shaper, per band: more or less attack and sustain, with a clip stage and a focus view of every hit."],
   ["mite-sat", "Mite Sat", "#F0284A", "Multiband saturation: tape and transformer magnetics, tube, drawn harmonics, punch and body drive, feedback, up to 16× oversampling."],
   ["mite-tape", "Mite Tape", "#C59587", "Tape machine: record level into a magnetic core, four speeds with their head bump, NAB or CCIR, bias, wow, flutter and hiss."],
-  ["mite-gate", "Mite Gate", "#C2ECB9", "Gate and expander with sidechain, lookahead and a MIDI trigger out for drum replacement."],
+  ["mite-gate", "Mite Gate", "#C2ECB9", "Gate, expander and ducker with sidechain, lookahead and a MIDI trigger out for drum replacement."],
   ["mite-deess", "Mite DeEss", "#16B3EB", "De-esser that listens relative to the voice, with four ways to reduce, spectral included, and a heat map of what it caught."],
   ["mite-denoise", "Mite DeNoise", "#EDE3D2", "Noise reduction that learns the noise from the gaps between words and takes it out without the swirl."],
-  ["mite-verb", "Mite Verb", "#BADBFE", "Reverb: rooms, halls and plates with long modulated tails, shimmer, and cuts to keep the decay out of the mix."],
+  ["mite-verb", "Mite Verb", "#BADBFE", "Reverb: six spaces from room to shimmer, long modulated tails, and a decay time you draw across the spectrum."],
   ["mite-delay", "Mite Delay", "#FACCFC", "Four-tap delay: digital, tape or bucket-brigade, with an EQ in the loop and the echoes drawn as they fall."],
-  ["mite-mod", "Mite Mod", "#D9C6FE", "Chorus, flanger, phaser, tremolo, a rotary speaker and micro pitch shift, with a modulation matrix."],
+  ["mite-mod", "Mite Mod", "#D9C6FE", "Chorus, ensemble, flanger, phaser, vibrato, a rotary speaker and micro pitch shift, with a modulation matrix."],
   ["mite-double", "Mite Double", "#FBB5B1", "Doubler: a convincing second take from one performance, timing and pitch drifting like a player's."],
-  ["mite-pitch", "Mite Pitch", "#FFD1E3", "Pitch and timing editor: drag notes, snap to the scale and the grid. ARA in VST3 hosts."],
+  ["mite-pitch", "Mite Pitch", "#FFD1E3", "Pitch and timing editor: drag notes, snap to the scale and the grid, even out the level. ARA in VST3 hosts."],
   ["mite-tuner", "Mite Tuner", "#C8FCF4", "Tuner with a big note, a sub-cent strip and a pitch trace."],
   ["mite-analyzer", "Mite Analyzer", "#B7BFC7", "Loudness, true peak, spectrum, spectrogram, stereo image, and the phase response of a whole chain."],
-  ["mite-rig", "Mite Rig", "#FFD4BF", "Guitar and bass rig: a pedalboard with parallel lanes, Neural Amp Modeler captures, cabinets and our own pedals."],
   ["mite-gain", "Mite Gain", "#95A0AB", "Gain with a meter: the smallest plugin, for trimming levels anywhere in a chain."],
 ];
 const FEATURES = {
-  "mite-eq": ["Bands drawn on a live pre/post spectrum: drag, scroll, double-click", "Dynamic bands, and bands that shape transients", "Zero latency, natural phase or linear phase", "Masking view between instances: see where tracks fight", "Match to a reference file; an auto shape that suggests a curve", "Stereo, Mid or Side per band"],
-  "mite-comp": ["Styles from clean to vocal, each a different detector and knee", "Stages: compressors in series on one history", "Auto release and auto makeup that holds through phrases", "Sidechain with listen, lookahead, stereo link and Mid/Side", "Delta: hear only what it takes away"],
+  "mite-eq": ["Bands drawn on a live pre/post spectrum: drag, scroll, double-click", "Dynamic bands, and bands that shape transients", "Zero latency, natural phase or linear phase", "Masking view between instances: see where tracks fight", "Match to a reference file; a new band takes its shape from where you click", "Stereo, Left, Right, Mid or Side per band"],
+  "mite-comp": ["Eight characters from clean to vari-mu, and your own", "Stages: compressors in series on one history", "Smart modes for vocals and masters; auto makeup set by your settings, the same on every playback", "Sidechain with listen, lookahead, stereo link and Mid/Side", "Delta: hear only what it takes away"],
   "mite-limit": ["True-peak ceiling with oversampling", "Loudness meters and targets: streaming, EBU R128, your own", "Preview: hear your master as the platforms will play it", "A clipper before the limiter, and dither", "Transient protection keeps the punch"],
-  "mite-multiband": ["Up to six bands, crossovers dragged on the spectrum", "Each band's gain history drawn over the spectrum", "Sidechain, and a sidechain EQ to key each band", "Lookahead across bands, auto gain", "Solo, bypass and delta per band"],
-  "mite-shape": ["More or less attack and sustain, per band", "Every hit shown in a focus view", "A clip stage for the peaks it brings up", "Adjustable detector and lookahead", "Stereo, Mid/Side, and delta listening"],
-  "mite-sat": ["Nine models: tape, tube, transformer, diode, soft, hard, fold, rectify and drawn harmonics", "Up to six bands, each its own model", "Punch and body: drive that follows the hits or the sustain", "Feedback, bias, auto gain", "Up to 16× oversampling, linear or minimum phase", "A modulation matrix"],
-  "mite-tape": ["Record level into a magnetic core: saturation, not volume", "3¾, 7½, 15 and 30 ips: head bump and high-frequency loss per speed", "NAB or CCIR, and bias from bright to dull", "Wow, flutter and hiss at a real deck's levels", "The deck's response measured and drawn as you turn it"],
-  "mite-gate": ["Gate, expander and ducker", "Sidechain from any source, with its own EQ", "Lookahead so no attack is lost", "MIDI trigger out for drum replacement", "Listen and delta"],
-  "mite-deess": ["Detection relative to the voice, not a fixed threshold", "Four ways to reduce: wideband, split band, spectral and more", "A heat map of what it caught", "Auto gain and lookahead"],
+  "mite-multiband": ["Up to six bands, crossovers dragged on the spectrum", "Each band's level and gain reduction as a history, in dB", "Sidechain, and a sidechain EQ to key each band", "Lookahead across bands, auto gain", "Solo, mute, bypass and delta per band"],
+  "mite-shape": ["More or less attack and sustain, per band", "Every hit shown in a focus view", "A clip stage for the peaks it brings up", "Minimum or linear phase crossovers", "Adjustable detector and lookahead", "Stereo, Mid/Side, and delta listening"],
+  "mite-sat": ["Nine models: tape, tube, transformer, diode, soft, hard, fold, rectify and drawn harmonics", "Up to six bands, each its own model", "Punch and body: drive that follows the hits or the sustain", "Feedback, bias, auto gain", "Up to 16× oversampling, linear or minimum phase", "L/R and M/S balance per band, and a modulation matrix"],
+  "mite-tape": ["Record level into a magnetic core: saturation, not volume", "3¾, 7½, 15 and 30 ips: head bump and high-frequency loss per speed", "NAB or CCIR, and bias from bright to dull", "Wow, flutter and hiss at a real deck's levels", "Auto gain: turn up the level, not the volume", "The deck's response measured and drawn as you turn it"],
+  "mite-gate": ["Gate, expander and ducker", "Internal or external sidechain, with its own EQ", "Lookahead so no attack is lost", "MIDI trigger out for drum replacement", "Listen and delta"],
+  "mite-deess": ["Detection relative to the voice, not a fixed threshold", "Four ways to reduce: shelf, band, wide and spectral", "A heat map of what it caught", "Auto gain and lookahead"],
   "mite-denoise": ["Learns the noise from the gaps between words", "Adaptive, or a learned profile held fixed", "Listen to only what it removes", "No swirl: the threshold drawn over the noise floor"],
-  "mite-verb": ["Rooms, halls and plates with long modulated tails", "Shimmer", "Decay shaped with bells, shelves and cuts", "Freeze and ducking", "A history of the tail as it falls"],
+  "mite-verb": ["Room, hall, plate, chamber, spring and shimmer", "Long modulated tails", "Decay shaped with bells, shelves and cuts", "Freeze and ducking", "A tone EQ for the reverb itself"],
   "mite-delay": ["Four taps, placed by dragging", "Digital, tape or bucket-brigade", "An EQ inside the feedback loop", "Ducking and tempo sync", "A modulation matrix"],
   "mite-mod": ["Chorus, ensemble, flanger (through-zero too), phaser, vibrato", "A rotary speaker, slow and fast", "Micro pitch shift for width", "Free or tempo-synced, with a modulation matrix"],
   "mite-double": ["Up to three doubles from one take", "Timing and pitch drift like a second performance", "Stereo spread, correlation drawn", "Auto gain"],
-  "mite-pitch": ["Notes detected and drawn: drag pitch and timing", "Snap to scale and grid, bars and beats", "ARA in VST3 hosts: the whole track, no transfer", "Edits play at once, with undo"],
-  "mite-tuner": ["A big note you can read across the room", "A cents strip and a pitch trace", "Sub-cent accuracy", "Alternate tunings"],
-  "mite-analyzer": ["Loudness (LUFS) and true peak", "Spectrum and spectrogram, L/R or Mid/Side", "Stereo image", "The phase response of a whole chain"],
-  "mite-rig": ["A pedalboard with parallel lanes", "Neural Amp Modeler captures and cabinet IRs", "Browse TONE3000 captures", "Our own pedals, macros and MIDI control", "Board presets with undo"],
+  "mite-pitch": ["Notes detected and drawn: drag pitch and timing", "Snap to scale and grid, bars and beats", "ARA in VST3 hosts: the whole track, no transfer", "Leveling built in: an even take before you touch a note", "Tools for vibrato, drift, formants, level and attack", "Edits play at once, with undo"],
+  "mite-tuner": ["A big note you can read across the room", "A cents strip and a pitch trace", "Sub-cent accuracy", "Chromatic, drop, open, 7-string and bass tunings"],
+  "mite-analyzer": ["Loudness (LUFS) and true peak", "Spectrum and spectrogram, L/R or Mid/Side", "Stereo image", "The phase and group delay of a whole chain, marked where it changes with level"],
   "mite-gain": ["Gain with a meter", "Dark, light, high-contrast and colour-blind themes"],
 };
 const grid = document.getElementById("grid");

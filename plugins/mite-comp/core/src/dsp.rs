@@ -75,6 +75,10 @@ pub struct CompEngine {
     dip: LinearSmoother,
     lookahead_ms: f32,
     oversampling: usize,
+    /// What is heard: Listen, a soloed stage, L/R or M/S. A change waits for the dip too.
+    heard: (bool, Option<usize>, bool),
+    /// Samples the dip still stays down, while an emptied delay fills.
+    quiet: usize,
     slice_len: usize,
     slice_pos: usize,
     acc: [f32; record::WIDTH],
@@ -99,6 +103,8 @@ impl CompEngine {
             dip: LinearSmoother::new_s_curve(1.0),
             lookahead_ms: s.lookahead_ms,
             oversampling: s.oversampling,
+            heard: heard(s),
+            quiet: 0,
             slice_len: 1,
             slice_pos: 0,
             acc: empty_record(),
@@ -132,6 +138,8 @@ impl CompEngine {
     pub fn reset(&mut self, s: &CompSettings, out: &Output) {
         self.lookahead_ms = s.lookahead_ms;
         self.oversampling = s.oversampling;
+        self.heard = heard(s);
+        self.quiet = 0;
         self.apply_oversampling(s);
         self.dry.reset();
         self.dry.set_delay(self.latency());
@@ -151,9 +159,10 @@ impl CompEngine {
         self.comp.latency() / self.comp.multiple() + self.os.latency()
     }
 
-    /// `s` with the lookahead and oversampling in force (a change waits for the dip).
+    /// `s` with the lookahead, oversampling and monitoring in force (a change waits for the dip).
     fn active(&self, s: &CompSettings) -> CompSettings {
-        CompSettings { lookahead_ms: self.lookahead_ms, oversampling: self.oversampling, ..*s }
+        let (listen, solo, mid_side) = self.heard;
+        CompSettings { listen, solo, mid_side, lookahead_ms: self.lookahead_ms, oversampling: self.oversampling, ..*s }
     }
 
     /// Runs the compressor and the resamplers at the oversampling in force, from rest.
@@ -173,7 +182,7 @@ impl CompEngine {
         }
         let len = channels.iter().map(|c| c.len()).min().unwrap_or(0);
         // Listen replaces the output with the detector signal: no mix, delta or bypass then.
-        let (mix, delta, bypass) = if s.listen { (1.0, false, false) } else { (out.mix, out.delta, out.bypass) };
+        let (mix, delta, bypass) = if self.heard.0 { (1.0, false, false) } else { (out.mix, out.delta, out.bypass) };
         self.mix.set_target(mix);
         self.delta.set_target(if delta { 1.0 } else { 0.0 });
         self.bypass.set_target(if bypass { 1.0 } else { 0.0 });
@@ -182,20 +191,33 @@ impl CompEngine {
 
         let mut start = 0;
         while start < len {
-            // A lookahead or oversampling change: fade out, switch once silent, fade back in.
-            if s.lookahead_ms != self.lookahead_ms || s.oversampling != self.oversampling {
+            // A lookahead, oversampling or monitoring change: fade out, switch once silent, fade
+            // back in.
+            if s.lookahead_ms != self.lookahead_ms || s.oversampling != self.oversampling || heard(s) != self.heard {
                 self.dip.set_target(0.0);
                 if self.dip.current() == 0.0 {
                     self.lookahead_ms = s.lookahead_ms;
+                    // From rest, and L/R against M/S, the delayed audio is not to be heard.
+                    let emptied = s.oversampling != self.oversampling || s.mid_side != self.heard.2;
                     if s.oversampling != self.oversampling {
                         self.oversampling = s.oversampling;
                         self.apply_oversampling(s);
                     }
+                    self.heard = heard(s);
                     self.dry.set_delay(self.latency());
-                    self.dip.set_target(1.0);
+                    // It is a latency late: fading in before it, it jumped in half way up the
+                    // fade.
+                    self.quiet = if emptied { self.latency() } else { 0 };
                 }
             }
-            let n = (len - start).min(CHUNK).min(self.slice_len - self.slice_pos);
+            if self.quiet == 0 && self.dip.current() == 0.0 {
+                self.dip.set_target(1.0);
+            }
+            let mut n = (len - start).min(CHUNK).min(self.slice_len - self.slice_pos);
+            if self.quiet > 0 {
+                n = n.min(self.quiet);
+                self.quiet -= n;
+            }
             let end = start + n;
             for c in 0..n_ch {
                 self.scratch[c][..n].copy_from_slice(&channels[c][start..end]);
@@ -272,6 +294,10 @@ impl CompEngine {
         a[record::DET_LOUD] = a[record::DET_LOUD].max(t.detector_levels_db[2]);
         a[record::OFFSET] = t.smart_offset_db;
     }
+}
+
+fn heard(s: &CompSettings) -> (bool, Option<usize>, bool) {
+    (s.listen, s.solo, s.mid_side)
 }
 
 fn empty_record() -> [f32; record::WIDTH] {

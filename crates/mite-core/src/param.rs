@@ -127,9 +127,10 @@ impl ParamSpec {
     }
 
     /// Parses user input: a number with an optional unit or `k` suffix (`3.5k`, `350 Hz`,
-    /// `−3 dB`); accepts `−` or `-`.
+    /// `−3 dB`); accepts `−` or `-`, and a decimal comma (`3,5`). `nan` is no value: it would pass
+    /// the clamp and reach the DSP (every parameter took it until 2026-12-28).
     pub fn parse(&self, text: &str) -> Option<f32> {
-        let t = text.trim().replace('−', "-");
+        let t = text.trim().replace('−', "-").replace(',', ".");
         let lower = t.to_ascii_lowercase();
         if matches!(self.display, ParamDisplay::Ratio | ParamDisplay::TimeOrForever) && (lower.contains('∞') || lower.starts_with("inf")) {
             return Some(self.max);
@@ -144,7 +145,7 @@ impl ParamSpec {
             let n = if unit.is_empty() { lower.as_str() } else { lower.trim_end_matches(unit.as_str()) };
             (n.trim().to_owned(), 1.0)
         };
-        num.parse::<f32>().ok().map(|v| (v * factor).clamp(self.min, self.max))
+        num.parse::<f32>().ok().filter(|v| !v.is_nan()).map(|v| (v * factor).clamp(self.min, self.max))
     }
 
     /// The value one wheel notch away (interaction.md): additive for linear parameters,
@@ -292,6 +293,16 @@ mod tests {
                 assert!((back - n).abs() < 1e-5, "{} {n} -> {back}", spec.id);
             }
         }
+    }
+
+    #[test]
+    fn nonsense_is_no_value_and_a_decimal_comma_is_one() {
+        for typed in ["nan", "NaN", "-nan dB", "", "-", "abc", "1.2.3"] {
+            assert_eq!(GAIN.parse(typed), None, "{typed:?}");
+        }
+        assert_eq!(GAIN.parse("3,5"), Some(3.5));
+        assert_eq!(FREQ.parse("2,8k"), Some(2800.0));
+        assert_eq!(GAIN.parse("inf"), Some(24.0));
     }
 
     const ATTACK: ParamSpec = ParamSpec {

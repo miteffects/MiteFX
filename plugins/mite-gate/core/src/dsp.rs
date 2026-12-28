@@ -114,6 +114,8 @@ pub struct GateEngine {
     bypass: LinearSmoother,
     dip: LinearSmoother,
     lookahead_ms: f32,
+    /// Listen as heard now (a switch waits for the dip).
+    listen: bool,
     slice_len: usize,
     slice_pos: usize,
     acc: [f32; record::WIDTH],
@@ -149,6 +151,7 @@ impl GateEngine {
             bypass: LinearSmoother::new(0.0),
             dip: LinearSmoother::new_s_curve(1.0),
             lookahead_ms: s.lookahead_ms,
+            listen: s.listen,
             slice_len: 1,
             slice_pos: 0,
             acc: empty_record(),
@@ -187,6 +190,7 @@ impl GateEngine {
 
     pub fn reset(&mut self, s: &GateSettings, out: &Output) {
         self.lookahead_ms = s.lookahead_ms;
+        self.listen = s.listen;
         self.gate.reset(&self.active(s));
         self.dry.reset();
         self.dry.set_delay(self.latency());
@@ -207,7 +211,7 @@ impl GateEngine {
 
     /// `s` with the lookahead in force (a change waits for the dip).
     fn active(&self, s: &GateSettings) -> GateSettings {
-        GateSettings { lookahead_ms: self.lookahead_ms, ..*s }
+        GateSettings { lookahead_ms: self.lookahead_ms, listen: self.listen, ..*s }
     }
 
     /// The latency in force, samples.
@@ -308,16 +312,17 @@ impl GateEngine {
             return;
         }
         // Listen replaces the output with the key: no mix, delta or bypass then.
-        let (mix, delta, bypass) = if s.listen { (1.0, false, false) } else { (out.mix, out.delta, out.bypass) };
+        let (mix, delta, bypass) = if self.listen { (1.0, false, false) } else { (out.mix, out.delta, out.bypass) };
         self.mix.set_target(mix);
         self.delta.set_target(if delta { 1.0 } else { 0.0 });
         self.bypass.set_target(if bypass { 1.0 } else { 0.0 });
         self.gain.set_target(db_to_gain(out.gain_db));
         let mut start = 0;
         while start < len {
-            if s.lookahead_ms != self.lookahead_ms {
+            if s.lookahead_ms != self.lookahead_ms || s.listen != self.listen {
                 self.dip.set_target(0.0);
                 if self.dip.current() == 0.0 {
+                    self.listen = s.listen;
                     self.lookahead_ms = s.lookahead_ms;
                     self.dry.set_delay(self.latency());
                     self.dip.set_target(1.0);

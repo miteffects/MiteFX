@@ -99,6 +99,13 @@ impl MemoryParamHost {
         self.with(spec)
     }
 
+    /// Every parameter's id, sorted.
+    pub fn ids(&self) -> Vec<&'static str> {
+        let mut ids: Vec<_> = self.values.borrow().keys().copied().collect();
+        ids.sort_unstable();
+        ids
+    }
+
     /// A parameter's spec (its id, range, scale and default).
     pub fn spec(&self, id: &str) -> Option<ParamSpec> {
         self.values.borrow().get(id).map(|v| v.0)

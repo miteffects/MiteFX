@@ -23,81 +23,27 @@ pub const AUTO_MAX_DB: f32 = 18.0;
 /// sine at this level taken back, so every playback is the same. Quieter material comes out a
 /// little louder, louder material quieter, as the tape compresses it.
 pub const AUTO_REF_DB: f32 = -14.0;
-const AUTO_REF_HZ: f32 = 1000.0;
 /// The deck's gain is measured (not modelled: the core, its emphasis and the heads all play a
-/// part) at these record levels and biases, per speed and equaliser, at this rate.
+/// part) at these record levels and biases, per speed and equaliser, and built in
+/// (`auto_gain.rs`): measured by the plugin itself, on a thread, it took seconds, read as a
+/// neighbour's until then, and crashed a Windows host that unloaded the plugin meanwhile.
 const TABLE_DRIVE_STEP: f32 = 2.0;
 const TABLE_DRIVES: usize = ((mite_dsp::tape::DRIVE_DB.1 - mite_dsp::tape::DRIVE_DB.0) / TABLE_DRIVE_STEP) as usize + 1;
 const TABLE_BIASES: usize = 5;
-const TABLE_RATE: f32 = 48_000.0;
 /// The auto gain glide, ms (record level and bias glide over 20 ms in the deck).
 const AUTO_GLIDE_MS: f32 = 20.0;
 
 /// The deck's gain, dB, for the reference sine: by record level, then bias.
-type GainTable = [[f32; TABLE_BIASES]; TABLE_DRIVES];
-
-static TABLES: [std::sync::OnceLock<GainTable>; 8] = [const { std::sync::OnceLock::new() }; 8];
-static TABLES_REST: std::sync::Once = std::sync::Once::new();
+pub(crate) type GainTable = [[f32; TABLE_BIASES]; TABLE_DRIVES];
 
 fn table_index(speed: Speed, standard: Standard) -> usize {
     speed.index() * Standard::ALL.len() + standard.index()
 }
 
-/// Measures one speed and equaliser's table (about 0.25 s). Allocates.
-fn measure_table(speed: Speed, standard: Standard) -> GainTable {
-    let n = (0.06 * TABLE_RATE) as usize;
-    let tail = n / 3;
-    let amp = mite_dsp::db_to_gain(AUTO_REF_DB);
-    let input: Vec<f32> = (0..n).map(|i| amp * (std::f64::consts::TAU * f64::from(AUTO_REF_HZ) * i as f64 / f64::from(TABLE_RATE)).sin() as f32).collect();
-    let rms = |v: &[f32]| (v.iter().map(|a| f64::from(*a).powi(2)).sum::<f64>() / v.len() as f64).sqrt();
-    let reference = rms(&input[n - tail..]);
-    let mut t = [[0.0; TABLE_BIASES]; TABLE_DRIVES];
-    let mut x = vec![0.0f32; n];
-    for (d, row) in t.iter_mut().enumerate() {
-        for (b, cell) in row.iter_mut().enumerate() {
-            let s = MachineSettings {
-                on: true,
-                drive_db: mite_dsp::tape::DRIVE_DB.0 + d as f32 * TABLE_DRIVE_STEP,
-                bias: -1.0 + b as f32 * 2.0 / (TABLE_BIASES - 1) as f32,
-                speed,
-                standard,
-                wow: 0.0,
-                flutter: 0.0,
-                hiss: 0.0,
-            };
-            let mut m = Machine::new(TABLE_RATE, FACTOR, &s);
-            x.copy_from_slice(&input);
-            for c in x.chunks_mut(MAX_BLOCK) {
-                m.process(&mut [c], &s);
-            }
-            *cell = (20.0 * (rms(&x[n - tail..]) / reference).log10()) as f32;
-        }
-    }
-    t
-}
-
-/// Makes sure `speed` and `standard`'s table exists (measured here if not), and starts measuring
-/// the others on a thread of their own. Allocates: call it off the audio thread.
-pub fn prepare_tables(speed: Speed, standard: Standard) {
-    TABLES[table_index(speed, standard)].get_or_init(|| measure_table(speed, standard));
-    TABLES_REST.call_once(|| {
-        let _ = std::thread::Builder::new().name("mite-tape-auto-gain".into()).spawn(|| {
-            for speed in Speed::ALL {
-                for standard in Standard::ALL {
-                    TABLES[table_index(speed, standard)].get_or_init(|| measure_table(speed, standard));
-                }
-            }
-        });
-    });
-}
-
 /// The makeup auto gain gives the deck as `s` sets it, dB (what the deck takes from the reference
-/// sine, given back). A table still being measured reads as its speed's other equaliser, or the
-/// nearest speed's. Allocation-free.
+/// sine, given back). Allocation-free.
 pub fn auto_makeup_db(s: &MachineSettings) -> f32 {
-    let index = table_index(s.speed, s.standard);
-    let table = TABLES[index].get().or_else(|| TABLES.iter().filter_map(|t| t.get()).next());
-    let Some(t) = table else { return 0.0 };
+    let t = &crate::auto_gain::TABLES[table_index(s.speed, s.standard)];
     let x = ((s.drive_db.clamp(mite_dsp::tape::DRIVE_DB.0, mite_dsp::tape::DRIVE_DB.1) - mite_dsp::tape::DRIVE_DB.0) / TABLE_DRIVE_STEP).min((TABLE_DRIVES - 1) as f32);
     let y = ((s.bias.clamp(-1.0, 1.0) + 1.0) / 2.0 * (TABLE_BIASES - 1) as f32).min((TABLE_BIASES - 1) as f32);
     let (i, j) = ((x as usize).min(TABLE_DRIVES - 2), (y as usize).min(TABLE_BIASES - 2));
@@ -145,7 +91,6 @@ impl TapeEngine {
     /// Sizes everything for `sample_rate`. Allocates.
     pub fn prepare(&mut self, sample_rate: f32, s: &TapeSettings) {
         self.fs = sample_rate;
-        prepare_tables(s.machine.speed, s.machine.standard);
         self.machine.prepare(sample_rate, FACTOR, &s.machine);
         let latency = self.machine.latency();
         self.dry = DryDelay::new(latency, MAX_BLOCK);
@@ -402,6 +347,73 @@ mod tests {
             println!("level {level:+} dB, bias {bias:+}, {speed:?}: {db:+.2} dB (makeup {:+.2})", auto_makeup_db(&machine));
             // Between table points the deck's gain is interpolated (2 dB of record level apart).
             assert!(db.abs() < 0.3, "level {level}, bias {bias}, {speed:?}: {db:.2} dB");
+        }
+    }
+
+    /// The rate the tables are measured at.
+    const TABLE_RATE: f32 = 48_000.0;
+    const AUTO_REF_HZ: f32 = 1000.0;
+
+    /// Measures one speed and equaliser's table.
+    fn measure_table(speed: Speed, standard: Standard) -> GainTable {
+        let n = (0.06 * TABLE_RATE) as usize;
+        let tail = n / 3;
+        let amp = mite_dsp::db_to_gain(AUTO_REF_DB);
+        let input: Vec<f32> = (0..n).map(|i| amp * (std::f64::consts::TAU * f64::from(AUTO_REF_HZ) * i as f64 / f64::from(TABLE_RATE)).sin() as f32).collect();
+        let rms = |v: &[f32]| (v.iter().map(|a| f64::from(*a).powi(2)).sum::<f64>() / v.len() as f64).sqrt();
+        let reference = rms(&input[n - tail..]);
+        let mut t = [[0.0; TABLE_BIASES]; TABLE_DRIVES];
+        let mut x = vec![0.0f32; n];
+        for (d, row) in t.iter_mut().enumerate() {
+            for (b, cell) in row.iter_mut().enumerate() {
+                let s = MachineSettings {
+                    on: true,
+                    drive_db: mite_dsp::tape::DRIVE_DB.0 + d as f32 * TABLE_DRIVE_STEP,
+                    bias: -1.0 + b as f32 * 2.0 / (TABLE_BIASES - 1) as f32,
+                    speed,
+                    standard,
+                    wow: 0.0,
+                    flutter: 0.0,
+                    hiss: 0.0,
+                };
+                let mut m = Machine::new(TABLE_RATE, FACTOR, &s);
+                x.copy_from_slice(&input);
+                for c in x.chunks_mut(MAX_BLOCK) {
+                    m.process(&mut [c], &s);
+                }
+                *cell = (20.0 * (rms(&x[n - tail..]) / reference).log10()) as f32;
+            }
+        }
+        t
+    }
+
+    /// The built-in tables are what the deck does. After a change to the deck, bless new ones with
+    /// `MITEFX_BLESS=1`.
+    #[test]
+    fn the_auto_gain_tables_are_the_decks() {
+        let tables: Vec<GainTable> = std::thread::scope(|s| {
+            let all: Vec<_> = Speed::ALL.iter().flat_map(|&speed| Standard::ALL.iter().map(move |&standard| (speed, standard))).map(|(a, b)| s.spawn(move || (table_index(a, b), measure_table(a, b)))).collect();
+            let mut t: Vec<_> = all.into_iter().map(|h| h.join().unwrap()).collect();
+            t.sort_by_key(|t| t.0);
+            t.into_iter().map(|t| t.1).collect()
+        });
+        if std::env::var_os("MITEFX_BLESS").is_some() {
+            let mut out = String::from("//! The tape deck's gain, dB, for auto gain's reference sine: per speed and equaliser, by record\n//! level, then bias (`dsp::auto_makeup_db`). Written by the test `the_auto_gain_tables_are_the_decks`.\n\nuse crate::dsp::GainTable;\n\n#[rustfmt::skip]\npub(crate) static TABLES: [GainTable; 8] = [\n");
+            for t in &tables {
+                out += "    [\n";
+                for row in t {
+                    out += &format!("        [{}],\n", row.map(|v| format!("{v:.4}")).join(", "));
+                }
+                out += "    ],\n";
+            }
+            out += "];\n";
+            std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/src/auto_gain.rs"), out).unwrap();
+            return;
+        }
+        for (i, (now, built_in)) in tables.iter().zip(&crate::auto_gain::TABLES).enumerate() {
+            for (a, b) in now.iter().flatten().zip(built_in.iter().flatten()) {
+                assert!((a - b).abs() < 0.01, "table {i}: the deck does {a}, built in {b}");
+            }
         }
     }
 

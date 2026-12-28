@@ -20,7 +20,7 @@
   ],
   [
    "img/mite-comp-2.webp",
-   "Character: from clean to vocal, opto and FET-like styles"
+   "Character: clean to coloured, with opto, FET, bus and vari-mu styles"
   ],
   [
    "img/mite-comp-3.webp",
@@ -86,7 +86,7 @@
  "mite-tape": [
   [
    "img/mite-tape-1.webp",
-   "Driven hard: the level over the tape's maximum, the harmonics it makes"
+   "Driven hard: past the top of the meter, the tape saturating"
   ],
   [
    "img/mite-tape-2.webp",
@@ -199,6 +199,10 @@
   [
    "img/mite-pitch-2.webp",
    "Light theme"
+  ],
+  [
+   "img/mite-pitch-3.webp",
+   "Leveling built in: an even take before you touch a note"
   ]
  ],
  "mite-tuner": [
@@ -227,20 +231,6 @@
   [
    "img/mite-analyzer-3.webp",
    "Measure against loudness targets"
-  ]
- ],
- "mite-rig": [
-  [
-   "img/mite-rig-1.webp",
-   "Split into parallel lanes: boost, tone, dry"
-  ],
-  [
-   "img/mite-rig-2.webp",
-   "Our own pedals, with full editors"
-  ],
-  [
-   "img/mite-rig-3.webp",
-   "Browse NAM captures and cabinet IRs"
   ]
  ],
  "mite-gain": [

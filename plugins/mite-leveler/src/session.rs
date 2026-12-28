@@ -318,7 +318,7 @@ impl Session {
             ara: Mutex::new(None),
         });
         let weak = Arc::downgrade(&s);
-        let _ = std::thread::Builder::new().name("mite-leveler-worker".into()).spawn(move || worker(weak, rx));
+        mite_core::background::spawn("mite-leveler-worker", move || worker(weak, rx));
         s
     }
 

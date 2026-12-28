@@ -11,7 +11,7 @@ use vello::peniko::{Color, Fill};
 use crate::host::ParamHost;
 use crate::paint::glow_stroke;
 use crate::text::{Align, TextStyle};
-use crate::view::{DrawCx, MouseButton, UiEvent};
+use crate::view::{DrawCx, Key, MouseButton, UiEvent};
 
 /// Vertical drag distance for the full range at 100 % scale (docs/design/interaction.md).
 pub const DRAG_PX_PER_RANGE: f32 = 200.0;
@@ -49,7 +49,15 @@ pub struct Knob {
     pub percent: bool,
     hover: bool,
     drag: Option<Drag>,
+    /// The value being typed onto the dial (see [`crate::typing`]).
+    typed: Option<String>,
 }
+
+/// The smallest a dial's unit gets (design px), however small the dial.
+const UNIT_MIN: f64 = 7.5;
+
+/// The longest value that can be typed.
+const TYPED_MAX: usize = 12;
 
 #[derive(Debug, Clone, Copy)]
 struct Drag {
@@ -72,6 +80,7 @@ impl Knob {
             percent: false,
             hover: false,
             drag: None,
+            typed: None,
         }
     }
 
@@ -131,6 +140,27 @@ impl Knob {
     }
 
     pub fn draw(&self, cx: &mut DrawCx<'_>) {
+        let Some(typed) = &self.typed else { return self.draw_dial(cx) };
+        let style = TextStyle::READOUT.sized(13.0).weighted(700.0);
+        let width = f64::from(cx.text.measure(typed, style));
+        let field = Rect::from_center_size(self.center, ((width + 22.0).max(56.0), 24.0)).to_rounded_rect(6.0);
+        // The glow layer lies over everything: the lit ticks must not shine through the field.
+        cx.begin_glow_hole(field);
+        self.draw_dial(cx);
+        cx.end_glow_hole();
+        let theme = cx.theme;
+        cx.scene.fill(Fill::NonZero, vello::kurbo::Affine::IDENTITY, theme.panel_control, None, &field);
+        cx.scene.stroke(&Stroke::new(1.5), vello::kurbo::Affine::IDENTITY, self.color.unwrap_or(theme.accent), None, &field);
+        let x0 = self.center.x - width / 2.0;
+        cx.text.draw(cx.scene, typed, x0, self.center.y - 9.0, style, theme.text_strong, Align::Left);
+        let caret = Rect::new(x0 + width + 1.5, self.center.y - 7.0, x0 + width + 3.0, self.center.y + 7.0);
+        cx.scene.fill(Fill::NonZero, vello::kurbo::Affine::IDENTITY, theme.text_strong, None, &caret);
+    }
+
+    fn draw_dial(&self, cx: &mut DrawCx<'_>) {
+        if let Some(r) = &mut cx.text.record {
+            r.dials.push((self.center, self.diameter / 2.0));
+        }
         let s = self.scale();
         let theme = cx.theme;
         let color = self.color.unwrap_or(theme.accent);
@@ -185,11 +215,15 @@ impl Knob {
             return;
         }
         let value_style = TextStyle::READOUT_DIAL.sized((12.0 * s) as f32);
-        let unit_style = TextStyle::UNIT_DIAL.sized((9.0 * s) as f32);
+        let unit_style = TextStyle::UNIT_DIAL.sized((9.0 * s).max(UNIT_MIN) as f32);
         let block = if unit.is_empty() { 12.0 * s } else { 12.0 * s + 2.0 * s + 9.0 * s };
         let top = self.center.y - block / 2.0 - 2.5 * s;
-        cx.text.draw(cx.scene, &value, self.center.x, top, value_style, theme.text_strong, Align::Center);
-        if !unit.is_empty() {
+        // (While one is typed, its field stands here.)
+        let shown = self.typed.is_none();
+        if shown {
+            cx.text.draw(cx.scene, &value, self.center.x, top, value_style, theme.text_strong, Align::Center);
+        }
+        if shown && !unit.is_empty() {
             cx.text.draw(cx.scene, unit, self.center.x, top + 14.0 * s, unit_style, theme.text_lo, Align::Center);
         }
 
@@ -281,8 +315,56 @@ impl Knob {
         }
     }
 
+    /// The normalised value `text` stands for, as the dial shows values (a percent dial: its
+    /// travel). `None` if it is no value.
+    fn typed_value(&self, text: &str, host: &dyn ParamHost) -> Option<f32> {
+        if self.percent {
+            let share = text.trim().trim_end_matches('%').trim().replace(',', ".").parse::<f32>().ok().filter(|v| !v.is_nan())?;
+            let share = (share / 100.0).clamp(0.0, 1.0);
+            return Some(self.curve.map_or(share, |c| host.normalize(&self.id, c.to_plain(share))));
+        }
+        Some(host.normalize(&self.id, self.spec.parse(text)?))
+    }
+
+    /// A key while the dial's field is open, or the one that opens it.
+    fn type_key(&mut self, key: Key, host: &dyn ParamHost) -> bool {
+        let text = self.typed.get_or_insert_with(String::new);
+        match key {
+            Key::Character(c) if !c.is_control() => {
+                if text.chars().count() < TYPED_MAX {
+                    text.push(if c == '-' { '−' } else { c });
+                }
+            }
+            Key::Backspace => {
+                text.pop();
+            }
+            Key::Enter => {
+                let text = self.typed.take().unwrap_or_default();
+                if let Some(v) = self.typed_value(&text, host) {
+                    host.begin_gesture(&self.id);
+                    host.set_normalized(&self.id, v);
+                    host.end_gesture(&self.id);
+                }
+            }
+            Key::Escape => self.typed = None,
+            // Arrows and the like: not the host's while a value is typed.
+            _ => {}
+        }
+        crate::typing::answer(self.typed.is_some());
+        true
+    }
+
+    /// The dial's field is open.
+    pub fn is_typing(&self) -> bool {
+        self.typed.is_some()
+    }
+
     /// Handles input. Returns `true` when the knob needs a redraw.
     pub fn event(&mut self, event: &UiEvent, host: &dyn ParamHost) -> bool {
+        if let UiEvent::Type { pos, key } = *event {
+            let ours = self.typed.is_some() || (self.drag.is_none() && crate::typing::starts(key) && self.bounds().contains(pos));
+            return ours && self.type_key(key, host);
+        }
         let id = self.id.as_str();
         match *event {
             UiEvent::PointerMove { pos, mods } => {
@@ -433,6 +515,48 @@ mod tests {
         let mut k = knob();
         k.event(&UiEvent::DoubleClick { pos: Point::new(100.0, 100.0), mods: mods(false) }, &host);
         assert_eq!(host.normalized("gain"), SPEC.normalize(SPEC.default));
+    }
+
+    fn typed(k: &mut Knob, host: &MemoryParamHost, keys: &str) {
+        for c in keys.chars() {
+            let key = match c {
+                '\n' => Key::Enter,
+                '\x1b' => Key::Escape,
+                '\x08' => Key::Backspace,
+                c => Key::Character(c),
+            };
+            k.event(&UiEvent::Type { pos: Point::new(100.0, 100.0), key }, host);
+        }
+    }
+
+    #[test]
+    fn a_value_can_be_typed_onto_the_dial() {
+        let host = MemoryParamHost::new().with(SPEC);
+        let mut k = knob();
+        let db = |h: &MemoryParamHost| h.plain("gain", h.normalized("gain"));
+        typed(&mut k, &host, "-3,5\n");
+        assert!((db(&host) + 3.5).abs() < 1e-4 && !k.is_typing(), "{}", db(&host));
+        // Past the range: its end. Esc and nonsense leave the value alone.
+        typed(&mut k, &host, "900\n");
+        assert_eq!(db(&host), 24.0);
+        typed(&mut k, &host, "12\x1b");
+        typed(&mut k, &host, "1.2.3\n");
+        assert_eq!(db(&host), 24.0);
+        typed(&mut k, &host, "19\x08\n");
+        assert!((db(&host) - 1.0).abs() < 1e-4);
+        // A letter opens nothing, and a dial elsewhere takes nothing.
+        assert!(!k.event(&UiEvent::Type { pos: Point::new(100.0, 100.0), key: Key::Character('m') }, &host));
+        assert!(!k.event(&UiEvent::Type { pos: Point::new(400.0, 100.0), key: Key::Character('1') }, &host));
+    }
+
+    #[test]
+    fn a_percent_dial_takes_its_travel() {
+        let release = ParamSpec { id: "release", unit: "ms", min: 10.0, max: 2500.0, default: 150.0, scale: ParamScale::Log, ..SPEC };
+        let host = MemoryParamHost::new().with(release);
+        let mut k = Knob::new(release, "RELEASE", KnobKind::Unipolar, Point::new(100.0, 100.0), 48.0).with_curve(DialCurve(&[(0.0, 10.0), (0.75, 300.0), (1.0, 2500.0)]));
+        k.percent = true;
+        typed(&mut k, &host, "75\n");
+        assert!((host.plain("release", host.normalized("release")) - 300.0).abs() < 1.0);
     }
 
     #[test]

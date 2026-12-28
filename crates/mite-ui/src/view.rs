@@ -44,6 +44,10 @@ pub enum UiEvent {
     /// A key pressed while the editor has focus. A view that does not use it returns `false`
     /// from [`View::event`], and the key goes on to the host (transport shortcuts keep working).
     KeyDown { key: Key, mods: Modifiers },
+    /// A key offered to the dial at `pos` before it becomes a [`UiEvent::KeyDown`], to type a
+    /// value onto it (see [`crate::typing`]). A view passes it on to its dials as it does the
+    /// wheel, and keeps it from the ones a panel covers.
+    Type { pos: Point, key: Key },
 }
 
 /// The keys views listen for.

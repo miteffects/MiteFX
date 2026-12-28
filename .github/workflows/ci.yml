@@ -1,28 +1,68 @@
 name: CI
 
+# A push or a pull request is tested and validated on Linux only. The other platforms are checked
+# when asked for: Actions → CI → Run workflow, or
+# `gh workflow run ci.yml -f windows=true -f macos=true`. Nothing here is published (release.yml).
+
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      windows:
+        description: Windows
+        type: boolean
+        default: true
+      macos:
+        description: macOS (GitHub often has no machine for it)
+        type: boolean
+        default: false
+      linux:
+        description: Linux
+        type: boolean
+        default: true
 
-# A newer push cancels the run still going for the same branch.
+# A newer push cancels the run still going for the same branch, not a run asked for by hand.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
   # Every plugin is bundled and validated (packages, and their bundle names in bundler.toml).
-  PACKAGES: -p mite_gain -p mite_eq -p mite_comp -p mite_shape -p mite_sat -p mite_limit -p mite_gate -p mite_multiband -p mite_verb -p mite_delay -p mite_tuner -p mite_double -p mite_deess -p mite_denoise -p mite_analyzer -p mite_rig -p mite_mod -p mite_pitch -p mite_tape
-  BUNDLES: Mite Gain;Mite EQ;Mite Comp;Mite Shape;Mite Sat;Mite Limit;Mite Gate;Mite Multiband;Mite Verb;Mite Delay;Mite Tuner;Mite Double;Mite DeEss;Mite DeNoise;Mite Analyzer;Mite Rig;Mite Mod;Mite Pitch;Mite Tape
+  PACKAGES: -p mite_gain -p mite_eq -p mite_comp -p mite_shape -p mite_sat -p mite_limit -p mite_gate -p mite_multiband -p mite_verb -p mite_delay -p mite_tuner -p mite_double -p mite_deess -p mite_denoise -p mite_analyzer -p mite_mod -p mite_pitch -p mite_tape -p mite_cut -p mite_leveler
+  BUNDLES: Mite Gain;Mite EQ;Mite Comp;Mite Shape;Mite Sat;Mite Limit;Mite Gate;Mite Multiband;Mite Verb;Mite Delay;Mite Tuner;Mite Double;Mite DeEss;Mite DeNoise;Mite Analyzer;Mite Mod;Mite Pitch;Mite Tape;Mite Cut;Mite Leveler
 
 jobs:
+  platforms:
+    name: Choose the platforms
+    runs-on: ubuntu-24.04
+    outputs:
+      include: ${{ steps.pick.outputs.include }}
+    steps:
+      - id: pick
+        env:
+          MANUAL: ${{ github.event_name == 'workflow_dispatch' }}
+          WINDOWS: ${{ inputs.windows }}
+          MACOS: ${{ inputs.macos }}
+          LINUX: ${{ inputs.linux }}
+        run: |
+          list=""
+          add() { list="$list${list:+,}{\"os\":\"$1\",\"pluginval\":\"$2\"}"; }
+          if [ "$MANUAL" != true ] || [ "$LINUX" = true ]; then add ubuntu-24.04 pluginval_Linux.zip; fi
+          if [ "$WINDOWS" = true ]; then add windows-latest pluginval_Windows.zip; fi
+          if [ "$MACOS" = true ]; then add macos-latest pluginval_macOS.zip; fi
+          [ -n "$list" ] || { echo "no platform chosen"; exit 1; }
+          echo "include=[$list]" | tee -a "$GITHUB_OUTPUT"
+
   test:
     name: Test (${{ matrix.os }})
+    needs: platforms
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest, macos-latest]
+        include: ${{ fromJSON(needs.platforms.outputs.include) }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -34,26 +74,21 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libx11-xcb-dev libxcursor-dev libxcb-dri2-0-dev libxcb-icccm4-dev libxcb-shape0-dev libxcb-xfixes0-dev libgl-dev libasound2-dev libjack-jackd2-dev
       - name: Tests
-        run: cargo test --workspace --no-fail-fast
+        # The release optimisation with the debug checks on: the gates render minutes of audio.
+        run: cargo test --workspace --profile fasttest --no-fail-fast
       - name: Clippy
         run: cargo clippy --workspace --all-targets
 
   bundle:
     name: Bundle + validate (${{ matrix.os }})
-    needs: test
+    needs: [platforms, test]
     # Runs when no test failed: a test job GitHub never found a machine for (macOS) does not
     # hold the others back.
-    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') }}
+    if: ${{ !cancelled() && needs.platforms.result == 'success' && !contains(needs.*.result, 'failure') }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-24.04
-            pluginval: pluginval_Linux.zip
-          - os: windows-latest
-            pluginval: pluginval_Windows.zip
-          - os: macos-latest
-            pluginval: pluginval_macOS.zip
+        include: ${{ fromJSON(needs.platforms.outputs.include) }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

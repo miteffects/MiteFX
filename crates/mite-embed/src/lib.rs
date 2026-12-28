@@ -1,5 +1,5 @@
 //! The suite's embeddable plugins behind one typed interface, [`Embedded`]: a host that is not a
-//! plugin wrapper (Mite Rig's blocks, the Nova DAW's native effects) runs a plugin's own engine
+//! plugin wrapper (the Nova DAW's native effects) runs a plugin's own engine
 //! with its own telemetry and opens its own editor, bound to a [`MemoryParamHost`]. The plugin
 //! crates keep their entry points; the cores here are the same code they ship.
 //!

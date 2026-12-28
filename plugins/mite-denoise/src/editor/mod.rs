@@ -16,10 +16,10 @@ use mite_dsp::denoise::{point_freq, DenoiseSettings, DISPLAY_POINTS, SILENT_DB};
 use mite_ui::kurbo::{Affine, BezPath, Cap, Join, Line, Point, Rect, RoundedRect, Stroke};
 use mite_ui::paint::{glow_stroke, icon_button, panel};
 use mite_ui::peniko::{Color, Fill};
-use mite_ui::session::{Session, SessionConfig};
+use mite_ui::session::{HeaderLayout, Session, SessionConfig};
 use mite_ui::widgets::brand::{draw_mark, draw_title};
 use mite_ui::widgets::history::smooth_path;
-use mite_ui::widgets::{Footer, FooterDial, FooterToggle, Help, Knob, KnobKind, ToggleGlyph};
+use mite_ui::widgets::{InOut, Footer, FooterDial, FooterToggle, Help, Knob, KnobKind, ToggleGlyph};
 use mite_ui::{write_if_changed, Align, DrawCx, MouseButton, ParamHost, RecordingHost, TextStyle, UiEvent, View};
 
 use crate::params::*;
@@ -60,7 +60,7 @@ const DIAL_D: f64 = 56.0;
 
 const WELLS: [f64; 2] = [1206.0, 1238.0];
 const METER_TOP: f64 = DISPLAY_TOP + 20.0;
-const METER_BOTTOM: f64 = DISPLAY_TOP + 592.0;
+const METER_BOTTOM: f64 = DISPLAY_TOP + 578.0;
 const METER_RANGE: f64 = 60.0;
 const SILENT: f32 = -150.0;
 
@@ -175,6 +175,7 @@ pub struct DenoiseView {
     drag: Option<(Grip, Point, f32)>,
     /// IN and OUT as drawn.
     meters: [f32; 2],
+    levels: InOut,
 }
 
 impl DenoiseView {
@@ -208,7 +209,7 @@ impl DenoiseView {
             })
             .collect();
         Self {
-            session: Session::new(SessionConfig { plugin: PLUGIN, factory: FACTORY, sound_ids: preset_ids(), snapshot_ids: preset_ids() }, shared.snapshots.clone(), shared.preset.clone()),
+            session: Session::new(SessionConfig { plugin: PLUGIN, factory: FACTORY, sound_ids: preset_ids(), snapshot_ids: preset_ids() }, shared.snapshots.clone(), shared.preset.clone()).with_layout(HeaderLayout::shifted(14.0)),
             footer,
             knobs,
             curves: Curves::new(),
@@ -220,6 +221,7 @@ impl DenoiseView {
             hot: None,
             drag: None,
             meters: [SILENT, SILENT],
+            levels: InOut::default(),
             shared,
         }
     }
@@ -482,9 +484,7 @@ impl DenoiseView {
                 cx.scene.stroke(&seg, Affine::IDENTITY, color, None, &line);
             }
         }
-        for (x, t) in [(WELLS[0], "IN"), (WELLS[1], "OUT")] {
-            cx.text.draw(cx.scene, t, x + 10.0, DISPLAY_TOP + 596.0, TextStyle::LABEL.sized(9.0), theme.text_lo, Align::Center);
-        }
+        self.levels.draw(cx, [WELLS[0] + 10.0, WELLS[1] + 10.0], METER_BOTTOM + 4.0);
     }
 
     // ---- help -------------------------------------------------------------------------------
@@ -719,6 +719,7 @@ impl View for DenoiseView {
             *m = if t > *m { t } else { (*m - fall_db).max(t).max(SILENT) };
         }
         let _ = host;
-        fresh || moved || busy || self.learning() || self.meters.iter().any(|&m| m > SILENT + 1.0)
+        let figures = self.levels.follow(self.meters[0], self.meters[1], dt as f32);
+        figures || fresh || moved || busy || self.learning() || self.meters.iter().any(|&m| m > SILENT + 1.0)
     }
 }

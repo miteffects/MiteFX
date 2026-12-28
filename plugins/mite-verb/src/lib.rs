@@ -1,7 +1,7 @@
 //! Mite Verb: an algorithmic reverb (BLUEPRINT §6.5, docs/design/verb-brief.md) with a free decay
 //! EQ (decay time per frequency), a free tone EQ, freeze and ducking.
 //!
-//! The plugin itself: everything else is in `mite_verb_core` (also what Mite Rig embeds).
+//! The plugin itself: everything else is in `mite_verb_core` (also what a host that embeds it links).
 
 use std::sync::Arc;
 use nih_plug::prelude::*;
@@ -44,6 +44,7 @@ impl Plugin for MiteVerb {
 
     fn filter_state(state: &mut PluginState) {
         mite_plugin::state::migrate(state, params::STATE_VERSION, &[migrate::v1_to_v2, migrate::v2_to_v3, migrate::v3_to_v4, migrate::v4_to_v5, migrate::v5_to_v6, migrate::v6_to_v7, migrate::v7_to_v8]);
+        mite_plugin::state::keep_in_range("Mite Verb", state);
     }
 
     fn params(&self) -> Arc<dyn Params> {

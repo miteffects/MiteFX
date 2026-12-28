@@ -76,6 +76,25 @@ pub struct Typesetter {
     fonts: FontContext,
     layouts: LayoutContext<()>,
     cache: HashMap<ShapeKey, Shaped>,
+    /// What was drawn since it was last taken, for the editor gates (`None`: not recorded).
+    pub(crate) record: Option<Record>,
+}
+
+/// One text as drawn: where its ink can be (capitals and digits, baseline to cap height).
+#[derive(Debug, Clone)]
+pub struct DrawnText {
+    pub text: String,
+    pub ink: vello::kurbo::Rect,
+    pub size: f32,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Record {
+    pub texts: Vec<DrawnText>,
+    /// The dials' faces (centre, radius).
+    pub dials: Vec<(vello::kurbo::Point, f64)>,
+    /// The help strip's line.
+    pub help: Option<String>,
 }
 
 /// Distinct strings kept before the cache is cleared (readouts churn while dragging).
@@ -91,7 +110,7 @@ impl Typesetter {
     pub fn new() -> Self {
         let mut fonts = FontContext::new();
         fonts.collection.register_fonts(Blob::new(Arc::new(MANROPE)), None);
-        Self { fonts, layouts: LayoutContext::new(), cache: HashMap::new() }
+        Self { fonts, layouts: LayoutContext::new(), cache: HashMap::new(), record: None }
     }
 
     /// Draws `text` with its baseline-box top-left (or top-centre / top-right) at `(x, y)` in
@@ -113,6 +132,7 @@ impl Typesetter {
             Align::Center => -f64::from(shaped.width) / 2.0,
             Align::Right => -f64::from(shaped.width),
         };
+        let width = shaped.width;
         let origin = Affine::translate((x + dx, y));
         for run in &shaped.runs {
             scene
@@ -124,7 +144,12 @@ impl Typesetter {
                 .hint(false)
                 .draw(Fill::NonZero, run.glyphs.iter().copied());
         }
-        shaped.width
+        if let Some(r) = &mut self.record {
+            let size = f64::from(style.size);
+            let ink = vello::kurbo::Rect::new(x + dx, y + 0.35 * size, x + dx + f64::from(width), y + 1.07 * size);
+            r.texts.push(DrawnText { text: text.to_owned(), ink, size: style.size });
+        }
+        width
     }
 
     /// The advance width `text` would take in `style`, without drawing it.

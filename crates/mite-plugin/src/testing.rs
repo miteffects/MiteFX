@@ -126,6 +126,27 @@ impl ClapInstance {
         unsafe { (ext.get_value.expect("get_value"))(self.plugin, id, &mut v) }.then_some(v)
     }
 
+    /// `value` as the plugin writes it for a host's parameter display.
+    pub fn value_to_text(&self, id: u32, value: f64) -> Option<String> {
+        let ext = self.extension::<clap_plugin_params>(CLAP_EXT_PARAMS)?;
+        let mut buffer = [0 as c_char; 256];
+        // SAFETY: a zeroed buffer of the size given, which the plugin fills with a C string.
+        unsafe {
+            (ext.value_to_text.expect("value_to_text"))(self.plugin, id, value, buffer.as_mut_ptr(), buffer.len() as u32)
+                .then(|| CStr::from_ptr(buffer.as_ptr()).to_string_lossy().into_owned())
+        }
+    }
+
+    /// What the plugin makes of `text` typed into a host's parameter field (CLAP units); `None`
+    /// if it refuses it.
+    pub fn text_to_value(&self, id: u32, text: &str) -> Option<f64> {
+        let ext = self.extension::<clap_plugin_params>(CLAP_EXT_PARAMS)?;
+        let text = CString::new(text).ok()?;
+        let mut v = 0.0;
+        // SAFETY: a C string and an out value that outlive the call.
+        unsafe { (ext.text_to_value.expect("text_to_value"))(self.plugin, id, text.as_ptr(), &mut v) }.then_some(v)
+    }
+
     /// The channel counts of the input (or output) ports, in order.
     pub fn ports(&self, input: bool) -> Vec<u32> {
         let Some(ext) = self.extension::<clap_plugin_audio_ports>(CLAP_EXT_AUDIO_PORTS) else { return vec![2] };

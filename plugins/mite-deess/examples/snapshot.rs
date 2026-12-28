@@ -39,6 +39,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     shared.sample_rate.store(fs as f32);
     let s = settings(&host);
     let mut engine = DeEssEngine::new(fs as f32, &s, out_gain(&host));
+    shared.latency.store(engine.latency() as f32);
     // Stop inside a sibilant of a loud phrase, so the reduction shows.
     let x = voice::voice(6.33, fs);
     for block in x.chunks(480) {

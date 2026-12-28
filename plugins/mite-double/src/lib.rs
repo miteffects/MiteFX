@@ -3,7 +3,7 @@
 //! louder or softer, brighter or duller, differently every note (`mite_dsp::doubler`); the source
 //! and each double placed in stereo.
 //!
-//! The plugin itself: everything else is in `mite_double_core` (also what Mite Rig embeds).
+//! The plugin itself: everything else is in `mite_double_core` (also what a host that embeds it links).
 
 use std::sync::Arc;
 use nih_plug::prelude::*;
@@ -47,6 +47,7 @@ impl Plugin for MiteDouble {
 
     fn filter_state(state: &mut PluginState) {
         mite_plugin::state::migrate(state, params::STATE_VERSION, &[]);
+        mite_plugin::state::keep_in_range("Mite Double", state);
     }
 
     fn params(&self) -> Arc<dyn Params> {

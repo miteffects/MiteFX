@@ -1,7 +1,7 @@
 //! Mite Mod (docs/design/mod-brief.md): chorus, ensemble, flanger (through zero too), phaser and
 //! vibrato, a rotary speaker and a micro pitch shifter in one plugin, on one smooth LFO (`mite_dsp::modulation`), each mode with its own view.
 //!
-//! The plugin itself: everything else is in `mite_mod_core` (also what Mite Rig embeds).
+//! The plugin itself: everything else is in `mite_mod_core` (also what a host that embeds it links).
 
 use std::sync::Arc;
 use mite_dsp::modulation::Transport;
@@ -48,6 +48,7 @@ impl Plugin for MiteMod {
 
     fn filter_state(state: &mut PluginState) {
         mite_plugin::state::migrate(state, params::STATE_VERSION, &[migrate::v1_to_v2, migrate::v2_to_v3, migrate::v3_to_v4]);
+        mite_plugin::state::keep_in_range("Mite Mod", state);
     }
 
     fn params(&self) -> Arc<dyn Params> {

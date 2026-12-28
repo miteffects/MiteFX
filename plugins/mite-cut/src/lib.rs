@@ -54,6 +54,7 @@ impl Plugin for MiteCut {
 
     fn filter_state(state: &mut PluginState) {
         mite_plugin::state::migrate(state, params::STATE_VERSION, &[]);
+        mite_plugin::state::keep_in_range("Mite Cut", state);
     }
 
     fn params(&self) -> Arc<dyn Params> {

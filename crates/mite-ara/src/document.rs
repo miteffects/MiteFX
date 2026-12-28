@@ -393,7 +393,7 @@ impl Document {
         let job = Arc::new(ReadJob { reader: reader as usize, cancel: AtomicBool::new(false), done: AtomicBool::new(false), busy: Mutex::new(()) });
         self.reads.lock().unwrap_or_else(|e| e.into_inner()).insert(id, job.clone());
         let doc = Arc::clone(self);
-        let _ = std::thread::Builder::new().name("mite-ara-reader".into()).spawn(move || {
+        mite_core::background::spawn("mite-ara-reader", move || {
             let mut mono = vec![0.0f32; count as usize];
             let mut side = if channels == 2 { vec![0.0f32; count as usize] } else { Vec::new() };
             let mut bufs: Vec<Vec<f32>> = vec![vec![0.0f32; READ_CHUNK as usize]; channels];

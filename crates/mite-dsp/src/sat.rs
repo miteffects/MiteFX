@@ -1311,8 +1311,14 @@ impl BandCore {
     }
 
     fn clear(&mut self) {
-        self.os.reset();
         self.dry_os.reset();
+        self.rest();
+    }
+
+    /// The curve's path from rest, while the dry one plays on (a band just bypassed is still
+    /// heard through it: cleared too, the sound dropped out at the end of the bypass fade).
+    fn rest(&mut self) {
+        self.os.reset();
         self.env = [[0.0; 2]; 2];
         self.magnet = [[Magnet::default(); 2]; 2];
         self.tone = [0.0; 2];
@@ -2218,7 +2224,7 @@ impl Saturator {
                 let core = &mut self.cores[ci];
                 let band = &mut core.bands[b];
                 if !engaged && !band.idle {
-                    band.clear();
+                    band.rest();
                 }
                 let mut peak_in = 0.0f32;
                 let mut peak_out = 0.0f32;

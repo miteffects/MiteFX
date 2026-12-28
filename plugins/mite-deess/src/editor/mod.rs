@@ -261,9 +261,7 @@ impl DeEssView {
     }
 
     fn gesture(host: &dyn ParamHost, id: &str, v: f32) {
-        host.begin_gesture(id);
         write_if_changed(host, id, host.normalize(id, v));
-        host.end_gesture(id);
     }
 
     fn fs(&self) -> f32 {
@@ -809,6 +807,7 @@ impl View for DeEssView {
         self.draw_meters(cx);
         self.help_text(cx.host).draw(cx, Rect::new(0.0, HELP_TOP, VIEW_W, FOOTER_TOP));
         self.footer.draw_frame(cx);
+        self.footer.draw_latency(cx, 24.0, f64::from(self.shared.latency.load() / self.fs()) * 1000.0);
         self.footer.draw_controls(cx);
         self.gauge.draw_menu(cx);
         self.session.draw_menu(cx);

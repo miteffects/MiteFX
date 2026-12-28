@@ -1,40 +1,71 @@
 name: Release
 
-# Every push to main builds every plugin on Windows, macOS (universal) and Linux and replaces the
-# downloads of the current version's release (v + workspace version in Cargo.toml; the tag moves
-# to the new commit). A newer push cancels a build still running. Bump the workspace version to
-# start a new release. The website links to releases/latest/download/.
+# Builds the downloads, only when asked for, on the platforms chosen: Actions → Release → Run
+# workflow, or `gh workflow run release.yml -f windows=true -f macos=false -f linux=true`.
+# A platform left out keeps the download it has. With `publish` off the files are only attached to
+# the run. The files go to the current version's release (v + workspace version in Cargo.toml; the
+# tag moves to this commit); bump the workspace version to start a new release. The website links
+# to releases/latest/download/.
 
 on:
-  push:
-    branches: [main]
-    paths-ignore: ["site/**", "docs/**", "**.md", ".github/workflows/pages.yml", ".github/workflows/ci.yml"]
   workflow_dispatch:
+    inputs:
+      windows:
+        description: Windows
+        type: boolean
+        default: true
+      macos:
+        description: macOS (GitHub often has no machine for it)
+        type: boolean
+        default: true
+      linux:
+        description: Linux
+        type: boolean
+        default: true
+      publish:
+        description: Replace the public downloads (off = only build)
+        type: boolean
+        default: true
 
 permissions:
   contents: write
 
 concurrency:
   group: release
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
-  PACKAGES: -p mite_gain -p mite_eq -p mite_comp -p mite_shape -p mite_sat -p mite_limit -p mite_gate -p mite_multiband -p mite_verb -p mite_delay -p mite_tuner -p mite_double -p mite_deess -p mite_denoise -p mite_analyzer -p mite_rig -p mite_mod -p mite_pitch -p mite_tape
+  PACKAGES: -p mite_gain -p mite_eq -p mite_comp -p mite_shape -p mite_sat -p mite_limit -p mite_gate -p mite_multiband -p mite_verb -p mite_delay -p mite_tuner -p mite_double -p mite_deess -p mite_denoise -p mite_analyzer -p mite_mod -p mite_pitch -p mite_tape
 
 jobs:
+  platforms:
+    name: Choose the platforms
+    runs-on: ubuntu-24.04
+    outputs:
+      include: ${{ steps.pick.outputs.include }}
+    steps:
+      - id: pick
+        env:
+          WINDOWS: ${{ inputs.windows }}
+          MACOS: ${{ inputs.macos }}
+          LINUX: ${{ inputs.linux }}
+        run: |
+          list=""
+          add() { list="$list${list:+,}{\"os\":\"$1\",\"platform\":\"$2\"}"; }
+          if [ "$WINDOWS" = true ]; then add windows-latest Windows; fi
+          if [ "$MACOS" = true ]; then add macos-latest macOS; fi
+          if [ "$LINUX" = true ]; then add ubuntu-24.04 Linux; fi
+          [ -n "$list" ] || { echo "no platform chosen"; exit 1; }
+          echo "include=[$list]" | tee -a "$GITHUB_OUTPUT"
+
   build:
     name: Build (${{ matrix.platform }})
+    needs: platforms
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: windows-latest
-            platform: Windows
-          - os: macos-latest
-            platform: macOS
-          - os: ubuntu-24.04
-            platform: Linux
+        include: ${{ fromJSON(needs.platforms.outputs.include) }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -131,8 +162,8 @@ jobs:
           Depends: libc6, libx11-6, libx11-xcb1, libxcb1, libxcursor1, libgl1
           Recommends: libvulkan1
           Description: free, open-source audio plugins (VST3 and CLAP)
-           Nineteen plugins for mixing, mastering and guitar: EQ, compressors, limiter,
-           saturation, tape, reverb, delay, pitch editor, tuner, analyzer and a guitar rig.
+           Eighteen plugins for mixing and mastering: EQ, compressors, limiter,
+           saturation, tape, reverb, delay, pitch editor, tuner and analyzer.
           CONTROL
           sed -i 's/^          //' "$root/DEBIAN/control"
           dpkg-deb -Zxz -z9 --root-owner-group --build "$root" MiteFX-Linux.deb
@@ -149,8 +180,8 @@ jobs:
     name: Publish the release
     needs: build
     # Publish what built: a platform GitHub had no machine for (macOS runners queue for long)
-    # keeps its previous download. A newer push cancels the run, and then nothing is published.
-    if: ${{ !cancelled() }}
+    # keeps its previous download.
+    if: ${{ !cancelled() && inputs.publish }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -171,8 +202,38 @@ jobs:
           if gh release view "$TAG" > /dev/null 2>&1; then
             # Formats no longer built (the zips, the .tar.gz) leave the release.
             for old in MiteFX-Windows.zip MiteFX-macOS.zip MiteFX-Linux.tar.gz; do gh release delete-asset "$TAG" "$old" -y 2>/dev/null || true; done
-            gh release upload "$TAG" MiteFX-* --clobber
+            # Uploaded under another name, then swapped in: `--clobber` deletes the old file before
+            # it uploads, and a download meanwhile was a 404.
+            for f in MiteFX-*; do
+              mv "$f" "new-$f"
+              gh release upload "$TAG" "new-$f" --clobber
+            done
+            assets="repos/$GITHUB_REPOSITORY/releases/assets"
+            for n in new-MiteFX-*; do
+              f="${n#new-}"
+              id() { gh release view "$TAG" --json assets -q ".assets[]|select(.name==\"$1\")|.apiUrl" | sed 's|.*/||'; }
+              new="$(id "$n")"; old="$(id "$f")"
+              [ -n "$new" ] || { echo "$n did not upload"; exit 1; }
+              [ -z "$old" ] || gh api -X DELETE "$assets/$old"
+              gh api -X PATCH "$assets/$new" -f name="$f" > /dev/null
+            done
             gh release edit "$TAG" --notes-file packaging/RELEASE_NOTES.md
           else
-            gh release create "$TAG" MiteFX-* --title "MiteFX $TAG" --target "$GITHUB_SHA" --notes-file packaging/RELEASE_NOTES.md
+            gh release create "$TAG" MiteFX-* --title "MiteFX $TAG" --target "$GITHUB_SHA" --latest=false --notes-file packaging/RELEASE_NOTES.md
           fi
+          # The website serves the latest release: this one, once it has every file the site links to.
+          have="$(gh release view "$TAG" --json assets -q '.assets[].name')"
+          missing=""
+          for f in $(grep -o 'releases/latest/download/[^"]*' site/index.html | sed 's|.*/||' | sort -u); do
+            grep -qxF "$f" <<< "$have" || missing="$missing $f"
+          done
+          if [ -z "$missing" ]; then gh release edit "$TAG" --latest
+          else echo "::warning::$TAG is not the latest release yet, it lacks:$missing"; fi
+      - name: Every download of the website is there
+        run: |
+          bad=0
+          for f in $(grep -o 'releases/latest/download/[^"]*' site/index.html | sed 's|.*/||' | sort -u); do
+            code="$(curl -sIL --retry 5 --retry-all-errors -o /dev/null -w '%{http_code}' "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/$f")"
+            echo "$code $f"; [ "$code" = 200 ] || bad=1
+          done
+          exit $bad

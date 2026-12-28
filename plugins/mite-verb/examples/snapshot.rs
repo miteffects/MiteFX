@@ -46,6 +46,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             host.set_plain(id, v);
         }
     }
+    if v("hall") {
+        host.set_plain("reverb_type", 1.0);
+    }
     if v("cuts") {
         // A decay low cut at 150 Hz (24 dB/oct) and high cut at 6 kHz (12 dB/oct).
         for (id, v) in [("d1_on", 1.0), ("d1_type", 4.0), ("d1_freq", 150.0), ("d1_slope", 3.0), ("d2_on", 1.0), ("d2_type", 5.0), ("d2_freq", 6000.0), ("d2_slope", 1.0)] {
