@@ -38,6 +38,12 @@ pub const BYPASS: BoolSpec = BoolSpec { id: "bypass", name: "Bypass", default: f
 /// User, 2026-11-26: "tape doesnt have auto gain". Since 2026-12-19 Saturn 2's law: a fixed
 /// makeup from the settings (`dsp::auto_makeup_db`), the same on every playback.
 pub const AUTO_GAIN: BoolSpec = BoolSpec { id: "auto_gain", name: "Auto Gain", default: true };
+/// Session field: the measured auto gain and the sound it was measured on, once there is one.
+pub const AUTO_GAIN_KEY: &str = "auto_gain";
+/// Whether moving the parameter `id` asks for the auto gain again.
+pub fn auto_gain_matters(id: &str) -> bool {
+    !matches!(id, "mix" | "out_gain" | "bypass" | "wow" | "flutter" | "hiss")
+}
 
 const CONTINUOUS: [ParamSpec; 7] = [LEVEL, BIAS, WOW, FLUTTER, HISS, MIX, OUT_GAIN];
 
@@ -140,6 +146,8 @@ pub struct TapeParams {
     pub auto_gain: BoolParam,
     pub snapshots: std::sync::Arc<Snapshots>,
     pub preset: std::sync::Arc<CurrentPreset>,
+    /// The measured auto gain (a session field, `auto_gain`, once there is one).
+    pub auto: std::sync::Arc<mite_dsp::auto_gain::AutoGain>,
 }
 
 impl Default for TapeParams {
@@ -160,6 +168,7 @@ impl Default for TapeParams {
             auto_gain: bool_param(&AUTO_GAIN, AUTO_GAIN.name.to_owned()),
             snapshots: std::sync::Arc::new(Snapshots::new()),
             preset: std::sync::Arc::new(CurrentPreset::default()),
+            auto: std::sync::Arc::default(),
         }
     }
 }
@@ -192,11 +201,16 @@ impl TapeParams {
 unsafe impl Params for TapeParams {
     fn serialize_fields(&self) -> std::collections::BTreeMap<String, String> {
         let live = mite_plugin::state::live_values(self, &sound_ids());
-        mite_plugin::state::session_fields(STATE_VERSION, &self.snapshots, &self.preset, live)
+        let mut fields = mite_plugin::state::session_fields(STATE_VERSION, &self.snapshots, &self.preset, live);
+        if let Some(text) = self.auto.save() {
+            fields.insert(AUTO_GAIN_KEY.to_owned(), text);
+        }
+        fields
     }
 
     fn deserialize_fields(&self, serialized: &std::collections::BTreeMap<String, String>) {
         mite_plugin::state::load_session_fields(serialized, &self.snapshots, &self.preset);
+        self.auto.load(serialized.get(AUTO_GAIN_KEY).map(String::as_str));
     }
 
     fn param_map(&self) -> Vec<(String, ParamPtr, String)> {

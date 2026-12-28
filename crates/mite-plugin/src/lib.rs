@@ -6,6 +6,7 @@
 //! shells in `plugins/*`.
 
 mod editor;
+pub mod auto_gain_checks;
 pub mod gates;
 pub mod matrix;
 mod params;

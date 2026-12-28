@@ -12,6 +12,7 @@
 //! region above it up to the next crossover; band slot 0 is always the lowest region. The editor
 //! numbers bands by frequency.
 
+use crate::auto_gain::{Measured, PARTS, Sample, whole};
 use crate::crossover::{Cross, Split};
 use crate::eq::{DEFAULT_TRANSIENT_MS, DEFAULT_TRANSITION, ShapeDetector};
 use crate::filter::{Coeffs, Tdf2};
@@ -126,6 +127,43 @@ impl Default for ShapeSettings {
 impl ShapeSettings {
     pub fn latency(&self, sample_rate: f32) -> usize {
         lookahead_samples(self.lookahead_ms, sample_rate)
+    }
+}
+
+impl Measured for ShapeSettings {
+    const FULL_RANGE: bool = true;
+
+    fn question(&self) -> Self {
+        let bands = std::array::from_fn(|b| BandShape { out_db: 0.0, mute: false, solo: false, ..self.bands[b] });
+        Self { bands, listen: false, ..*self }
+    }
+
+    /// How much a shaper changes the loudness depends on the material alone: no guess.
+    fn law_db(&self) -> [f32; PARTS] {
+        [0.0; PARTS]
+    }
+
+    fn makeup_db(&self, sound: &Sample) -> [Option<f32>; PARTS] {
+        let s = self.question();
+        let mut shaper = Shaper::new(sound.rate, &s);
+        shaper.prepare(sound.rate, &s);
+        shaper.reset(&s);
+        let mut dry = [vec![0.0; 512], vec![0.0; 512]];
+        let out = sound.play(|x, _| {
+            for at in (0..x[0].len()).step_by(256) {
+                let end = (at + 256).min(x[0].len());
+                let [a, b] = &mut dry;
+                let mut dry: [&mut [f32]; 2] = [&mut a[..end - at], &mut b[..end - at]];
+                let n = x.len();
+                let mut parts = x.iter_mut().map(|c| &mut c[at..end]);
+                match (parts.next(), parts.next()) {
+                    (Some(l), Some(r)) => { shaper.process(&mut [l, r], &mut dry, &s); }
+                    (Some(m), None) => { shaper.process(&mut [m], &mut dry[..n], &s); }
+                    _ => {}
+                }
+            }
+        });
+        whole(sound.lost_db(&sound.main, &out, shaper.latency(&s)))
     }
 }
 

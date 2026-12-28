@@ -59,6 +59,12 @@ pub const MIX: ParamSpec = ParamSpec {
 
 /// Loudness-based gain compensation for the static curve.
 pub const AUTO_GAIN: BoolSpec = BoolSpec { id: "auto_gain", name: "Auto Gain", default: false };
+/// Session field: the measured auto gain and the sound it was measured on, once there is one.
+pub const AUTO_GAIN_KEY: &str = "auto_gain";
+/// Whether moving the parameter `id` asks for the auto gain again.
+pub fn auto_gain_matters(id: &str) -> bool {
+    !matches!(id, "mix" | "out_pan" | "out_gain" | "delta" | "bypass" | "mode" | "lp_res") && !id.ends_with("_solo")
+}
 /// Listen to what the EQ changes (wet minus dry) instead of the result.
 pub const DELTA: BoolSpec = BoolSpec { id: "delta", name: "Delta", default: false };
 /// The whole plugin, latency kept (the host's bypass maps here).
@@ -480,6 +486,8 @@ pub struct EqParams {
     /// through `serialize_fields`).
     pub snapshots: std::sync::Arc<mite_core::snapshots::Snapshots>,
     pub preset: std::sync::Arc<mite_core::presets::CurrentPreset>,
+    /// The measured auto gain (a session field, `auto_gain`, once there is one).
+    pub auto: std::sync::Arc<mite_dsp::auto_gain::AutoGain>,
     /// The display's dB range picked by hand (0: Auto), saved with the state.
     pub display_range: std::sync::Arc<mite_core::AtomicF32>,
     /// Whether the masking regions are shown (off by default; saved with the state).
@@ -505,6 +513,7 @@ impl Default for EqParams {
             bypass: bool_param(&BYPASS, BYPASS.name.to_owned()),
             snapshots: std::sync::Arc::new(mite_core::snapshots::Snapshots::new()),
             preset: std::sync::Arc::new(mite_core::presets::CurrentPreset::default()),
+            auto: std::sync::Arc::default(),
             display_range: std::sync::Arc::new(mite_core::AtomicF32::new(0.0)),
             show_masking: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             focus_mode: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -525,6 +534,9 @@ unsafe impl Params for EqParams {
     fn serialize_fields(&self) -> std::collections::BTreeMap<String, String> {
         let live = mite_plugin::state::live_values(self, &snapshot_ids());
         let mut fields = mite_plugin::state::session_fields(STATE_VERSION, &self.snapshots, &self.preset, live);
+        if let Some(text) = self.auto.save() {
+            fields.insert(AUTO_GAIN_KEY.to_owned(), text);
+        }
         mite_plugin::state::add_display_range(&mut fields, self.display_range.load());
         if self.show_masking.load(std::sync::atomic::Ordering::Relaxed) {
             fields.insert(MASKING_KEY.to_owned(), "1".to_owned());
@@ -537,6 +549,7 @@ unsafe impl Params for EqParams {
 
     fn deserialize_fields(&self, serialized: &std::collections::BTreeMap<String, String>) {
         mite_plugin::state::load_session_fields(serialized, &self.snapshots, &self.preset);
+        self.auto.load(serialized.get(AUTO_GAIN_KEY).map(String::as_str));
         self.display_range.store(mite_plugin::state::display_range(serialized));
         self.show_masking.store(serialized.get(MASKING_KEY).is_some_and(|v| v == "1"), std::sync::atomic::Ordering::Relaxed);
         self.focus_mode.store(serialized.get(FOCUS_KEY).is_some_and(|v| v == "1"), std::sync::atomic::Ordering::Relaxed);

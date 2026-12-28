@@ -18,11 +18,16 @@ fn engine_process_never_allocates() {
     let history = HistoryTap::new(1024);
     let spectrum = SpectrumTap::new(8192);
     let mut engine = SatEngine::new(sr, 2, &s);
+    let auto = std::sync::Arc::new(mite_dsp::auto_gain::AutoGain::default());
+    engine.measure_auto(auto.clone());
     let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
     let mut runner = MatrixRunner::default();
     runner.prepare(sr, 256);
     let tap = MatrixTap::new();
     for i in 0..2400 {
+        if i % 25 == 0 {
+            auto.touch();
+        }
         // Everything switching all along: bands made and removed, models, drive to and from 0
         // (bands waking up), bypass, solo and mute, oversampling, Linear Phase (its kernels swapped
         // in and handed back as the crossovers move), auto gain and the output stage.
@@ -56,6 +61,7 @@ fn engine_process_never_allocates() {
             *b = -x * 0.7;
         }
         let block = if i % 3 == 0 { 256 } else { 100 };
+        process_wrapper(|| engine.follow_auto(&mut [&mut l[..block], &mut r[..block]], &s));
         // Through the matrix, routed half the time (a drive, a crossover, the output).
         let mut ms = MatrixSettings::default();
         if (i / 70) % 2 == 1 {

@@ -45,6 +45,12 @@ pub const PHASE: ChoiceSpec = ChoiceSpec { id: "phase", name: "Phase", choices: 
 /// Each band gives back what its drive takes from a −14 dBFS sine (Saturn 2's static law, since
 /// 2026-12-19; `mite_dsp::sat::AUTO_REF_DB`): from the settings alone, no meters.
 pub const AUTO_GAIN: BoolSpec = BoolSpec { id: "auto_gain", name: "Auto Gain", default: true };
+/// Session field: the measured auto gain and the sound it was measured on, once there is one.
+pub const AUTO_GAIN_KEY: &str = "auto_gain";
+/// Whether moving the parameter `id` asks for the auto gain again.
+pub fn auto_gain_matters(id: &str) -> bool {
+    !matches!(id, "mix" | "out_pan" | "out_gain" | "delta" | "bypass" | "oversampling" | "phase") && !(id.starts_with('b') && ["_out", "_lr", "_ms", "_mute", "_solo"].iter().any(|e| id.ends_with(e))) && !id.starts_with('m')
+}
 pub const MIX: ParamSpec = spec("mix", "Mix", "%", 0.0, 100.0, 100.0, ParamScale::Linear, 0, (5.0, 1.0), ParamDisplay::Number);
 pub const OUT_PAN: ParamSpec = spec("out_pan", "Output Pan", "%", -100.0, 100.0, 0.0, ParamScale::Linear, 0, (5.0, 1.0), ParamDisplay::Number);
 pub const OUT_GAIN: ParamSpec = spec("out_gain", "Output", "dB", -24.0, 24.0, 0.0, ParamScale::Linear, 1, (0.5, 0.1), ParamDisplay::Number);
@@ -493,6 +499,8 @@ pub struct SatParams {
     /// `serialize_fields`).
     pub snapshots: std::sync::Arc<Snapshots>,
     pub preset: std::sync::Arc<CurrentPreset>,
+    /// The measured auto gain (a session field, `auto_gain`, once there is one).
+    pub auto: std::sync::Arc<mite_dsp::auto_gain::AutoGain>,
 }
 
 impl Default for SatParams {
@@ -516,6 +524,7 @@ impl Default for SatParams {
             matrix: mite_plugin::matrix::MatrixParams::new(&M_DST, true),
             snapshots: std::sync::Arc::new(Snapshots::new()),
             preset: std::sync::Arc::new(CurrentPreset::default()),
+            auto: std::sync::Arc::default(),
         }
     }
 }
@@ -526,6 +535,7 @@ impl SatParams {
             crossovers: std::array::from_fn(|k| self.crossovers[k].on.value().then(|| self.crossovers[k].freq.value())),
             bands: std::array::from_fn(|b| self.bands[b].sat()),
             auto_gain: self.auto_gain.value(),
+            auto_offset_db: [0.0; BANDS],
         }
     }
 
@@ -544,11 +554,16 @@ impl SatParams {
 unsafe impl Params for SatParams {
     fn serialize_fields(&self) -> std::collections::BTreeMap<String, String> {
         let live = mite_plugin::state::live_values(self, &sound_ids());
-        mite_plugin::state::session_fields(STATE_VERSION, &self.snapshots, &self.preset, live)
+        let mut fields = mite_plugin::state::session_fields(STATE_VERSION, &self.snapshots, &self.preset, live);
+        if let Some(text) = self.auto.save() {
+            fields.insert(AUTO_GAIN_KEY.to_owned(), text);
+        }
+        fields
     }
 
     fn deserialize_fields(&self, serialized: &std::collections::BTreeMap<String, String>) {
         mite_plugin::state::load_session_fields(serialized, &self.snapshots, &self.preset);
+        self.auto.load(serialized.get(AUTO_GAIN_KEY).map(String::as_str));
     }
 
     fn param_map(&self) -> Vec<(String, ParamPtr, String)> {

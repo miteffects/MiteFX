@@ -5,7 +5,7 @@ floor | dBFS | -80 | -20 | -60 | Linear
 det_hp | Hz | 20 | 2000 | 20 | Log
 det_lp | Hz | 200 | 20000 | 20000 | Log
 listen | bool | false
-auto_gain | bool | false
+auto_gain | bool | true
 clip | bool | false
 clip_ceil | dB | -12 | 0 | -1 | Linear
 clip_soft | % | 0 | 100 | 40 | Linear

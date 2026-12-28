@@ -58,6 +58,12 @@ pub trait Measured: Copy + PartialEq + Send + 'static {
     /// The gain that makes `sound` as loud after these settings as before, dB, without any auto
     /// gain in it. None where the sound says nothing (the law stands).
     fn makeup_db(&self, sound: &Sample) -> [Option<f32>; PARTS];
+
+    /// What the measurement corrects in the law, dB.
+    fn offsets_db(&self, sound: &Sample) -> [f32; PARTS] {
+        let (exact, law) = (self.makeup_db(sound), self.law_db());
+        std::array::from_fn(|k| exact[k].map_or(0.0, |db| db - law[k]))
+    }
 }
 
 /// One makeup, for a processor without bands.
@@ -170,6 +176,12 @@ pub struct Sample {
 }
 
 impl Sample {
+    /// From sound given directly (tests, reports): left, right and the key, at `rate`.
+    pub fn of(main: [&[f32]; 2], key: Option<[&[f32]; 2]>, rate: f32, full_range: bool) -> Self {
+        let [k, l] = key.map_or_else(|| [vec![0.0; main[0].len()], vec![0.0; main[0].len()]], |k| k.map(<[f32]>::to_vec));
+        Self::new(&[main[0].to_vec(), main[1].to_vec(), k, l], rate, full_range)
+    }
+
     fn new(sound: &[Vec<f32>; CHANNELS], rate: f32, full_range: bool) -> Self {
         let factor = ((rate / if full_range { 2.0 * SAMPLE_RATE } else { SAMPLE_RATE }).floor() as usize).max(1);
         let pack = |x: Vec<f32>| pack(&if full_range { emphasis(&x) } else { x });
@@ -498,11 +510,7 @@ fn work<S: Measured>(shared: &AutoGain, mut requests: RequestReader<S>, stop: &A
     let mut moved: Option<Instant> = None;
     let answer = |s: &S, loads: u32| {
         let sample = lock(&shared.sample).clone();
-        let law = s.law_db();
-        let db = sample.map_or([0.0; PARTS], |x| {
-            let exact = s.makeup_db(&x);
-            std::array::from_fn(|k| exact[k].map_or(0.0, |db| db - law[k]))
-        });
+        let db = sample.map_or([0.0; PARTS], |x| s.offsets_db(&x));
         // Not over a state loaded meanwhile (its own correction is already there).
         if shared.loads.load(Ordering::Acquire) == loads {
             shared.set_offsets(db);

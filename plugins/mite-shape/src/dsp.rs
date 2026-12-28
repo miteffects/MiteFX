@@ -15,6 +15,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use mite_core::{request_line, Handover, HistoryTap, RequestReader, RequestWriter, SpectrumTap};
+use mite_dsp::auto_gain::{AutoGain, AutoLink};
 use mite_dsp::conv::{Convolver, KernelLayout, KernelSet};
 use mite_dsp::output::{balance, DryDelay};
 use mite_dsp::oversample::Oversampler;
@@ -138,15 +139,23 @@ pub struct Output {
     /// The bands split by linear-phase kernels (no phase turn at the crossovers, 90.7 ms of
     /// latency) rather than LR4 crossovers.
     pub linear: bool,
+    /// As loud after the shaping as before (ahead of the clip stage, so its ceiling holds).
+    pub auto_gain: bool,
 }
 
 impl Default for Output {
     fn default() -> Self {
-        Self { mix: 1.0, delta: false, bypass: false, gain_db: 0.0, pan: 0.0, clip: false, ceiling_db: -1.0, softness: 0.4, linear: false }
+        Self { mix: 1.0, delta: false, bypass: false, gain_db: 0.0, pan: 0.0, clip: false, ceiling_db: -1.0, softness: 0.4, linear: false, auto_gain: false }
     }
 }
 
+/// The auto gain's glide, ms (tens of dB at once, as Multiband's).
+const AUTO_GLIDE_MS: f32 = 60.0;
+
 pub struct ShapeEngine {
+    /// Auto gain measured on the sound itself; without it, the law from the settings.
+    auto_link: Option<AutoLink<ShapeSettings>>,
+    auto: LinearSmoother,
     sample_rate: f32,
     shaper: Shaper,
     dry: DryDelay,
@@ -206,6 +215,9 @@ impl ShapeEngine {
     /// Whether the host renders offline: then each Linear Phase design is waited for, so a
     /// render never plays the muted wait and comes out the same every time. Allocation-free.
     pub fn set_offline(&mut self, offline: bool) {
+        if let Some(a) = &mut self.auto_link {
+            a.set_offline(offline);
+        }
         self.requests.set_offline(offline && self.designer.is_some());
     }
 
@@ -219,6 +231,8 @@ impl ShapeEngine {
             std::thread::Builder::new().name("mite-shape-split".into()).spawn(move || run_designer(reader, kernels, stop)).ok()
         };
         let mut e = Self {
+            auto_link: None,
+            auto: LinearSmoother::new_s_curve(1.0),
             sample_rate,
             shaper: Shaper::new(sample_rate, s),
             dry: DryDelay::new(1, 1),
@@ -261,6 +275,10 @@ impl ShapeEngine {
     /// Sizes everything for `sample_rate`. Allocates.
     pub fn prepare(&mut self, sample_rate: f32, s: &ShapeSettings, out: &Output) {
         self.sample_rate = sample_rate;
+        if let Some(a) = &mut self.auto_link {
+            a.prepare(sample_rate);
+        }
+        self.auto.set_ramp(sample_rate, AUTO_GLIDE_MS);
         let max_latency = (MAX_LOOKAHEAD_MS * 0.001 * sample_rate).ceil() as usize + 1 + Oversampler::latency_for(CLIP_OVERSAMPLING) + linear_phase_latency(sample_rate);
         self.dry = DryDelay::new(max_latency, CHUNK);
         let req = SplitRequest::new(s.crossovers, sample_rate);
@@ -319,10 +337,21 @@ impl ShapeEngine {
         self.delta.reset(if out.delta { 1.0 } else { 0.0 });
         self.bypass.reset(if out.bypass { 1.0 } else { 0.0 });
         self.gain.reset(db_to_gain(out.gain_db));
+        self.auto.reset(self.auto_target(out));
         self.pan.reset(out.pan);
         self.dip.reset(1.0);
         self.slice_pos = 0;
         self.acc = empty_record();
+    }
+
+    /// Measures the auto gain on the sound from now on. Allocates, starts its worker.
+    pub fn measure_auto(&mut self, shared: Arc<AutoGain>) {
+        self.auto_link = Some(AutoLink::new(shared, self.sample_rate, &ShapeSettings::default()));
+    }
+
+    /// The auto gain in force, linear.
+    fn auto_target(&self, out: &Output) -> f32 {
+        if out.auto_gain { db_to_gain(self.auto_link.as_ref().map_or(0.0, AutoLink::offset_db)) } else { 1.0 }
     }
 
     /// The latency in force, samples: the lookahead, plus the clip stage's oversampling while it
@@ -450,6 +479,11 @@ impl ShapeEngine {
             return;
         }
         let len = channels.iter().map(|c| c.len()).min().unwrap_or(0);
+        if let Some(a) = &mut self.auto_link {
+            a.follow([&channels[0][..len], &channels[n_ch - 1][..len]], None, s);
+        }
+        // Listen hears the detector as it is.
+        self.auto.set_target(if self.listen { 1.0 } else { self.auto_target(out) });
         if let Some([input, _]) = spectra {
             push_mono(input, channels);
         }
@@ -554,11 +588,12 @@ impl ShapeEngine {
             for i in 0..n {
                 let (mix, delta, bypass) = (self.mix.next_value(), self.delta.next_value(), self.bypass.next_value());
                 let gain = self.gain.next_value() * self.dip.next_value();
+                let makeup = self.auto.next_value();
                 let (pl, pr) = balance(self.pan.next_value());
                 self.bypass_now[i] = bypass;
                 self.clip_now[i] = (self.ceiling.next_value(), self.softness.next_value(), delta);
                 for c in 0..n_ch {
-                    let wet = self.wet[c][i];
+                    let wet = self.wet[c][i] * makeup;
                     let bands = self.band_sum[c][i];
                     let dry = self.dry.read(c, i);
                     // Each blend as a·(1 − t) + b·t, so its ends are exact (mix 0 and bypass null).

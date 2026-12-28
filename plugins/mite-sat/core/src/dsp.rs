@@ -14,6 +14,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use mite_core::{request_line, Handover, HistoryTap, RequestReader, RequestWriter, SpectrumTap};
+use mite_dsp::auto_gain::{AutoGain, AutoLink};
 use mite_dsp::conv::{Convolver, KernelLayout, KernelSet};
 use mite_dsp::output::{balance, DryDelay};
 use mite_dsp::oversample::Oversampler;
@@ -146,6 +147,8 @@ impl Default for Output {
 }
 
 pub struct SatEngine {
+    /// Auto gain measured on the sound itself; without it, the law from the settings.
+    auto_link: Option<AutoLink<SatSettings>>,
     sample_rate: f32,
     sat: Saturator,
     dry: DryDelay,
@@ -193,6 +196,28 @@ impl SatEngine {
     /// render never plays the muted wait and comes out the same every time. Allocation-free.
     pub fn set_offline(&mut self, offline: bool) {
         self.requests.set_offline(offline && self.designer.is_some());
+        if let Some(a) = &mut self.auto_link {
+            a.set_offline(offline);
+        }
+    }
+
+    /// Measures the auto gain on the sound from now on. Allocates, starts its worker.
+    pub fn measure_auto(&mut self, shared: Arc<AutoGain>) {
+        self.auto_link = Some(AutoLink::new(shared, self.sample_rate, &SatSettings::default()));
+    }
+
+    /// The host block about to be processed and the settings before any modulation, for the auto
+    /// gain. Lock- and allocation-free.
+    pub fn follow_auto(&mut self, channels: &mut [&mut [f32]], s: &SatSettings) {
+        let len = channels.iter().map(|c| c.len()).min().unwrap_or(0);
+        if let Some(a) = self.auto_link.as_mut().filter(|_| len > 0) {
+            a.follow([&channels[0][..len], &channels[channels.len().min(2) - 1][..len]], None, s);
+        }
+    }
+
+    /// `s` with the measured auto gain in force.
+    fn active(&self, s: &SatSettings) -> SatSettings {
+        SatSettings { auto_offset_db: self.auto_link.as_ref().map_or([0.0; BANDS], AutoLink::offsets_db), ..*s }
     }
 
     /// Allocates and starts the kernel designer; call off the audio thread.
@@ -205,6 +230,7 @@ impl SatEngine {
             std::thread::Builder::new().name("mite-sat-split".into()).spawn(move || run_designer(reader, kernels, stop)).ok()
         };
         let mut e = Self {
+            auto_link: None,
             sample_rate,
             sat: Saturator::new(sample_rate, factor, s),
             dry: DryDelay::new(1, 1),
@@ -239,6 +265,9 @@ impl SatEngine {
     /// render starts with them). Allocates.
     pub fn prepare(&mut self, sample_rate: f32, factor: usize, s: &SatSettings, out: &Output, linear: bool) {
         self.sample_rate = sample_rate;
+        if let Some(a) = &mut self.auto_link {
+            a.prepare(sample_rate);
+        }
         self.dry = DryDelay::new(Oversampler::latency_for(8) + linear_phase_latency(sample_rate) + 1, CHUNK);
         let req = SplitRequest::new(s.crossovers, sample_rate);
         let fade = (KERNEL_FADE_MS * 0.001 * f64::from(sample_rate)) as usize;
@@ -278,6 +307,7 @@ impl SatEngine {
 
     /// Clears the state and snaps every glide to `s` and `out`.
     pub fn reset(&mut self, s: &SatSettings, out: &Output) {
+        let s = &self.active(s);
         self.sat.reset(s);
         self.dry.reset();
         self.dry.set_delay(self.latency());
@@ -423,6 +453,7 @@ impl SatEngine {
         if n_ch == 0 {
             return;
         }
+        let s = &self.active(s);
         let len = channels.iter().map(|c| c.len()).min().unwrap_or(0);
         if let Some([input, _]) = spectra {
             push_mono(input, channels);

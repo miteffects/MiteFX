@@ -27,6 +27,8 @@ fn engine_process_never_allocates_in_any_mode() {
     settings[4].dynamics = mite_dsp::eq::Dynamics { enabled: true, source: mite_dsp::eq::DetectSource::Band(0), ..Default::default() };
     let key = vec![0.3f32; 128];
     let mut eq = EqEngine::new(sr, &settings, 0.0);
+    let auto = std::sync::Arc::new(mite_dsp::auto_gain::AutoGain::default());
+    eq.measure_auto(auto.clone());
     let (mut l, mut r) = (vec![0.1f32; 128], vec![-0.1f32; 128]);
     let mut blocks = 0;
     for (m, (mode, res)) in [
@@ -41,6 +43,9 @@ fn engine_process_never_allocates_in_any_mode() {
     {
         eq.set_mode(mode, res);
         for i in 0..600 {
+            if i % 25 == 0 {
+                auto.touch();
+            }
             // Keep the bands moving so kernels are redesigned and swapped all along.
             settings[0].gain_db = 6.0 * ((i / 40) % 2) as f64;
             settings[2].enabled = (i / 150) % 2 == 0;

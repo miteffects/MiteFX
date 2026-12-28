@@ -28,6 +28,8 @@ pub struct SatShared {
     /// Snapshots A–D and the current preset (the parameters' stores, shared with the editor).
     pub snapshots: Arc<Snapshots>,
     pub preset: Arc<CurrentPreset>,
+    /// The measured auto gain (the parameters' store, saved with the session).
+    pub auto: Arc<mite_dsp::auto_gain::AutoGain>,
     /// The modulation matrix now (sources, LFO places, offsets).
     pub matrix: mite_core::modmatrix::MatrixTap,
 }
@@ -46,6 +48,7 @@ impl SatShared {
             latency: AtomicF32::new(mite_dsp::oversample::Oversampler::latency_of(4, mite_dsp::oversample::Filter::MinimumPhase) as f32),
             snapshots,
             preset,
+            auto: Arc::default(),
             matrix: mite_core::modmatrix::MatrixTap::new(),
         }
     }

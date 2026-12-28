@@ -12,9 +12,14 @@ fn engine_process_never_allocates() {
     let meters = [StereoMeter::new(-150.0), StereoMeter::new(-150.0)];
     let mut s = TapeSettings::default();
     let mut engine = TapeEngine::new(48_000.0, &s);
+    let auto = std::sync::Arc::new(mite_dsp::auto_gain::AutoGain::default());
+    engine.measure_auto(auto.clone());
     let (mut l, mut r) = (vec![0.0f32; 1024], vec![0.0f32; 1024]);
     let mut seed = 5u32;
     for i in 0..600 {
+        if i % 25 == 0 {
+            auto.touch();
+        }
         s.machine.speed = Speed::from_index((i / 60) % 4);
         s.machine.standard = Standard::from_index((i / 90) % 2);
         s.machine.drive_db = [-6.0, 0.0, 18.0][(i / 25) % 3];

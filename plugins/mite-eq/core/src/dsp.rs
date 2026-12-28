@@ -26,6 +26,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use mite_core::{request_line, Handover, RequestReader, RequestWriter, SpectrumTap};
+use mite_dsp::auto_gain::{whole, AutoGain, AutoLink, Measured, Sample, PARTS};
 use mite_dsp::conv::{Convolver, KernelSet};
 use mite_dsp::eq::{BandProcessor, BandSettings, DetectSource, Placement};
 use mite_dsp::min_phase::{max_taps, zero_latency_correction, Correction, CorrectionFilter, TAPS_48K};
@@ -227,7 +228,49 @@ enum Switch {
     Filling,
 }
 
+/// What the auto gain depends on: the bands, and whether the track is mono.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EqQuestion {
+    pub bands: [BandSettings; BANDS],
+    pub mono: bool,
+}
+
+impl Measured for EqQuestion {
+    const FULL_RANGE: bool = true;
+
+    fn question(&self) -> Self {
+        *self
+    }
+
+    fn law_db(&self) -> [f32; PARTS] {
+        whole((-loudness_change_db(&self.bands, self.mono)).clamp(-AUTO_GAIN_LIMIT_DB, AUTO_GAIN_LIMIT_DB) as f32)
+    }
+
+    fn makeup_db(&self, sound: &Sample) -> [Option<f32>; PARTS] {
+        if !self.bands.iter().any(|b| b.enabled) {
+            return whole(Some(0.0));
+        }
+        // Zero Latency: every mode has its loudness.
+        let mut eq = EqEngine::new(sound.rate, &self.bands, 0.0);
+        eq.set_offline(true);
+        eq.reset(&self.bands, 0.0);
+        let mono = self.mono;
+        let out = sound.play(|x, key| {
+            // One channel in the sample is two alike, unless the track is mono.
+            if let ([m], false) = (&mut *x, mono) {
+                let mut r = m.to_vec();
+                eq.process_sidechain(&mut [m, &mut r], key.as_ref().map(|k| &k[..]), &self.bands, 0.0, None, None);
+            } else {
+                eq.process_sidechain(x, key.as_ref().map(|k| &k[..]), &self.bands, 0.0, None, None);
+            }
+        });
+        whole(sound.lost_db(&sound.main, &out, eq.latency()))
+    }
+}
+
 pub struct EqEngine {
+    /// Auto gain measured on the sound itself; without it, the law from the settings.
+    auto_link: Option<AutoLink<EqQuestion>>,
     bands: Vec<BandProcessor>,
     out_gain: LinearSmoother,
     meters: [PeakMeter; 2],
@@ -267,7 +310,7 @@ pub struct EqEngine {
     /// Auto gain: the compensation (linear), the curve it was worked out for, and samples until
     /// it may be worked out again.
     auto_gain: LinearSmoother,
-    loudness_key: Option<([BandSettings; BANDS], bool)>,
+    loudness_key: Option<([BandSettings; BANDS], bool, f32)>,
     loudness_wait: usize,
     /// Solo: the filter over the soloed band's region, the part of the stereo image the band
     /// hears, the fade into the solo, and the soloed signal's scratch.
@@ -339,6 +382,7 @@ impl EqEngine {
             bypass: LinearSmoother::new(0.0),
             pan: [LinearSmoother::new(1.0), LinearSmoother::new(1.0)],
             auto_gain: LinearSmoother::new(1.0),
+            auto_link: None,
             loudness_key: None,
             loudness_wait: 0,
             solo_filter: BandProcessor::new(sr, FREQ.smoothing_ms),
@@ -360,6 +404,11 @@ impl EqEngine {
         engine
     }
 
+    /// Measures the auto gain on the sound from now on. Allocates, starts its worker.
+    pub fn measure_auto(&mut self, shared: Arc<AutoGain>) {
+        self.auto_link = Some(AutoLink::new(shared, self.sample_rate as f32, &EqQuestion { bands: [BandSettings::default(); BANDS], mono: false }));
+    }
+
     /// Asks for a processing mode and linear-phase resolution. A change takes effect through a
     /// short dip (the latency changes with it). Allocation-free.
     pub fn set_mode(&mut self, mode: PhaseMode, lp_res: usize) {
@@ -370,6 +419,9 @@ impl EqEngine {
     /// Whether the host renders offline (faster or slower than real time): then each design is
     /// waited for on the audio thread, which only a render may do. Allocation-free.
     pub fn set_offline(&mut self, offline: bool) {
+        if let Some(a) = &mut self.auto_link {
+            a.set_offline(offline);
+        }
         let offline = offline && self.designer.is_some();
         self.requests.set_offline(offline);
         self.correction_requests.set_offline(offline);
@@ -386,6 +438,9 @@ impl EqEngine {
     pub fn prepare(&mut self, sample_rate: f32, settings: &[BandSettings; BANDS], out_db: f32) {
         let sr = f64::from(sample_rate);
         self.sample_rate = sr;
+        if let Some(a) = &mut self.auto_link {
+            a.prepare(sample_rate);
+        }
         for (band, s) in self.bands.iter_mut().zip(settings) {
             band.prepare(sr, FREQ.smoothing_ms, s);
         }
@@ -682,6 +737,11 @@ impl EqEngine {
         post: Option<&SpectrumTap>,
     ) -> (f32, f32) {
         self.mono = channels.len() == 1;
+        let len = channels.iter().map(|c| c.len()).min().unwrap_or(0);
+        if let Some(a) = self.auto_link.as_mut().filter(|_| len > 0) {
+            let key = sidechain.filter(|k| !k.is_empty() && k.iter().all(|c| c.len() >= len)).map(|k| [&k[0][..len], &k[k.len().min(2) - 1][..len]]);
+            a.follow([&channels[0][..len], &channels[channels.len().min(2) - 1][..len]], key, &EqQuestion { bands: *settings, mono: channels.len() == 1 });
+        }
         self.update_mode(settings);
         self.update_output(settings, channels.len() == 1, out_db);
 
@@ -723,10 +783,11 @@ impl EqEngine {
 
         // Auto gain: worked out from the curve, at most every few milliseconds while it moves.
         if o.auto_gain {
-            let key = Some((*settings, mono));
+            let offset = self.auto_link.as_ref().map_or(0.0, AutoLink::offset_db);
+            let key = Some((*settings, mono, offset));
             if self.loudness_key != key && self.loudness_wait == 0 {
                 let db = (-loudness_change_db(settings, mono)).clamp(-AUTO_GAIN_LIMIT_DB, AUTO_GAIN_LIMIT_DB);
-                self.auto_gain.set_target(db_to_gain(db as f32));
+                self.auto_gain.set_target(db_to_gain(db as f32 + offset));
                 self.loudness_key = key;
                 self.loudness_wait = AUTO_GAIN_INTERVAL_48K * rate_ratio(self.sample_rate);
             }

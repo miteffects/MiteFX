@@ -50,11 +50,13 @@ impl Default for MiteEq {
     fn default() -> Self {
         let params = Arc::new(EqParams::default());
         let settings = std::array::from_fn(|i| params.bands[i].settings());
-        let engine = EqEngine::new(48_000.0, &settings, params.out_gain.value());
+        let mut engine = EqEngine::new(48_000.0, &settings, params.out_gain.value());
+        engine.measure_auto(params.auto.clone());
         let mut shared = EqShared::with_stores(params.snapshots.clone(), params.preset.clone());
         shared.display_range = params.display_range.clone();
         shared.show_masking = params.show_masking.clone();
         shared.focus_mode = params.focus_mode.clone();
+        shared.auto = params.auto.clone();
         let shared = Arc::new(shared);
         INSTANCES.register(&shared);
         Self { params, engine, shared, reported_latency: 0 }

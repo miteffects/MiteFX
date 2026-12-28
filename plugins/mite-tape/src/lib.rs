@@ -41,6 +41,8 @@ pub struct TapeShared {
     pub latency: AtomicF32,
     pub snapshots: Arc<Snapshots>,
     pub preset: Arc<CurrentPreset>,
+    /// The measured auto gain (the parameters' store, saved with the session).
+    pub auto: Arc<mite_dsp::auto_gain::AutoGain>,
 }
 
 impl TapeShared {
@@ -61,6 +63,7 @@ impl TapeShared {
             latency: AtomicF32::new(0.0),
             snapshots,
             preset,
+            auto: Arc::default(),
         }
     }
 
@@ -89,8 +92,11 @@ pub struct MiteTape {
 impl Default for MiteTape {
     fn default() -> Self {
         let params = Arc::new(TapeParams::default());
-        let engine = TapeEngine::new(48_000.0, &params.settings());
-        let shared = Arc::new(TapeShared::with_stores(params.snapshots.clone(), params.preset.clone()));
+        let mut engine = TapeEngine::new(48_000.0, &params.settings());
+        engine.measure_auto(params.auto.clone());
+        let mut shared = TapeShared::with_stores(params.snapshots.clone(), params.preset.clone());
+        shared.auto = params.auto.clone();
+        let shared = Arc::new(shared);
         Self { params, engine, shared }
     }
 }
@@ -127,6 +133,7 @@ impl Plugin for MiteTape {
     }
 
     fn initialize(&mut self, _layout: &AudioIOLayout, config: &BufferConfig, context: &mut impl InitContext<Self>) -> bool {
+        self.engine.set_offline(config.process_mode != ProcessMode::Realtime);
         self.engine.prepare(config.sample_rate, &self.params.settings());
         self.shared.sample_rate.store(config.sample_rate);
         let latency = self.engine.latency() as u32;

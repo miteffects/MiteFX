@@ -979,7 +979,7 @@ impl EqView {
             FOOTER_TOP,
             (WIDTH, HEIGHT),
             vec![
-                FooterToggle { id: AUTO_GAIN.id, glyph: ToggleGlyph::Auto, words: "Auto gain — keeps the loudness as the curve changes (worked out from the curve, so it never pumps)" },
+                FooterToggle { id: AUTO_GAIN.id, glyph: ToggleGlyph::Auto, words: "Auto gain — as loud after the EQ as before, measured on the last seconds heard; it moves only when you turn a control" },
                 FooterToggle { id: DELTA.id, glyph: ToggleGlyph::Delta, words: "Delta — hear only what the EQ changes" },
                 FooterToggle { id: BYPASS.id, glyph: ToggleGlyph::Bypass, words: "Bypass — the whole EQ, latency kept" },
             ],
@@ -3689,6 +3689,8 @@ impl View for EqView {
     }
 
     fn event(&mut self, event: &UiEvent, host: &dyn ParamHost) -> bool {
+        let shared = self.shared.clone();
+        let host = &mite_ui::TouchHost::new(host, |id| if crate::params::auto_gain_matters(id) { shared.auto.touch() });
         set_db_range(self.range_shown);
         // The editor's own writes are noted; once nothing is being dragged, they become one undo
         // step.

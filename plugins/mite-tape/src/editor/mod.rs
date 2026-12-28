@@ -130,7 +130,7 @@ impl TapeView {
             FOOTER_TOP,
             (VIEW_W, VIEW_H),
             vec![
-                FooterToggle { id: AUTO_GAIN.id, glyph: ToggleGlyph::Auto, words: "Auto gain — gives back what the tape takes at LEVEL, like Saturn: set by the controls alone, the same on every playback" },
+                FooterToggle { id: AUTO_GAIN.id, glyph: ToggleGlyph::Auto, words: "Auto gain — as loud after the tape as before, measured on the last seconds heard; it moves only when you turn a control" },
                 FooterToggle { id: BYPASS.id, glyph: ToggleGlyph::Bypass, words: "Bypass — the input as it came (in time with the deck's latency)" },
             ],
             vec![
@@ -321,6 +321,8 @@ impl View for TapeView {
     }
 
     fn event(&mut self, event: &UiEvent, host: &dyn ParamHost) -> bool {
+        let shared = self.shared.clone();
+        let host = &mite_ui::TouchHost::new(host, |id| if crate::params::auto_gain_matters(id) { shared.auto.touch() });
         self.session.begin(host);
         let recording = RecordingHost::new(host);
         let changed = self.handle_event(event, &recording);

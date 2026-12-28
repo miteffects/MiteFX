@@ -43,12 +43,16 @@ pub const LISTEN: BoolSpec = BoolSpec { id: "listen", name: "Listen", default: f
 
 // ---- Output (as the EQ and Comp) ----------------------------------------------------------
 
-/// Kept the loudness where it was, measured over 1.5 s. Retired 2026-12-19 with every measured
-/// auto gain (user: "make it as fab filter has it so it doesnt break ever"): a meter made the level
-/// depend on what had played before, and how much a shaper changes the loudness depends on the
-/// material, so no fixed law stands in. The id is frozen: hidden, doing nothing, saved values load
-/// and save back unchanged.
-pub const AUTO_GAIN: BoolSpec = BoolSpec { id: "auto_gain", name: "Auto Gain", default: false };
+/// As loud after the shaping as before (`mite_dsp::auto_gain`): measured on the last seconds heard
+/// when a control is moved, so playing never changes it. A meter that rode the level while it
+/// played was retired on 2026-12-19; back in this form, and on by default, since 2026-12-28.
+pub const AUTO_GAIN: BoolSpec = BoolSpec { id: "auto_gain", name: "Auto Gain", default: true };
+/// Session field: the measured auto gain and the sound it was measured on, once there is one.
+pub const AUTO_GAIN_KEY: &str = "auto_gain";
+/// Whether moving the parameter `id` asks for the auto gain again.
+pub fn auto_gain_matters(id: &str) -> bool {
+    !matches!(id, "mix" | "out_pan" | "out_gain" | "delta" | "bypass" | "listen" | "phase") && !id.starts_with("clip") && !(id.starts_with('b') && ["_out", "_mute", "_solo"].iter().any(|e| id.ends_with(e)))
+}
 /// The clip stage after shaping (4× oversampled while on), so boosted attacks never pass the
 /// ceiling.
 pub const CLIP: BoolSpec = BoolSpec { id: "clip", name: "Clip", default: false };
@@ -230,6 +234,8 @@ pub struct ShapeParams {
     /// `serialize_fields`).
     pub snapshots: std::sync::Arc<Snapshots>,
     pub preset: std::sync::Arc<CurrentPreset>,
+    /// The measured auto gain (a session field, `auto_gain`, once there is one).
+    pub auto: std::sync::Arc<mite_dsp::auto_gain::AutoGain>,
     /// Focus mode (a session field, `focus`, only while on).
     pub focus_mode: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
@@ -245,7 +251,7 @@ impl Default for ShapeParams {
             det_hp: float_param(&DET_HP),
             det_lp: float_param(&DET_LP),
             listen: flag(&LISTEN),
-            auto_gain: flag(&AUTO_GAIN).hide(),
+            auto_gain: flag(&AUTO_GAIN),
             clip: flag(&CLIP),
             clip_ceiling: float_param(&CLIP_CEILING),
             clip_soft: float_param(&CLIP_SOFT),
@@ -262,6 +268,7 @@ impl Default for ShapeParams {
             phase: choice_param(&PHASE, PHASE.name.to_owned()),
             snapshots: std::sync::Arc::new(Snapshots::new()),
             preset: std::sync::Arc::new(CurrentPreset::default()),
+            auto: std::sync::Arc::default(),
             focus_mode: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
@@ -292,11 +299,15 @@ unsafe impl Params for ShapeParams {
         if self.focus_mode.load(std::sync::atomic::Ordering::Relaxed) {
             fields.insert("focus".to_owned(), "1".to_owned());
         }
+        if let Some(text) = self.auto.save() {
+            fields.insert(AUTO_GAIN_KEY.to_owned(), text);
+        }
         fields
     }
 
     fn deserialize_fields(&self, serialized: &std::collections::BTreeMap<String, String>) {
         mite_plugin::state::load_session_fields(serialized, &self.snapshots, &self.preset);
+        self.auto.load(serialized.get(AUTO_GAIN_KEY).map(String::as_str));
         self.focus_mode.store(serialized.get("focus").is_some_and(|v| v == "1"), std::sync::atomic::Ordering::Relaxed);
     }
 

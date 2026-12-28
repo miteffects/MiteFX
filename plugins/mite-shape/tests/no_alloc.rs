@@ -16,8 +16,13 @@ fn engine_process_never_allocates() {
     let history = HistoryTap::new(1024);
     let spectrum = SpectrumTap::new(8192);
     let mut engine = ShapeEngine::new(sr, &s);
+    let auto = std::sync::Arc::new(mite_dsp::auto_gain::AutoGain::default());
+    engine.measure_auto(auto.clone());
     let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
     for i in 0..2400 {
+        if i % 25 == 0 {
+            auto.touch();
+        }
         // Everything switching all along: bands made and removed, solo and mute, stereo modes,
         // link, lookahead, the detector filter, Listen, and the output stage.
         s.crossovers = [
@@ -35,7 +40,7 @@ fn engine_process_never_allocates() {
         s.detector_hp = if (i / 80) % 2 == 0 { 20.0 } else { 120.0 };
         s.detector_lp = if (i / 100) % 2 == 0 { 20_000.0 } else { 5000.0 };
         s.listen = (i / 170) % 5 == 4;
-        let out = Output { mix: if (i / 80) % 2 == 0 { 1.0 } else { 0.5 }, delta: (i / 100) % 2 == 1, bypass: (i / 210) % 4 == 3, gain_db: -3.0, pan: 0.2, clip: (i / 160) % 2 == 1, ceiling_db: -6.0 + ((i / 20) % 6) as f32, softness: 0.4, linear: (i / 300) % 3 == 2 };
+        let out = Output { mix: if (i / 80) % 2 == 0 { 1.0 } else { 0.5 }, delta: (i / 100) % 2 == 1, bypass: (i / 210) % 4 == 3, gain_db: -3.0, pan: 0.2, clip: (i / 160) % 2 == 1, ceiling_db: -6.0 + ((i / 20) % 6) as f32, softness: 0.4, linear: (i / 300) % 3 == 2, auto_gain: (i / 90) % 3 != 2 };
         for (k, (a, b)) in l.iter_mut().zip(r.iter_mut()).enumerate() {
             let x = (((i * 256 + k) as f32) * 0.05).sin() * if (i / 7) % 2 == 0 { 0.5 } else { 0.01 };
             *a = x;

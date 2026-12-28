@@ -302,6 +302,7 @@ pub fn settings(host: &dyn ParamHost) -> mite_dsp::sat::SatSettings {
             body_db: p(&band_id(b, B_BODY.id)),
         }),
         auto_gain: on(AUTO_GAIN.id),
+        auto_offset_db: [0.0; BANDS],
     }
 }
 
@@ -391,7 +392,7 @@ impl SatView {
             FOOTER_TOP,
             (WIDTH, HEIGHT),
             vec![
-                FooterToggle { id: AUTO_GAIN.id, glyph: ToggleGlyph::Auto, words: "Auto gain — gives back what DRIVE takes, like Saturn: set by the controls alone, the same on every playback" },
+                FooterToggle { id: AUTO_GAIN.id, glyph: ToggleGlyph::Auto, words: "Auto gain — each band as loud after its curve as before, measured on the last seconds heard; it moves only when you turn a control" },
                 FooterToggle { id: DELTA.id, glyph: ToggleGlyph::Delta, words: "Delta — hear only what the saturation adds and takes away" },
                 FooterToggle { id: BYPASS.id, glyph: ToggleGlyph::Bypass, words: "Bypass — the whole plugin, latency kept" },
             ],
@@ -1636,6 +1637,8 @@ impl View for SatView {
     }
 
     fn event(&mut self, event: &UiEvent, host: &dyn ParamHost) -> bool {
+        let shared = self.shared.clone();
+        let host = &mite_ui::TouchHost::new(host, |id| if crate::params::auto_gain_matters(id) { shared.auto.touch() });
         self.sync_knobs(host);
         self.session.begin(host);
         let recording = RecordingHost::new(host);

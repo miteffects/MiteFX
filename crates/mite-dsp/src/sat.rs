@@ -24,6 +24,7 @@
 
 use std::sync::OnceLock;
 
+use crate::auto_gain::{Measured, PARTS, Sample};
 use crate::crossover::{Cross, Split};
 use crate::dynamics::{soft_above, soft_cap};
 use crate::hysteresis::{self, Ja, JaParams, anhysteretic};
@@ -740,6 +741,9 @@ pub struct SatSettings {
     pub bands: [BandSat; BANDS],
     /// Per-band loudness matching.
     pub auto_gain: bool,
+    /// Added to each band's auto gain, dB: what a measurement of the sound itself corrects
+    /// (`auto_gain`).
+    pub auto_offset_db: [f32; BANDS],
 }
 
 impl Default for SatSettings {
@@ -748,7 +752,42 @@ impl Default for SatSettings {
             crossovers: [None; CROSSOVERS],
             bands: [BandSat::default(); BANDS],
             auto_gain: true,
+            auto_offset_db: [0.0; BANDS],
         }
+    }
+}
+
+impl Measured for SatSettings {
+    const FULL_RANGE: bool = true;
+
+    fn question(&self) -> Self {
+        let bands = std::array::from_fn(|b| BandSat { out_db: 0.0, lr: 0.0, ms: 0.0, mute: false, solo: false, ..self.bands[b] });
+        Self { bands, auto_gain: false, auto_offset_db: [0.0; BANDS], ..*self }
+    }
+
+    fn law_db(&self) -> [f32; PARTS] {
+        let s = Self { auto_gain: true, ..self.question() };
+        let mut sat = Saturator::new(48_000.0, 1, &s);
+        let (mut l, mut r) = ([0.0; CHUNK], [0.0; CHUNK]);
+        let t = sat.process(&mut [&mut l, &mut r], &mut [], &s);
+        std::array::from_fn(|b| crate::gain_to_db(t.auto[b]))
+    }
+
+    /// Each band by itself, what goes through its curve against what comes out, all in one go.
+    fn makeup_db(&self, sound: &Sample) -> [Option<f32>; PARTS] {
+        let s = self.question();
+        let mut sat = Saturator::new(sound.rate, 2, &s);
+        sat.probe = Some(vec![[vec![Vec::new(); 2], vec![Vec::new(); 2]]; BANDS]);
+        sound.play(|x, _| {
+            sat.process(x, &mut [], &s);
+        });
+        let layout = Layout::new(&s.crossovers);
+        let probe = sat.probe.unwrap_or_default();
+        std::array::from_fn(|b| {
+            layout.position(b)?;
+            let [before, after] = &probe[b];
+            sound.lost_db(before, after, 0)
+        })
     }
 }
 
@@ -1444,6 +1483,8 @@ struct Eased {
     engage: f64,
     audible: f64,
     comp: f64,
+    /// What the measured auto gain adds to it, dB.
+    offset_db: f64,
     /// The dynamics amount as it glides, and the gain's attack and release coefficients per
     /// sample.
     dyn_amount: f64,
@@ -1472,6 +1513,7 @@ impl Eased {
             engage: if b.bypass { 0.0 } else { 1.0 },
             audible: if audible { 1.0 } else { 0.0 },
             comp: 1.0,
+            offset_db: 0.0,
             dyn_amount: f64::from(b.dyn_amount),
             feedback: f64::from(b.feedback.clamp(0.0, 1.0)),
             feedback_ln: f64::from(b.feedback_hz.clamp(FEEDBACK_HZ.0, FEEDBACK_HZ.1)).ln(),
@@ -1483,6 +1525,11 @@ impl Eased {
             lane: 0,
             lane_fade: None,
         }
+    }
+
+    /// Auto gain, linear: the law from the settings and what the measurement adds.
+    fn auto(&self) -> f64 {
+        if self.offset_db == 0.0 { self.comp } else { self.comp * 10f64.powf(self.offset_db / 20.0) }
     }
 
     /// The saturation's share now.
@@ -1570,6 +1617,9 @@ pub struct Saturator {
     cross: [Cross; BANDS],
     countdown: usize,
     write: usize,
+    /// Only while auto gain is measured (off the audio thread): each band's driven signals
+    /// before the curve and after everything but its fader, in time with each other.
+    probe: Option<Vec<[Vec<Vec<f32>>; 2]>>,
     /// Per-control-step and per-sample coefficients.
     glide: f64,
     switch_step: f64,
@@ -1676,6 +1726,7 @@ impl Saturator {
             dry_hi: vec![0.0; HI_CH],
             filter: Filter::LinearPhase,
             wet: vec![0.0; CHUNK],
+            probe: None,
         };
         sat.prepare(sample_rate, factor, s);
         sat
@@ -1758,6 +1809,7 @@ impl Saturator {
         let modes = self.modes_for(s);
         for (b, e) in self.eased.iter_mut().enumerate() {
             *e = Eased::at(&s.bands[b], heard[b]);
+            e.offset_db = f64::from(s.auto_offset_db[b]);
             e.dyn_k = Self::dyn_coefficients(&s.bands[b], self.fs);
         }
         for (k, (lf, x)) in self.log_freq.iter_mut().zip(&mut self.cross).enumerate() {
@@ -1809,7 +1861,7 @@ impl Saturator {
         let e = &self.eased[b];
         let share = e.share();
         let auto = if auto_gain {
-            e.comp
+            e.auto()
         } else {
             1.0
         };
@@ -1882,6 +1934,7 @@ impl Saturator {
         for b in 0..BANDS {
             if self.live[b] && !was_live[b] {
                 self.eased[b] = Eased::at(&s.bands[b], heard[b]);
+                self.eased[b].offset_db = f64::from(s.auto_offset_db[b]);
             }
             self.eased[b].dyn_k = Self::dyn_coefficients(&s.bands[b], self.fs);
         }
@@ -1908,6 +1961,8 @@ impl Saturator {
                 self.glide,
             );
             ease(&mut e.bias, f64::from(t.bias.clamp(-1.0, 1.0)), self.glide);
+            // Up to tens of dB at once: slower than a knob.
+            ease(&mut e.offset_db, f64::from(s.auto_offset_db[b]), 0.4 * self.glide);
             ease(
                 &mut e.tone_db,
                 f64::from(t.tone_db.clamp(-TONE_MAX_DB, TONE_MAX_DB)),
@@ -2482,6 +2537,14 @@ impl Saturator {
                     },
                 ];
                 let bal_k = (1.0 - (-1.0 / (BALANCE_GLIDE_S * self.fs)).exp()) as f32;
+                if let Some(probe) = self.probe.as_mut().filter(|_| ci == shown) {
+                    for c in (0..n_ch).filter(|&c| driven[c]) {
+                        for i in 0..n {
+                            probe[b][0][c].push(xde[c][i]);
+                            probe[b][1][c].push((xde[c][i] + diff[c][i]) * self.lanes.post[b][i] * dyn_gain[i]);
+                        }
+                    }
+                }
                 for i in 0..n {
                     let post = self.lanes.post[b][i] * dyn_gain[i];
                     let fader = self.lanes.fader[b][i];
@@ -2539,7 +2602,7 @@ impl Saturator {
                     telemetry.dynamics[b] = crate::db_to_gain(band.dyn_db);
                     telemetry.threshold[b] = band.dyn_ref.map_or(0.0, crate::db_to_gain);
                     telemetry.auto[b] = if s.auto_gain {
-                        e.comp as f32
+                        e.auto() as f32
                     } else {
                         1.0
                     };

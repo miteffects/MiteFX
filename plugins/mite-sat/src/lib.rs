@@ -30,8 +30,11 @@ impl MiteSat {
 impl Default for MiteSat {
     fn default() -> Self {
         let params = Arc::new(SatParams::default());
-        let engine = SatEngine::new(48_000.0, params.factor(), &params.settings());
-        let shared = Arc::new(SatShared::with_stores(params.snapshots.clone(), params.preset.clone()));
+        let mut engine = SatEngine::new(48_000.0, params.factor(), &params.settings());
+        engine.measure_auto(params.auto.clone());
+        let mut shared = SatShared::with_stores(params.snapshots.clone(), params.preset.clone());
+        shared.auto = params.auto.clone();
+        let shared = Arc::new(shared);
         Self { params, engine, matrix: Default::default(), shared, reported_latency: 0 }
     }
 }
@@ -92,6 +95,8 @@ impl Plugin for MiteSat {
         let transport = mite_dsp::modulation::Transport { tempo: t.tempo.filter(|v| v.is_finite() && *v > 0.0), beats: t.pos_beats(), playing: t.playing };
         let (settings, output, factor, linear) = (self.params.settings(), self.output(), self.params.factor(), self.params.linear());
         let ms = self.params.matrix.settings();
+        // The controls as they are set: a modulated drive has the auto gain of where its knob is.
+        self.engine.follow_auto(buffer.as_slice(), &settings);
         let (engine, shared) = (&mut self.engine, &self.shared);
         self.matrix.run(&ms, &transport, buffer.as_slice(), None, &self.shared.matrix, params::MOD_TARGETS.len(), |sub, _, offsets| {
             if offsets.iter().any(|o| *o != 0.0) {

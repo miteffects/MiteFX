@@ -29,6 +29,8 @@ pub struct ShapeShared {
     /// Snapshots A–D and the current preset (the parameters' stores, shared with the editor).
     pub snapshots: Arc<Snapshots>,
     pub preset: Arc<CurrentPreset>,
+    /// The measured auto gain (the parameters' store, saved with the session).
+    pub auto: Arc<mite_dsp::auto_gain::AutoGain>,
     /// Focus mode: the history over the cards' room (the parameters' store, saved with the state).
     pub focus_mode: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -47,6 +49,7 @@ impl ShapeShared {
             latency: AtomicF32::new(0.0),
             snapshots,
             preset,
+            auto: Arc::default(),
             focus_mode: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
@@ -79,6 +82,7 @@ impl MiteShape {
             ceiling_db: p.clip_ceiling.value(),
             softness: p.clip_soft.value() / 100.0,
             linear: p.phase.value() == 1,
+            auto_gain: p.auto_gain.value(),
         }
     }
 }
@@ -86,9 +90,11 @@ impl MiteShape {
 impl Default for MiteShape {
     fn default() -> Self {
         let params = Arc::new(ShapeParams::default());
-        let engine = ShapeEngine::new(48_000.0, &params.settings());
+        let mut engine = ShapeEngine::new(48_000.0, &params.settings());
+        engine.measure_auto(params.auto.clone());
         let mut shared = ShapeShared::with_stores(params.snapshots.clone(), params.preset.clone());
         shared.focus_mode = params.focus_mode.clone();
+        shared.auto = params.auto.clone();
         let shared = Arc::new(shared);
         Self { params, engine, shared, reported_latency: 0 }
     }

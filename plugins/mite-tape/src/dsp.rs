@@ -3,6 +3,7 @@
 //! slice, whatever the host's block size, and the input and output for the spectrum.
 
 use mite_core::{SpectrumTap, StereoMeter};
+use mite_dsp::auto_gain::{whole, AutoGain, AutoLink, Measured, Sample, PARTS};
 use mite_dsp::analyzer::{Analyzer, LogSpectrum, SPECTRUM_POINTS};
 use mite_dsp::output::DryDelay;
 use mite_dsp::tape::{Machine, MachineSettings, MachineTelemetry, Speed, Standard, MAX_BLOCK};
@@ -53,7 +54,41 @@ pub fn auto_makeup_db(s: &MachineSettings) -> f32 {
     (-g).clamp(-AUTO_MAX_DB, AUTO_MAX_DB)
 }
 
+impl Measured for TapeSettings {
+    const FULL_RANGE: bool = true;
+
+    fn question(&self) -> Self {
+        // Wow, flutter and hiss say nothing about the loudness of the music.
+        Self { machine: MachineSettings { wow: 0.0, flutter: 0.0, hiss: 0.0, ..self.machine }, mix: 1.0, out_db: 0.0, bypass: false, auto_gain: false }
+    }
+
+    fn law_db(&self) -> [f32; PARTS] {
+        whole(auto_makeup_db(&self.machine))
+    }
+
+    fn makeup_db(&self, sound: &Sample) -> [Option<f32>; PARTS] {
+        let s = self.question();
+        let mut machine = Machine::new(sound.rate, FACTOR, &s.machine);
+        machine.prepare(sound.rate, FACTOR, &s.machine);
+        machine.reset(&s.machine);
+        let out = sound.play(|x, _| {
+            for at in (0..x[0].len()).step_by(MAX_BLOCK) {
+                let end = (at + MAX_BLOCK).min(x[0].len());
+                let mut parts = x.iter_mut().map(|c| &mut c[at..end]);
+                match (parts.next(), parts.next()) {
+                    (Some(l), Some(r)) => machine.process(&mut [l, r], &s.machine),
+                    (Some(m), None) => machine.process(&mut [m], &s.machine),
+                    _ => {}
+                }
+            }
+        });
+        whole(sound.lost_db(&sound.main, &out, machine.latency()))
+    }
+}
+
 pub struct TapeEngine {
+    /// Auto gain measured on the sound itself; without it, the law from the settings.
+    auto_link: Option<AutoLink<TapeSettings>>,
     machine: Machine,
     dry: DryDelay,
     wet: [Vec<f32>; 2],
@@ -72,6 +107,7 @@ pub struct TapeEngine {
 impl TapeEngine {
     pub fn new(sample_rate: f32, s: &TapeSettings) -> Self {
         let mut e = Self {
+            auto_link: None,
             machine: Machine::new(sample_rate, FACTOR, &s.machine),
             dry: DryDelay::new(1, MAX_BLOCK),
             wet: [vec![0.0; MAX_BLOCK], vec![0.0; MAX_BLOCK]],
@@ -88,9 +124,24 @@ impl TapeEngine {
         e
     }
 
+    /// Measures the auto gain on the sound from now on. Allocates, starts its worker.
+    pub fn measure_auto(&mut self, shared: std::sync::Arc<AutoGain>) {
+        self.auto_link = Some(AutoLink::new(shared, self.fs, &TapeSettings::default()));
+    }
+
+    /// Whether the host renders offline (then a change of settings waits for its auto gain).
+    pub fn set_offline(&mut self, offline: bool) {
+        if let Some(a) = &mut self.auto_link {
+            a.set_offline(offline);
+        }
+    }
+
     /// Sizes everything for `sample_rate`. Allocates.
     pub fn prepare(&mut self, sample_rate: f32, s: &TapeSettings) {
         self.fs = sample_rate;
+        if let Some(a) = &mut self.auto_link {
+            a.prepare(sample_rate);
+        }
         self.machine.prepare(sample_rate, FACTOR, &s.machine);
         let latency = self.machine.latency();
         self.dry = DryDelay::new(latency, MAX_BLOCK);
@@ -113,7 +164,7 @@ impl TapeEngine {
         self.mix.reset(s.mix.clamp(0.0, 1.0));
         self.gain.reset(db_to_gain(s.out_db));
         self.bypass.reset(if s.bypass { 1.0 } else { 0.0 });
-        self.auto.reset(Self::auto_target(s));
+        self.auto.reset(self.auto_target(s));
         self.slice_pos = 0;
         self.peaks = [0.0; 4];
     }
@@ -129,8 +180,8 @@ impl TapeEngine {
     }
 
     /// The makeup `s` asks for, linear (1 with auto gain off).
-    fn auto_target(s: &TapeSettings) -> f32 {
-        if s.auto_gain { db_to_gain(auto_makeup_db(&s.machine)) } else { 1.0 }
+    fn auto_target(&self, s: &TapeSettings) -> f32 {
+        if s.auto_gain { db_to_gain(auto_makeup_db(&s.machine) + self.auto_link.as_ref().map_or(0.0, AutoLink::offset_db)) } else { 1.0 }
     }
 
     pub fn telemetry(&self) -> MachineTelemetry {
@@ -149,7 +200,10 @@ impl TapeEngine {
         self.mix.set_target(s.mix.clamp(0.0, 1.0));
         self.gain.set_target(db_to_gain(s.out_db));
         self.bypass.set_target(if s.bypass { 1.0 } else { 0.0 });
-        self.auto.set_target(Self::auto_target(s));
+        if let Some(a) = &mut self.auto_link {
+            a.follow([&channels[0][..len], &channels[n_ch - 1][..len]], None, s);
+        }
+        self.auto.set_target(self.auto_target(s));
         let mut start = 0;
         while start < len {
             let n = (len - start).min(MAX_BLOCK).min(self.slice_len - self.slice_pos);

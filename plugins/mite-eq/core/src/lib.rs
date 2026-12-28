@@ -60,6 +60,8 @@ pub struct EqShared {
     /// Focus mode (the parameters' store, saved with the state).
     pub focus_mode: Arc<std::sync::atomic::AtomicBool>,
     pub preset: Arc<CurrentPreset>,
+    /// The measured auto gain (the parameters' store, saved with the session).
+    pub auto: Arc<mite_dsp::auto_gain::AutoGain>,
     /// This instance's parameters for other instances' editors to write (a carve), once its own
     /// editor has opened (UI threads only).
     pub remote: std::sync::Mutex<Option<mite_plugin::SharedParamHost>>,
@@ -75,6 +77,7 @@ impl EqShared {
         Self {
             snapshots,
             preset,
+            auto: Arc::default(),
             meter: StereoMeter::new(MINUS_INFINITY_DB),
             pre: SpectrumTap::new(editor::ANALYZER_SIZE),
             post: SpectrumTap::new(editor::ANALYZER_SIZE),

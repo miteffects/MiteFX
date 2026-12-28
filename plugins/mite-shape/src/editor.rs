@@ -373,6 +373,7 @@ impl ShapeView {
             (WIDTH, HEIGHT),
             vec![
                 FooterToggle { id: CLIP.id, glyph: ToggleGlyph::Clip, words: "Clip — a soft clipper after the shaping, so boosted attacks never pass its ceiling (oversampled, so it adds under 2 ms of latency)" },
+                FooterToggle { id: AUTO_GAIN.id, glyph: ToggleGlyph::Auto, words: "Auto gain — as loud after the shaping as before, measured on the last seconds heard; it moves only when you turn a control" },
                 FooterToggle { id: DELTA.id, glyph: ToggleGlyph::Delta, words: "Delta — hear only what Shape adds or removes" },
                 FooterToggle { id: BYPASS.id, glyph: ToggleGlyph::Bypass, words: "Bypass — the whole plugin, latency kept" },
             ],
@@ -1979,6 +1980,8 @@ impl View for ShapeView {
     }
 
     fn event(&mut self, event: &UiEvent, host: &dyn ParamHost) -> bool {
+        let shared = self.shared.clone();
+        let host = &mite_ui::TouchHost::new(host, |id| if crate::params::auto_gain_matters(id) { shared.auto.touch() });
         self.sync_knobs(host);
         self.session.begin(host);
         let recording = RecordingHost::new(host);
