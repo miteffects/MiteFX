@@ -7,6 +7,7 @@ use mite_core::presets::CurrentPreset;
 use mite_core::snapshots::Snapshots;
 use mite_core::{AtomicF32, HistoryTap};
 
+pub mod auto_gain;
 pub mod characters;
 pub mod dsp;
 pub mod editor;
@@ -39,6 +40,8 @@ pub struct CompShared {
     pub multi_stage: Arc<std::sync::atomic::AtomicBool>,
     /// Focus mode: the history across the whole display (the square and its strip hidden).
     pub focus_mode: Arc<std::sync::atomic::AtomicBool>,
+    /// The measured auto makeup (`auto_gain`; the parameters' store, saved with the session).
+    pub auto: Arc<auto_gain::AutoGain>,
 }
 
 impl CompShared {
@@ -58,6 +61,7 @@ impl CompShared {
             gr_range: Arc::new(AtomicF32::new(params::GR_RANGE_DEFAULT)),
             multi_stage: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             focus_mode: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            auto: Arc::default(),
         }
     }
 

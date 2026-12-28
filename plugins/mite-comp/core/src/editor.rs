@@ -467,13 +467,47 @@ pub struct CompView {
     ticks: u32,
 }
 
+/// The host as the editor's events write to it: a control moved by hand asks for a fresh
+/// measurement of the auto makeup (automation never passes through here).
+struct TouchHost<'a> {
+    inner: &'a dyn ParamHost,
+    auto: &'a crate::auto_gain::AutoGain,
+}
+
+impl ParamHost for TouchHost<'_> {
+    fn normalized(&self, id: &str) -> f32 {
+        self.inner.normalized(id)
+    }
+    fn plain(&self, id: &str, normalized: f32) -> f32 {
+        self.inner.plain(id, normalized)
+    }
+    fn normalize(&self, id: &str, plain: f32) -> f32 {
+        self.inner.normalize(id, plain)
+    }
+    fn default_normalized(&self, id: &str) -> f32 {
+        self.inner.default_normalized(id)
+    }
+    fn begin_gesture(&self, id: &str) {
+        self.inner.begin_gesture(id);
+    }
+    fn set_normalized(&self, id: &str, normalized: f32) {
+        if crate::auto_gain::matters(id) && self.inner.normalized(id) != normalized {
+            self.auto.touch();
+        }
+        self.inner.set_normalized(id, normalized);
+    }
+    fn end_gesture(&self, id: &str) {
+        self.inner.end_gesture(id);
+    }
+}
+
 impl CompView {
     pub fn new(shared: Arc<CompShared>) -> Self {
         let footer = Footer::new(
             FOOTER_TOP,
             (WIDTH, HEIGHT),
             vec![
-                FooterToggle { id: AUTO_MAKEUP.id, glyph: ToggleGlyph::Auto, words: "Auto makeup — set by the curve alone, like Pro-C: the same gain on every playback" },
+                FooterToggle { id: AUTO_MAKEUP.id, glyph: ToggleGlyph::Auto, words: "Auto makeup — gives back what the settings take from the last seconds heard; it moves only when you turn a control" },
                 FooterToggle { id: DELTA.id, glyph: ToggleGlyph::Delta, words: "Delta — hear only what the compressor takes away" },
                 FooterToggle { id: BYPASS.id, glyph: ToggleGlyph::Bypass, words: "Bypass — the whole compressor, latency kept" },
             ],
@@ -2580,6 +2614,8 @@ impl View for CompView {
     }
 
     fn event(&mut self, event: &UiEvent, host: &dyn ParamHost) -> bool {
+        let shared = self.shared.clone();
+        let host = &TouchHost { inner: host, auto: &shared.auto };
         set_level_range(self.range_shown);
         set_gr_range(self.gauge.range());
         set_headroom(self.headroom);

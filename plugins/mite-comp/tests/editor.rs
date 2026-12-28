@@ -439,3 +439,23 @@ fn the_readouts_dash_in_silence_and_show_lift_signed() {
         assert!(cut > -0.05 && (lift - gr).abs() < 0.05, "bar cut {cut} lift {lift} against GR {gr}");
     }
 }
+
+#[test]
+fn only_a_hand_on_a_control_that_matters_asks_for_the_auto_makeup() {
+    let (mut view, host, shared) = setup();
+    draw(&mut view, &host);
+    // The host moves the threshold (automation): nothing is asked.
+    host.set_plain("s1_thresh", -33.0);
+    draw(&mut view, &host);
+    assert_eq!(shared.auto.touches(), 0);
+    let y = 80.0 + 33.0 / 60.0 * 572.0;
+    drag(&mut view, &host, Point::new(755.0, y), Point::new(755.0, y - 57.2));
+    assert!((plain(&host, "s1_thresh") + 27.0).abs() < 0.3, "the drag moved the threshold");
+    assert!(shared.auto.touches() > 0);
+    for id in ["makeup", "mix", "out_gain", "bypass", "delta", "listen", "s1_solo"] {
+        assert!(!mite_comp::auto_gain::matters(id), "{id}");
+    }
+    for id in ["s1_thresh", "s2_ratio", "auto_makeup", "character", "link", "k1_freq"] {
+        assert!(mite_comp::auto_gain::matters(id), "{id}");
+    }
+}

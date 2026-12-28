@@ -20,6 +20,9 @@ fn engine_process_never_allocates() {
     s.key_bands[0] = BandSettings { enabled: true, kind: BandType::LowCut, freq: 120.0, ..BandSettings::default() };
     let history = HistoryTap::new(1024);
     let mut engine = CompEngine::new(sr, &s);
+    let auto = std::sync::Arc::new(mite_comp::auto_gain::AutoGain::default());
+    engine.measure_auto(auto.clone());
+    s.auto_makeup = true;
     let key = vec![0.2f32; 256];
     let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
     for i in 0..2400 {
@@ -34,6 +37,9 @@ fn engine_process_never_allocates() {
         s.external_key = (i / 150) % 2 == 1;
         s.key_bands[1] = BandSettings { enabled: (i / 50) % 2 == 0, kind: BandType::Bell, freq: 300.0 + (i % 7) as f64 * 100.0, gain_db: -4.0, ..BandSettings::default() };
         s.listen = (i / 170) % 5 == 4;
+        if i % 25 == 0 {
+            auto.touch();
+        }
         s.solo = if (i / 190) % 3 == 2 { Some(2) } else { None };
         s.stages[2].threshold_db = -30.0 + ((i / 20) % 20) as f32;
         s.stages[3].on = (i / 45) % 2 == 0;

@@ -19,6 +19,8 @@ use nih_plug::prelude::*;
 pub const MULTI_STAGE_KEY: &str = "multi_stage";
 /// The session field that keeps focus mode (present only while on).
 pub const FOCUS_KEY: &str = "focus";
+/// Session field: the measured auto makeup and the sound it was measured on, once there is one.
+pub const AUTO_GAIN_KEY: &str = "auto_gain";
 
 /// The displays' scales until the user picks others, dB: the levels under 0, and the reduction
 /// gauge. Fixed, so neither moves by itself.
@@ -322,6 +324,8 @@ pub struct CompParams {
     pub multi_stage: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Focus mode (a session field, `focus`, only while on).
     pub focus_mode: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The measured auto makeup (a session field, `auto_gain`).
+    pub auto: std::sync::Arc<crate::auto_gain::AutoGain>,
 }
 
 impl Default for CompParams {
@@ -367,6 +371,7 @@ impl Default for CompParams {
             gr_range: std::sync::Arc::new(mite_core::AtomicF32::new(GR_RANGE_DEFAULT)),
             multi_stage: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             focus_mode: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            auto: std::sync::Arc::default(),
         }
     }
 }
@@ -409,6 +414,7 @@ pub fn comp_settings(p: impl Fn(&str) -> f32) -> CompSettings {
         hold_ms: p(HOLD.id),
         makeup_db: p(MAKEUP.id),
         auto_makeup: on(p(AUTO_MAKEUP.id)),
+        auto_offset_db: 0.0,
         smart: Smart::from_index(index(p(SMART.id))),
         smart_amount: p(SMART_AMOUNT.id) / 100.0,
         target_gr_db: p(TARGET_GR.id),
@@ -447,6 +453,7 @@ impl CompParams {
             hold_ms: self.hold.value(),
             makeup_db: self.makeup.value(),
             auto_makeup: self.auto_makeup.value(),
+            auto_offset_db: 0.0,
             smart: Smart::from_index(self.smart.value().max(0) as usize),
             smart_amount: self.smart_amount.value() / 100.0,
             target_gr_db: self.target_gr.value(),
@@ -475,6 +482,9 @@ unsafe impl Params for CompParams {
         if self.multi_stage.load(std::sync::atomic::Ordering::Relaxed) {
             fields.insert(MULTI_STAGE_KEY.to_owned(), "1".to_owned());
         }
+        if let Some(text) = self.auto.save() {
+            fields.insert(AUTO_GAIN_KEY.to_owned(), text);
+        }
         fields
     }
 
@@ -483,6 +493,7 @@ unsafe impl Params for CompParams {
         self.display_range.store(mite_plugin::state::view_range(serialized, mite_plugin::state::DISPLAY_RANGE_KEY, LEVEL_RANGE_DEFAULT));
         self.gr_range.store(mite_plugin::state::view_range(serialized, mite_plugin::state::GR_RANGE_KEY, GR_RANGE_DEFAULT));
         self.multi_stage.store(serialized.get(MULTI_STAGE_KEY).is_some_and(|v| v == "1"), std::sync::atomic::Ordering::Relaxed);
+        self.auto.load(serialized.get(AUTO_GAIN_KEY).map(String::as_str));
         self.focus_mode.store(serialized.get(FOCUS_KEY).is_some_and(|v| v == "1"), std::sync::atomic::Ordering::Relaxed);
     }
 

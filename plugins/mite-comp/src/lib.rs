@@ -29,12 +29,14 @@ impl MiteComp {
 impl Default for MiteComp {
     fn default() -> Self {
         let params = Arc::new(CompParams::default());
-        let engine = CompEngine::new(48_000.0, &params.settings(None));
+        let mut engine = CompEngine::new(48_000.0, &params.settings(None));
+        engine.measure_auto(params.auto.clone());
         let mut shared = CompShared::with_stores(params.snapshots.clone(), params.preset.clone());
         shared.display_range = params.display_range.clone();
         shared.gr_range = params.gr_range.clone();
         shared.multi_stage = params.multi_stage.clone();
         shared.focus_mode = params.focus_mode.clone();
+        shared.auto = params.auto.clone();
         let shared = Arc::new(shared);
         Self { params, engine, shared, reported_latency: 0 }
     }
@@ -87,6 +89,7 @@ impl Plugin for MiteComp {
 
     fn initialize(&mut self, _layout: &AudioIOLayout, config: &BufferConfig, context: &mut impl InitContext<Self>) -> bool {
         let settings = self.params.settings(None);
+        self.engine.set_offline(config.process_mode != ProcessMode::Realtime);
         self.engine.prepare(config.sample_rate, &settings, &self.output());
         self.shared.sample_rate.store(config.sample_rate);
         self.reported_latency = self.engine.latency() as u32;

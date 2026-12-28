@@ -2,6 +2,7 @@
 //! bypass against the latency-aligned dry signal, output gain and balance), plus the history
 //! telemetry: one record per 5 ms slice, whatever the host's block size.
 
+use crate::auto_gain::AutoLink;
 use mite_core::HistoryTap;
 use mite_dsp::dynamics::{CompSettings, CompTelemetry, Compressor, MAX_LOOKAHEAD_MS, STAGES};
 use mite_dsp::output::{balance, DryDelay};
@@ -82,6 +83,8 @@ pub struct CompEngine {
     slice_len: usize,
     slice_pos: usize,
     acc: [f32; record::WIDTH],
+    /// Auto makeup measured on the sound itself; without it, the law from the settings.
+    auto: Option<AutoLink>,
 }
 
 impl CompEngine {
@@ -108,9 +111,22 @@ impl CompEngine {
             slice_len: 1,
             slice_pos: 0,
             acc: empty_record(),
+            auto: None,
         };
         e.prepare(sample_rate, s, &Output::default());
         e
+    }
+
+    /// Measures the auto makeup on the sound from now on (`auto_gain`). Allocates, starts its worker.
+    pub fn measure_auto(&mut self, shared: std::sync::Arc<crate::auto_gain::AutoGain>) {
+        self.auto = Some(AutoLink::new(shared, self.sample_rate));
+    }
+
+    /// Whether the host renders offline (then a change of settings waits for its makeup).
+    pub fn set_offline(&mut self, offline: bool) {
+        if let Some(a) = &mut self.auto {
+            a.set_offline(offline);
+        }
     }
 
     /// Sizes everything for `sample_rate`. Allocates.
@@ -130,6 +146,9 @@ impl CompEngine {
         }
         self.lookahead_ms = s.lookahead_ms;
         self.oversampling = s.oversampling;
+        if let Some(a) = &mut self.auto {
+            a.prepare(sample_rate);
+        }
         self.comp.prepare(sample_rate, s);
         self.reset(s, out);
     }
@@ -162,7 +181,8 @@ impl CompEngine {
     /// `s` with the lookahead, oversampling and monitoring in force (a change waits for the dip).
     fn active(&self, s: &CompSettings) -> CompSettings {
         let (listen, solo, mid_side) = self.heard;
-        CompSettings { listen, solo, mid_side, lookahead_ms: self.lookahead_ms, oversampling: self.oversampling, ..*s }
+        let auto_offset_db = self.auto.as_ref().map_or(0.0, AutoLink::offset_db);
+        CompSettings { auto_offset_db, listen, solo, mid_side, lookahead_ms: self.lookahead_ms, oversampling: self.oversampling, ..*s }
     }
 
     /// Runs the compressor and the resamplers at the oversampling in force, from rest.
@@ -181,6 +201,10 @@ impl CompEngine {
             return;
         }
         let len = channels.iter().map(|c| c.len()).min().unwrap_or(0);
+        if let Some(a) = &mut self.auto {
+            let key = key.filter(|k| !k.is_empty() && k.iter().all(|c| c.len() >= len)).map(|k| [&k[0][..len], &k[k.len().min(2) - 1][..len]]);
+            a.follow([&channels[0][..len], &channels[n_ch - 1][..len]], key, s);
+        }
         // Listen replaces the output with the detector signal: no mix, delta or bypass then.
         let (mix, delta, bypass) = if self.heard.0 { (1.0, false, false) } else { (out.mix, out.delta, out.bypass) };
         self.mix.set_target(mix);

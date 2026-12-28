@@ -111,7 +111,7 @@ pub fn comp_auto_makeup_db(s: &CompSettings) -> f32 {
         }
     }
     let rest_db = if rest.iter().any(|st| st.on) { auto_makeup_db(&rest) } else { 0.0 };
-    (vocal_db + rest_db).clamp(-24.0, 48.0)
+    (vocal_db + rest_db).clamp(-24.0, 48.0) + s.auto_offset_db
 }
 /// Smart: crest factor that leaves the release alone, dB; programme below this level is silence.
 const CREST_REF_DB: f32 = 10.0;
@@ -572,6 +572,8 @@ pub struct CompSettings {
     pub hold_ms: f32,
     pub makeup_db: f32,
     pub auto_makeup: bool,
+    /// Added to the auto makeup, dB: what a measurement of the sound itself corrects in the law.
+    pub auto_offset_db: f32,
     pub smart: Smart,
     pub smart_amount: f32,
     pub target_gr_db: f32,
@@ -600,6 +602,7 @@ impl Default for CompSettings {
             hold_ms: 0.0,
             makeup_db: 0.0,
             auto_makeup: false,
+            auto_offset_db: 0.0,
             smart: Smart::Off,
             smart_amount: 0.7,
             target_gr_db: 6.0,
