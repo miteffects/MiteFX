@@ -39,6 +39,7 @@ platforms you choose (GitHub: Actions → pick the workflow → Run workflow; or
 ```bash
 gh workflow run ci.yml -f windows=true -f macos=false -f linux=false                    # tests and validators
 gh workflow run release.yml -f windows=true -f macos=false -f linux=true                # build and publish
+gh workflow run release.yml -f windows=false -f macos=true -f linux=false                # then macOS on its own
 gh workflow run release.yml -f windows=true -f macos=false -f linux=false -f publish=false   # build only
 ```
 

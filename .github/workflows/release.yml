@@ -2,6 +2,8 @@ name: Release
 
 # Builds the downloads, only when asked for, on the platforms chosen: Actions → Release → Run
 # workflow, or `gh workflow run release.yml -f windows=true -f macos=false -f linux=true`.
+# macOS is a release of its own, started after the Windows and Linux one (`-f windows=false
+# -f linux=false -f macos=true`): GitHub often has no Mac, and waiting for one held up the others.
 # A platform left out keeps the download it has. With `publish` off the files are only attached to
 # the run. The files go to the current version's release (v + workspace version in Cargo.toml; the
 # tag moves to this commit); bump the workspace version to start a new release. The website links
@@ -15,9 +17,9 @@ on:
         type: boolean
         default: true
       macos:
-        description: macOS (GitHub often has no machine for it)
+        description: macOS (on its own, after the others; GitHub often has no machine for it)
         type: boolean
-        default: true
+        default: false
       linux:
         description: Linux
         type: boolean

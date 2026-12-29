@@ -1109,7 +1109,7 @@ Done and verified on Linux:
   - parameter values were not rescanned after a state load.
 - **Design:** third-pass tokens (`mitefx-tokens/3`) and `docs/design/interaction.md` are wired in.
 
-**Platforms by choice (2026-12-28, user: "not every build needs to be for building executable on each platform"):** a push is checked on Linux only; Windows and macOS checks, and the public downloads, are started by hand for the platforms chosen (README, "Releases"). CI runs: tests, clippy, bundles, clap-validator and pluginval strictness 10 (GUI tests skipped: hosted runners have no GPU). Since 2026-10-22 it bundles and validates every plugin (Mite Gain and Mite EQ), not only Mite Gain.
+**Platforms by choice (2026-12-28, user: "not every build needs to be for building executable on each platform"):** a push is checked on Linux only; Windows and macOS checks, and the public downloads, are started by hand for the platforms chosen (README, "Releases"). macOS is always a release of its own, after the Windows and Linux one (2026-12-29): GitHub often has no Mac, and waiting for one held up the others. CI runs: tests, clippy, bundles, clap-validator and pluginval strictness 10 (GUI tests skipped: hosted runners have no GPU). Since 2026-10-22 it bundles and validates every plugin (Mite Gain and Mite EQ), not only Mite Gain.
 
 Open:
 - AU via clap-wrapper.
