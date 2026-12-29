@@ -6,6 +6,7 @@ use mite_core::presets::CurrentPreset;
 use mite_core::snapshots::Snapshots;
 use mite_core::{BoolSpec, ChoiceSpec, ParamDisplay, ParamScale, ParamSpec};
 use mite_dsp::organ::{OrganSettings, DRAWBARS, VIBRATOS};
+use mite_dsp::speaker::{Speaker, SpeakerSettings};
 use mite_plugin::{bool_param, choice_param, float_param};
 use nih_plug::prelude::*;
 
@@ -41,17 +42,21 @@ pub const HARMONIC: ChoiceSpec = ChoiceSpec { id: "perc_harmonic", name: "Percus
 pub const SOFT: BoolSpec = BoolSpec { id: "perc_soft", name: "Percussion Soft", default: false };
 pub const FAST: BoolSpec = BoolSpec { id: "perc_fast", name: "Percussion Fast", default: true };
 
+/// The rotating speaker, and how hard its tubes are driven.
+pub const SPEAKER: ChoiceSpec = ChoiceSpec { id: "speaker", name: "Speaker", choices: &["Off", "Stop", "Slow", "Fast"], default: 2 };
+pub const DRIVE: ParamSpec = percent("drive", "Drive", 50.0);
+
 pub const CLICK: ParamSpec = percent("click", "Key Click", 45.0);
 pub const LEAKAGE: ParamSpec = percent("leakage", "Leakage", 25.0);
 pub const SWELL: ParamSpec = percent("swell", "Swell", 100.0);
 pub const OUT_GAIN: ParamSpec =
     ParamSpec { id: "out_gain", name: "Output", unit: "dB", min: -24.0, max: 24.0, default: 0.0, scale: ParamScale::Linear, smoothing_ms: 20.0, decimals: 1, wheel_step: 0.5, wheel_step_fine: 0.1, display: ParamDisplay::Number };
 
-const DIALS: [ParamSpec; 4] = [CLICK, LEAKAGE, SWELL, OUT_GAIN];
+const DIALS: [ParamSpec; 5] = [DRIVE, CLICK, LEAKAGE, SWELL, OUT_GAIN];
 
 pub fn manifest() -> String {
     let mut lines: Vec<String> = BARS.iter().map(ParamSpec::manifest_line).collect();
-    lines.extend([VIBRATO.manifest_line(), PERCUSSION.manifest_line(), HARMONIC.manifest_line(), SOFT.manifest_line(), FAST.manifest_line()]);
+    lines.extend([VIBRATO.manifest_line(), PERCUSSION.manifest_line(), HARMONIC.manifest_line(), SOFT.manifest_line(), FAST.manifest_line(), SPEAKER.manifest_line()]);
     lines.extend(DIALS.iter().map(ParamSpec::manifest_line));
     lines.join("\n") + "\n"
 }
@@ -81,6 +86,8 @@ pub struct OrganParams {
     pub harmonic: IntParam,
     pub soft: BoolParam,
     pub fast: BoolParam,
+    pub speaker: IntParam,
+    pub drive: FloatParam,
     pub click: FloatParam,
     pub leakage: FloatParam,
     pub swell: FloatParam,
@@ -98,6 +105,8 @@ impl Default for OrganParams {
             harmonic: choice_param(&HARMONIC, HARMONIC.name.to_owned()),
             soft: bool_param(&SOFT, SOFT.name.to_owned()),
             fast: bool_param(&FAST, FAST.name.to_owned()),
+            speaker: choice_param(&SPEAKER, SPEAKER.name.to_owned()),
+            drive: float_param(&DRIVE),
             click: float_param(&CLICK),
             leakage: float_param(&LEAKAGE),
             swell: float_param(&SWELL),
@@ -122,7 +131,16 @@ pub fn organ_settings(p: impl Fn(&str) -> f32) -> OrganSettings {
     }
 }
 
+/// The speaker's settings from plain values by id.
+pub fn speaker_settings(p: impl Fn(&str) -> f32) -> SpeakerSettings {
+    SpeakerSettings { speaker: Speaker::from_index(p(SPEAKER.id).round().max(0.0) as usize), drive: p(DRIVE.id) / 100.0 }
+}
+
 impl OrganParams {
+    pub fn speaker_settings(&self) -> SpeakerSettings {
+        SpeakerSettings { speaker: Speaker::from_index(self.speaker.value().max(0) as usize), drive: self.drive.value() / 100.0 }
+    }
+
     pub fn settings(&self) -> OrganSettings {
         OrganSettings {
             drawbars: std::array::from_fn(|i| self.bars[i].value()),
@@ -162,6 +180,8 @@ unsafe impl Params for OrganParams {
             p(HARMONIC.id, self.harmonic.as_ptr(), "Percussion"),
             p(SOFT.id, self.soft.as_ptr(), "Percussion"),
             p(FAST.id, self.fast.as_ptr(), "Percussion"),
+            p(SPEAKER.id, self.speaker.as_ptr(), "Speaker"),
+            p(DRIVE.id, self.drive.as_ptr(), "Speaker"),
             p(CLICK.id, self.click.as_ptr(), ""),
             p(LEAKAGE.id, self.leakage.as_ptr(), ""),
             p(SWELL.id, self.swell.as_ptr(), ""),

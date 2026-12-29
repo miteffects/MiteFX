@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use mite_organ::dsp::OrganEngine;
-use mite_organ::editor::{memory_host, output, settings, OrganView, ACCENT};
+use mite_organ::editor::{memory_host, output, settings, speaker, OrganView, ACCENT};
 use mite_organ::OrganShared;
 use mite_ui::{run_standalone, ParamHost, ThemeKind, WindowOptions};
 
@@ -26,9 +26,9 @@ fn main() -> Result<(), String> {
         let start = Instant::now();
         let (mut blocks, mut next) = (0u64, 0usize);
         loop {
-            let (s, out) = {
+            let (s, cabinet, out) = {
                 let h = params.lock().expect("host");
-                (settings(&*h), output(&*h))
+                (settings(&*h), speaker(&*h), output(&*h))
             };
             // The tune, round and round (8 s).
             let now = blocks as f64 * 512.0 / 48_000.0 % 8.0;
@@ -41,7 +41,7 @@ fn main() -> Result<(), String> {
             }
             let (mut l, mut r) = (vec![0.0f32; 512], vec![0.0f32; 512]);
             engine.follow_pointer(&audio);
-            engine.process(&mut [&mut l, &mut r], 0..512, &s, &out, &audio);
+            engine.process(&mut [&mut l, &mut r], 0..512, &s, &cabinet, &out, &audio);
             engine.publish(&audio);
             blocks += 1;
             let due = start + Duration::from_secs_f64(blocks as f64 * 512.0 / 48_000.0);

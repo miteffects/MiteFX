@@ -1,6 +1,6 @@
 //! Mite Organ (docs/design/organ-brief.md): a tonewheel organ, computed (`mite_dsp::organ`): 91
-//! wheels, nine drawbars, key click, percussion, scanner vibrato and chorus. MiteFX's first
-//! instrument: notes in, no audio in.
+//! wheels, nine drawbars, key click, percussion, scanner vibrato and chorus, into a tube amplifier
+//! and a rotating speaker. MiteFX's first instrument: notes in, no audio in.
 
 use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicU32, AtomicU64};
@@ -100,7 +100,7 @@ impl Plugin for MiteOrgan {
     ];
 
     const SAMPLE_ACCURATE_AUTOMATION: bool = true;
-    /// Notes, and the expression and sustain pedals.
+    /// Notes, the expression and sustain pedals, and the wheel for the speaker's speed.
     const MIDI_INPUT: MidiConfig = MidiConfig::MidiCCs;
 
     type SysExMessage = ();
@@ -122,7 +122,7 @@ impl Plugin for MiteOrgan {
 
     fn initialize(&mut self, _layout: &AudioIOLayout, config: &BufferConfig, context: &mut impl InitContext<Self>) -> bool {
         self.engine.prepare(config.sample_rate);
-        context.set_latency_samples(0);
+        context.set_latency_samples(mite_dsp::speaker::latency() as u32);
         true
     }
 
@@ -131,7 +131,7 @@ impl Plugin for MiteOrgan {
     }
 
     fn process(&mut self, buffer: &mut Buffer, _aux: &mut AuxiliaryBuffers, context: &mut impl ProcessContext<Self>) -> ProcessStatus {
-        let (settings, output) = (self.params.settings(), self.params.output());
+        let (settings, speaker, output) = (self.params.settings(), self.params.speaker_settings(), self.params.output());
         self.engine.follow_pointer(&self.shared);
         let len = buffer.samples();
         let mut next = context.next_event();
@@ -142,7 +142,7 @@ impl Plugin for MiteOrgan {
                 next = context.next_event();
             }
             let end = next.map_or(len, |e| (e.timing() as usize).min(len));
-            self.engine.process(buffer.as_slice(), at..end, &settings, &output, &self.shared);
+            self.engine.process(buffer.as_slice(), at..end, &settings, &speaker, &output, &self.shared);
             at = end;
         }
         // Events stamped past the end of the block, or in an empty one, are not lost.

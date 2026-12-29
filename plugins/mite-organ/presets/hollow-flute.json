@@ -13,6 +13,8 @@
     "upper_1_13": 0.0,
     "upper_1": 0.0,
     "vibrato": 2.0,
-    "click": 20.0
+    "click": 20.0,
+    "speaker": 2.0,
+    "drive": 30.0
   }
 }

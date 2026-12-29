@@ -46,8 +46,15 @@ const TICK_HZ: f32 = 6000.0;
 const MAX_TICK: usize = 128;
 /// The last contact of the slowest and the fastest press, after the first (ms).
 const SPREAD_MS: (f32, f32) = (14.0, 3.0);
-/// A contact's ramp with Click at 0 and at 100 % (ms).
-const RAMP_MS: (f32, f32) = (9.0, 0.17);
+/// A contact's ramp with Click at 0, and from `SNAP_FROM` on (ms: a tick, or less).
+const RAMP_MS: (f32, f32) = (9.0, 0.12);
+/// From this much Click on a contact closes at once, as metal does, and only its bouncing grows.
+const SNAP_FROM: f32 = 0.35;
+/// A closing contact springs open again: after this long, for this long the first time (ms), each
+/// time this much shorter.
+const BOUNCE_MS: (f32, f32) = (0.35, 0.9);
+const BOUNCE_LESS: f32 = 0.6;
+const BOUNCES: usize = 5;
 /// Percussion's capacitor (0.33 µF) through 4.7 MΩ, slow, and with 1.5 MΩ across that, fast; and
 /// its recharge through 104 kΩ (time constants, s).
 const PERC_DECAY_S: (f32, f32) = (1.551, 0.375);
@@ -196,6 +203,8 @@ pub struct Organ {
     /// How full percussion's capacitor is (0…1).
     charge: f32,
     fresh: bool,
+    /// The wheels a contact snapped on or off in this tick.
+    snapped: [bool; WHEELS],
     main_out: [f32; MAX_TICK],
     perc_out: [f32; MAX_TICK],
     scanner: Scanner,
@@ -207,6 +216,22 @@ fn hash(a: usize, b: usize) -> f32 {
     h = h.wrapping_mul(0x2c1b_3c6d);
     h ^= h >> 13;
     (h >> 8) as f32 / (1u32 << 24) as f32
+}
+
+/// Whether a contact `ms` after closing is off its bar again; `own` (0…1) is what this one is like.
+fn bouncing(ms: f32, own: f32) -> bool {
+    let (mut at, mut gap) = (BOUNCE_MS.0 * (0.6 + 0.8 * own), BOUNCE_MS.1 * (0.6 + 0.8 * own));
+    for _ in 0..BOUNCES {
+        if ms < at {
+            return false;
+        }
+        if ms < at + gap {
+            return true;
+        }
+        at += gap + BOUNCE_MS.0;
+        gap *= BOUNCE_LESS;
+    }
+    false
 }
 
 /// One pole towards `to`.
@@ -249,6 +274,7 @@ impl Organ {
             ninth: 1.0,
             charge: 1.0,
             fresh: true,
+            snapped: [false; WHEELS],
             main_out: [0.0; MAX_TICK],
             perc_out: [0.0; MAX_TICK],
             scanner: Scanner::new(fs as f32),
@@ -334,7 +360,8 @@ impl Organ {
         glide(&mut self.ninth, if s.percussion { 0.0 } else { 1.0 }, k);
         self.fresh = false;
 
-        let ramp = dt * 1000.0 / (RAMP_MS.0 * (RAMP_MS.1 / RAMP_MS.0).powf(click));
+        let ramp = dt * 1000.0 / (RAMP_MS.0 * (RAMP_MS.1 / RAMP_MS.0).powf((click / SNAP_FROM).min(1.0)));
+        self.snapped = [false; WHEELS];
         let ms = dt * 1000.0;
         let mut sounding = false;
         for (n, key) in self.keys.iter_mut().enumerate() {
@@ -350,13 +377,15 @@ impl Organ {
                             c.age = 0;
                         }
                         c.ramp = if c.closed { (c.ramp + ramp).min(1.0) } else { (c.ramp - ramp).max(0.0) };
-                        // Two bounces, each its own length, as deep as Click.
-                        let t = f32::from(c.age) * ms;
                         let own = hash(n + 200, bar);
-                        let open = c.closed && ((0.35..0.7 + 0.4 * own).contains(&t) || (1.5..1.7 + 0.3 * own).contains(&t));
-                        c.gate = c.ramp * c.ramp * (3.0 - 2.0 * c.ramp) * if open { 1.0 - click * (0.5 + 0.4 * own) } else { 1.0 };
+                        let open = c.closed && bouncing(f32::from(c.age) * ms, own);
+                        let was = c.gate;
+                        c.gate = c.ramp * c.ramp * (3.0 - 2.0 * c.ramp) * if open { 1.0 - (1.6 * click).min(1.0) * (0.6 + 0.4 * own) } else { 1.0 };
+                        if click >= SNAP_FROM && (c.gate - was).abs() > 0.05 {
+                            self.snapped[wheel_of(n, bar)] = true;
+                        }
                         c.age = c.age.saturating_add(1);
-                        key.moving |= t < 2.5 || c.ramp != if c.closed { 1.0 } else { 0.0 };
+                        key.moving |= f32::from(c.age) * ms < 6.0 || c.ramp != if c.closed { 1.0 } else { 0.0 };
                     }
                     key.sounding |= c.gate > 0.0 || c.wait > 0;
                 }
@@ -433,6 +462,13 @@ impl Organ {
             let (mut m, dm) = (m0 * scale, (m1 - m0) * scale * per);
             let (mut p, dp) = (p0 * scale, (p1 - p0) * scale * per);
             let percussive = p0 != 0.0 || p1 != 0.0;
+            // A contact that snaps does it between two samples.
+            let (dm, dp) = if self.snapped[w] {
+                (m, p) = (m1 * scale, p1 * scale);
+                (0.0, 0.0)
+            } else {
+                (dm, dp)
+            };
             for i in 0..n {
                 let x = s + wheel.third * s * (3.0 - 4.0 * s * s);
                 self.main_out[i] += m * x;

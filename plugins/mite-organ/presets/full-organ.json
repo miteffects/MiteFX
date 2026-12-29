@@ -12,6 +12,8 @@
     "upper_1_35": 8.0,
     "upper_1_13": 8.0,
     "upper_1": 8.0,
-    "vibrato": 6.0
+    "vibrato": 6.0,
+    "speaker": 3.0,
+    "drive": 55.0
   }
 }

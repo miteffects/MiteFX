@@ -13,6 +13,8 @@
     "upper_1_13": 0.0,
     "upper_1": 0.0,
     "click": 0.0,
-    "leakage": 0.0
+    "leakage": 0.0,
+    "speaker": 0.0,
+    "drive": 0.0
   }
 }

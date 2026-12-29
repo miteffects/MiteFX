@@ -245,7 +245,8 @@ fn click_is_the_contacts_and_goes_from_none_to_plenty() {
     };
     let (none, half, full) = (burst(0.0), burst(0.45), burst(1.0));
     println!("click 0: {none:.1} dB under the note, 45: {half:.1}, 100: {full:.1}");
-    assert!(half > none + 6.0 && full > half + 6.0);
+    // From nothing, to what recordings of real ones have, to worn contacts.
+    assert!(none < -40.0 && half > none + 20.0 && full > half + 2.0);
 }
 
 #[test]

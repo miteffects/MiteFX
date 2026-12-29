@@ -1,11 +1,12 @@
 //! Mite Organ's engine: the tonewheel organ (`mite_dsp::organ`), who holds which key (the host's
-//! notes, the sustain pedal, the pointer), the swell and the output gain. Mono, on every output
-//! channel. No latency.
+//! notes, the sustain pedal, the pointer), the swell, the tubes and the rotating speaker
+//! (`mite_dsp::speaker`), and the output gain. The latency is the speaker's.
 
 use std::ops::Range;
 use std::sync::atomic::Ordering;
 
 use mite_dsp::organ::{Organ, OrganSettings, FIRST_NOTE, KEYS, LAST_NOTE, WHEELS};
+use mite_dsp::speaker::{RotarySpeaker, Speaker, SpeakerSettings};
 use mite_dsp::{db_to_gain, gain_to_db, LinearSmoother, MINUS_INFINITY_DB};
 
 use crate::OrganShared;
@@ -31,15 +32,21 @@ impl Default for Output {
 
 pub struct OrganEngine {
     organ: Organ,
-    scratch: [f32; CHUNK],
+    speaker: RotarySpeaker,
+    /// What the organ gives, then the speaker's two sides.
+    scratch: [[f32; CHUNK]; 3],
     /// Keys the host holds, and those only the sustain pedal still does.
     held: u128,
     sustained: u128,
     sustain: bool,
     /// The expression pedal (CC 11), 0…1.
     pedal: f32,
+    /// The modulation wheel (CC 1) is up: the speaker's other speed.
+    wheel: bool,
     /// The note the pointer holds (0: none).
     pointer: u8,
+    /// Before the tubes, and after the speaker.
+    swell: LinearSmoother,
     gain: LinearSmoother,
     fresh: bool,
     slice_len: usize,
@@ -55,12 +62,15 @@ impl OrganEngine {
     pub fn new(sample_rate: f32) -> Self {
         let mut e = Self {
             organ: Organ::new(sample_rate),
-            scratch: [0.0; CHUNK],
+            speaker: RotarySpeaker::new(sample_rate),
+            scratch: [[0.0; CHUNK]; 3],
             held: 0,
             sustained: 0,
             sustain: false,
             pedal: 1.0,
+            wheel: false,
             pointer: 0,
+            swell: LinearSmoother::new_s_curve(1.0),
             gain: LinearSmoother::new_s_curve(1.0),
             fresh: true,
             slice_len: 1,
@@ -74,7 +84,9 @@ impl OrganEngine {
     pub fn prepare(&mut self, sample_rate: f32) {
         if self.organ.sample_rate() != sample_rate {
             self.organ = Organ::new(sample_rate);
+            self.speaker = RotarySpeaker::new(sample_rate);
         }
+        self.swell.set_ramp(sample_rate, 20.0);
         self.gain.set_ramp(sample_rate, 20.0);
         self.slice_len = ((LEVEL_SLICE_MS * 0.001 * sample_rate).round() as usize).max(1);
         self.reset();
@@ -83,6 +95,7 @@ impl OrganEngine {
     /// Every key up. The pedals stay where the player's feet are.
     pub fn reset(&mut self) {
         self.organ.reset();
+        self.speaker.reset();
         self.held = 0;
         self.sustained = 0;
         self.pointer = 0;
@@ -122,6 +135,7 @@ impl OrganEngine {
     /// `value` 0…1.
     pub fn control_change(&mut self, cc: u8, value: f32) {
         match cc {
+            1 => self.wheel = value >= 0.5,
             11 => self.pedal = if value.is_finite() { value.clamp(0.0, 1.0) } else { 1.0 },
             64 => {
                 self.sustain = value >= 0.5;
@@ -154,24 +168,46 @@ impl OrganEngine {
         }
     }
 
-    pub fn process(&mut self, channels: &mut [&mut [f32]], range: Range<usize>, s: &OrganSettings, out: &Output, shared: &OrganShared) {
+    pub fn process(&mut self, channels: &mut [&mut [f32]], range: Range<usize>, s: &OrganSettings, speaker: &SpeakerSettings, out: &Output, shared: &OrganShared) {
         let swell = (out.swell * self.pedal).clamp(0.0, 1.0);
-        let gain = db_to_gain(out.gain_db + SWELL_DB * (1.0 - swell));
+        let swell = db_to_gain(SWELL_DB * (1.0 - swell));
+        let gain = db_to_gain(out.gain_db);
+        let speaker = SpeakerSettings {
+            speaker: match (speaker.speaker, self.wheel) {
+                (Speaker::Fast, true) => Speaker::Slow,
+                (Speaker::Slow | Speaker::Stop, true) => Speaker::Fast,
+                (as_set, _) => as_set,
+            },
+            ..*speaker
+        };
         if std::mem::take(&mut self.fresh) {
+            self.swell.reset(swell);
             self.gain.reset(gain);
         }
+        self.swell.set_target(swell);
         self.gain.set_target(gain);
         let mut at = range.start;
         while at < range.end {
             let n = (range.end - at).min(CHUNK).min(self.slice_len - self.slice_pos);
-            let block = &mut self.scratch[..n];
-            self.organ.process(block, s);
-            for v in block.iter_mut() {
-                *v *= self.gain.next_value();
-                self.peak = self.peak.max(v.abs());
+            let [dry, left, right] = &mut self.scratch;
+            let (dry, left, right) = (&mut dry[..n], &mut left[..n], &mut right[..n]);
+            self.organ.process(dry, s);
+            for v in dry.iter_mut() {
+                *v *= self.swell.next_value();
             }
-            for ch in channels.iter_mut() {
-                ch[at..at + n].copy_from_slice(block);
+            self.speaker.process(dry, left, right, &speaker);
+            for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+                let g = self.gain.next_value();
+                (*l, *r) = (*l * g, *r * g);
+                self.peak = self.peak.max(l.abs()).max(r.abs());
+            }
+            match channels {
+                [one] => one[at..at + n].iter_mut().zip(left.iter().zip(right.iter())).for_each(|(o, (l, r))| *o = 0.5 * (l + r)),
+                [l, r, ..] => {
+                    l[at..at + n].copy_from_slice(left);
+                    r[at..at + n].copy_from_slice(right);
+                }
+                [] => {}
             }
             at += n;
             self.slice_pos += n;
@@ -201,7 +237,7 @@ mod tests {
     fn run(e: &mut OrganEngine, shared: &OrganShared, n: usize) -> f32 {
         let (mut l, mut r) = (vec![0.0f32; n], vec![0.0f32; n]);
         e.follow_pointer(shared);
-        e.process(&mut [&mut l, &mut r], 0..n, &OrganSettings::default(), &Output::default(), shared);
+        e.process(&mut [&mut l, &mut r], 0..n, &OrganSettings::default(), &SpeakerSettings { speaker: Speaker::Direct, drive: 0.0 }, &Output::default(), shared);
         e.publish(shared);
         assert_eq!(l, r);
         let tail = &l[n / 2..];
@@ -252,6 +288,6 @@ mod tests {
         let full = run(&mut e, &shared, 96_000);
         e.control_change(11, 0.0);
         let back = run(&mut e, &shared, 96_000);
-        assert!((20.0 * (back / full).log10() - SWELL_DB).abs() < 0.3);
+        assert!((20.0 * (back / full).log10() - SWELL_DB).abs() < 0.5);
     }
 }

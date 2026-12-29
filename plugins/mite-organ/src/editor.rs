@@ -11,6 +11,7 @@ use std::time::Instant;
 
 use mite_core::ParamSpec;
 use mite_dsp::organ::{wheel_hz, OrganSettings, DRAWBARS, FIRST_NOTE, FIRST_WHEEL_NOTE, LAST_NOTE, WHEELS};
+use mite_dsp::speaker::SpeakerSettings;
 use mite_dsp::pitch::note_of;
 use mite_ui::kurbo::{Affine, Cap, Line, Point, Rect, RoundedRect, Stroke};
 use mite_ui::paint::{glow_fill, glow_stroke, panel};
@@ -57,10 +58,11 @@ const SLOT: f64 = BAR_PANEL.y0 + 26.0;
 const NOTCH: f64 = 30.0;
 const HANDLE_H: f64 = 40.0;
 
-const GROUPS: [(&str, &str, Rect); 3] = [
-    ("VIBRATO", "the scanner: V sweeps the pitch, C mixes that with the dry sound into a chorus", Rect::new(672.0, LOWER, 1168.0, LOWER + 88.0)),
-    ("PERCUSSION", "a decaying harmonic on the first key of a phrase; it strikes again once every key is up", Rect::new(672.0, LOWER + 98.0, 1168.0, LOWER + 186.0)),
-    ("TONE", "the organ's wear, and the player's foot", Rect::new(672.0, LOWER + 196.0, 1168.0, HELP_TOP - 8.0)),
+const GROUPS: [(&str, &str, Rect); 4] = [
+    ("VIBRATO", "the scanner: V sweeps the pitch, C mixes that with the dry sound into a chorus", Rect::new(672.0, LOWER, 1168.0, LOWER + 70.0)),
+    ("PERCUSSION", "a decaying harmonic on the first key of a phrase; it strikes again once every key is up", Rect::new(672.0, LOWER + 78.0, 1168.0, LOWER + 148.0)),
+    ("ROTATING SPEAKER", "a turning horn and drum in a box, two microphones beside it", Rect::new(672.0, LOWER + 156.0, 1168.0, LOWER + 226.0)),
+    ("TONE", "the tubes, the organ's wear, and the player's foot", Rect::new(672.0, LOWER + 234.0, 1168.0, HELP_TOP - 8.0)),
 ];
 const DIAL_D: f64 = 52.0;
 const PILL_H: f64 = 28.0;
@@ -158,6 +160,10 @@ fn plain(host: &dyn ParamHost, id: &str) -> f32 {
     host.plain(id, host.normalized(id))
 }
 
+pub fn speaker(host: &dyn ParamHost) -> SpeakerSettings {
+    speaker_settings(|id| plain(host, id))
+}
+
 /// The organ's settings as a host's parameters set them.
 pub fn settings(host: &dyn ParamHost) -> OrganSettings {
     organ_settings(|id| plain(host, id))
@@ -176,9 +182,11 @@ pub enum Pill {
     Harmonic(usize),
     Soft,
     Fast,
+    /// Off, stop, slow, fast.
+    Speaker(usize),
 }
 
-const PILLS: [(Pill, &str); 12] = [
+const PILLS: [(Pill, &str); 16] = [
     (Pill::Vibrato(0), "OFF"),
     (Pill::Vibrato(1), "V1"),
     (Pill::Vibrato(2), "V2"),
@@ -191,6 +199,10 @@ const PILLS: [(Pill, &str); 12] = [
     (Pill::Harmonic(1), "3RD"),
     (Pill::Soft, "SOFT"),
     (Pill::Fast, "FAST"),
+    (Pill::Speaker(0), "OFF"),
+    (Pill::Speaker(1), "STOP"),
+    (Pill::Speaker(2), "SLOW"),
+    (Pill::Speaker(3), "FAST"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -241,12 +253,12 @@ pub struct OrganView {
 
 impl OrganView {
     pub fn new(shared: Arc<OrganShared>) -> Self {
-        let tone = GROUPS[2].2;
-        let dials = [(CLICK, "CLICK"), (LEAKAGE, "LEAKAGE"), (SWELL, "SWELL")];
+        let tone = GROUPS[3].2;
+        let dials = [(DRIVE, "DRIVE"), (CLICK, "CLICK"), (LEAKAGE, "LEAKAGE"), (SWELL, "SWELL")];
         let knobs = dials
             .into_iter()
             .enumerate()
-            .map(|(i, (spec, label))| Knob::new(spec, label, KnobKind::Unipolar, Point::new(tone.x0 + tone.width() * (i as f64 + 0.5) / 3.0, tone.center().y + 2.0), DIAL_D))
+            .map(|(i, (spec, label))| Knob::new(spec, label, KnobKind::Unipolar, Point::new(tone.x0 + tone.width() * (i as f64 + 0.5) / 4.0, tone.center().y - 4.0), DIAL_D))
             .collect();
         Self {
             session: Session::new(SessionConfig { plugin: PLUGIN, factory: FACTORY, sound_ids: preset_ids(), snapshot_ids: preset_ids() }, shared.snapshots.clone(), shared.preset.clone()),
@@ -292,7 +304,7 @@ impl OrganView {
         let at = |group: usize, i: usize, w: f64, gap: f64| {
             let g = GROUPS[group].2;
             let x = g.x0 + 14.0 + i as f64 * (w + gap);
-            Rect::new(x, g.y0 + 40.0, x + w, g.y0 + 40.0 + PILL_H)
+            Rect::new(x, g.y0 + 32.0, x + w, g.y0 + 32.0 + PILL_H)
         };
         match pill {
             Pill::Vibrato(i) => at(0, i, 60.0, 8.0),
@@ -300,6 +312,7 @@ impl OrganView {
             Pill::Harmonic(i) => at(1, 1 + i, 87.0, 8.0),
             Pill::Soft => at(1, 3, 87.0, 8.0),
             Pill::Fast => at(1, 4, 87.0, 8.0),
+            Pill::Speaker(i) => at(2, i, 111.0, 8.0),
         }
     }
 
@@ -310,6 +323,7 @@ impl OrganView {
             Pill::Harmonic(i) => plain(host, HARMONIC.id).round() as usize == i,
             Pill::Soft => plain(host, SOFT.id) >= 0.5,
             Pill::Fast => plain(host, FAST.id) >= 0.5,
+            Pill::Speaker(i) => plain(host, SPEAKER.id).round() as usize == i,
         }
     }
 
@@ -317,6 +331,7 @@ impl OrganView {
         let (id, v) = match pill {
             Pill::Vibrato(i) => (VIBRATO.id, i as f32),
             Pill::Harmonic(i) => (HARMONIC.id, i as f32),
+            Pill::Speaker(i) => (SPEAKER.id, i as f32),
             Pill::Percussion => (PERCUSSION.id, f32::from(u8::from(!Self::is_on(host, pill)))),
             Pill::Soft => (SOFT.id, f32::from(u8::from(!Self::is_on(host, pill)))),
             Pill::Fast => (FAST.id, f32::from(u8::from(!Self::is_on(host, pill)))),
@@ -445,7 +460,7 @@ impl OrganView {
         let percussion = Self::is_on(cx.host, Pill::Percussion);
         for (pill, text) in PILLS {
             let on = Self::is_on(cx.host, pill);
-            let live = percussion || matches!(pill, Pill::Vibrato(_) | Pill::Percussion);
+            let live = percussion || matches!(pill, Pill::Vibrato(_) | Pill::Percussion | Pill::Speaker(_));
             let hot = self.hot == Some(Hot::Pill(pill));
             let r = RoundedRect::from_rect(Self::pill(pill), PILL_H / 2.0);
             let ink = theme.accent;
@@ -501,8 +516,12 @@ impl OrganView {
                     Pill::Percussion => "Percussion — a decaying harmonic when a key goes down with no other held. It silences the 1' drawbar.".to_owned(),
                     Pill::Harmonic(0) => "2nd harmonic — an octave over the key".to_owned(),
                     Pill::Harmonic(_) => "3rd harmonic — an octave and a fifth over the key".to_owned(),
-                    Pill::Soft => "Soft — half the percussion; without it, it is louder and the drawbars step back 3 dB".to_owned(),
-                    Pill::Fast => "Fast — gone in a second; without it, in four".to_owned(),
+                    Pill::Soft => "Soft — half the percussion; without it, it is louder and the drawbars step back 6 dB".to_owned(),
+                    Pill::Fast => "Fast — gone in half a second; without it, in two".to_owned(),
+                    Pill::Speaker(0) => "Off — the amplifier straight, without the speaker".to_owned(),
+                    Pill::Speaker(1) => "Stop — the horn and the drum come to rest, wherever they are".to_owned(),
+                    Pill::Speaker(2) => "Slow — the horn turns 50 times a minute, the drum 40. The modulation wheel switches to fast".to_owned(),
+                    Pill::Speaker(_) => "Fast — 400 times a minute; the drum takes some seconds to follow. The modulation wheel switches to slow".to_owned(),
                 })
             }
             None => {}
@@ -514,6 +533,7 @@ impl OrganView {
         if let Some(k) = self.knobs.iter().find(|k| over(k.bounds())) {
             let v = plain(host, &k.id);
             let words = match k.spec.id {
+                "drive" => " — how hard the organ pushes the tubes: clean at 0, a growl on chords at the top. Swell comes before it".to_owned(),
                 "click" => " — how hard the nine contacts under a key close: nothing at 0, then the knock at the front of every note".to_owned(),
                 "leakage" => " — how much each pickup hears of the wheels beside it: the haze of an old organ".to_owned(),
                 _ if self.pedal < 0.995 => format!(" — the volume pedal; your controller (CC 11) holds it at {:.0} % of this", self.pedal * 100.0),

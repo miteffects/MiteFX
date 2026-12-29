@@ -896,8 +896,15 @@ from that circuit, the vibrato line solved as its schematic (V1 ±11, V2 ±23, V
 the lifted return, percussion from its capacitor and tube. What is documented, measured, borrowed or
 still an estimate is in the brief's table; click, leakage and percussion's level are the open ones.
 
-Next: clean console recordings to compare with, slice 2 (tube drive, a better rotary, for Mod too), slice 3 (lower manual, pedals, drawbars on
-MIDI controllers). Held back from the release until heard.
+**Slice 2 built 2026-12-29**, after the user heard slice 1 ("still low quality … its top end is not
+good"): `mite_dsp::speaker`, a tube preamp and power stage into a rotating speaker made from the
+measured responses of a real horn (`speaker_data`), on by default (`speaker`, `drive`; CC 1 switches
+the speed). Matched against twelve recorded notes of a real organ: distortion, balance, and the
+attack's top, which had been up to 49 dB short because our contacts closed over 1.5 ms (at the
+default Click) instead of at once. 5 samples of latency (the oversampler).
+
+Next: the same speaker as an option in Mod, slice 3 (lower manual, pedals, drawbars on MIDI
+controllers). Held back from the release until the user is happy with it.
 
 ---
 

@@ -29,4 +29,5 @@ fn the_defaults_are_the_engines() {
     assert_eq!(p.settings(), mite_dsp::organ::OrganSettings::default());
     assert_eq!(p.output(), mite_organ::dsp::Output::default());
     assert_eq!(mite_organ::editor::settings(&mite_organ::editor::memory_host()), p.settings());
+    assert_eq!(mite_organ::editor::speaker(&mite_organ::editor::memory_host()), p.speaker_settings());
 }

@@ -14,6 +14,8 @@
     "upper_1": 0.0,
     "vibrato": 6.0,
     "percussion": 1.0,
-    "perc_soft": 1.0
+    "perc_soft": 1.0,
+    "speaker": 2.0,
+    "drive": 40.0
   }
 }

@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use mite_organ::dsp::OrganEngine;
-use mite_organ::editor::{memory_host, output, settings, OrganView, ACCENT};
+use mite_organ::editor::{memory_host, output, settings, speaker, OrganView, ACCENT};
 use mite_organ::params::BARS;
 use mite_organ::OrganShared;
 use mite_ui::kurbo::Point;
@@ -40,7 +40,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         [43u8, 59, 65, 69, 74].into_iter().for_each(|n| engine.note_on(n, 0.8));
     }
     let (mut l, mut r) = (vec![0.0f32; 9600], vec![0.0f32; 9600]);
-    engine.process(&mut [&mut l, &mut r], 0..9600, &settings(&host), &output(&host), &shared);
+    engine.process(&mut [&mut l, &mut r], 0..9600, &settings(&host), &speaker(&host), &output(&host), &shared);
     engine.publish(&shared);
     let mut view = OrganView::new(shared.clone());
     view.tick(&host);
