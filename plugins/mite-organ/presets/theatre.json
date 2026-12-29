@@ -1,0 +1,18 @@
+{
+  "plugin": "Mite Organ",
+  "version": 1,
+  "name": "Theatre",
+  "params": {
+    "upper_16": 8.0,
+    "upper_5_13": 6.0,
+    "upper_8": 8.0,
+    "upper_4": 8.0,
+    "upper_2_23": 6.0,
+    "upper_2": 8.0,
+    "upper_1_35": 4.0,
+    "upper_1_13": 4.0,
+    "upper_1": 6.0,
+    "vibrato": 3.0,
+    "click": 10.0
+  }
+}

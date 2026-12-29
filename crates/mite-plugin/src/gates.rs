@@ -21,6 +21,8 @@ pub struct Gates {
     state: Option<Vec<u8>>,
     /// Parameters the step test sets first (by name, CLAP units), unless it steps them.
     hold: Vec<(String, f64)>,
+    /// Keys held throughout (an instrument has no input to hear).
+    keys: Vec<u8>,
     pub sample_rate: f64,
 }
 
@@ -63,7 +65,7 @@ pub fn test_signal(rate: f64, n: usize) -> [Vec<f32>; 2] {
 
 impl Gates {
     pub fn new(entry: &'static clap_plugin_entry, id: &str) -> Self {
-        Self { entry, id: id.to_owned(), state: None, hold: Vec::new(), sample_rate: 48_000.0 }
+        Self { entry, id: id.to_owned(), state: None, hold: Vec::new(), keys: Vec::new(), sample_rate: 48_000.0 }
     }
 
     /// Loads the newest golden state `<dir>/<prefix>.state.v<N>.json` (a state that switches the
@@ -95,6 +97,12 @@ impl Gates {
         self
     }
 
+    /// For an instrument: these MIDI keys are held from the first block of every run.
+    pub fn playing(mut self, keys: &[u8]) -> Self {
+        self.keys = keys.to_vec();
+        self
+    }
+
     fn instance(&self, rate: f64) -> ClapInstance {
         self.loaded(rate, false)
     }
@@ -113,6 +121,7 @@ impl Gates {
         if offline {
             p.set_render_offline(true);
         }
+        p.hold_keys(&self.keys);
         p.activate(rate, MAX_BLOCK);
         p
     }
@@ -388,6 +397,7 @@ impl Gates {
                 let mut p = ClapInstance::new(self.entry, &self.id);
                 // Refusing it is fine; whatever it did, the plugin must still play.
                 p.load(&state);
+                p.hold_keys(&self.keys);
                 p.activate(self.sample_rate, MAX_BLOCK);
                 let mut finite = true;
                 for k in 0..8 {
@@ -512,17 +522,22 @@ impl Gates {
 /// `block_tolerance` is the largest difference allowed between block sizes (0: bit-identical);
 /// `skip` names parameters left out of the ramp test (each with its reason beside it); the
 /// optional `hold = [("LFO 1 Rate", 0.02)]` sets parameters first in it (see [`Gates::holding`]).
+/// An instrument adds `keys = [48, 60]`, held throughout (see [`Gates::playing`]).
 #[macro_export]
 macro_rules! gate_tests {
     ($krate:ident, $plugin:ident, $prefix:literal, block_tolerance = $tol:expr, skip = [$($skip:literal),* $(,)?]) => {
         $crate::gate_tests!($krate, $plugin, $prefix, block_tolerance = $tol, skip = [$($skip),*], hold = []);
     };
     ($krate:ident, $plugin:ident, $prefix:literal, block_tolerance = $tol:expr, skip = [$($skip:literal),* $(,)?], hold = [$(($hold:literal, $value:expr)),* $(,)?]) => {
+        $crate::gate_tests!($krate, $plugin, $prefix, block_tolerance = $tol, skip = [$($skip),*], hold = [$(($hold, $value)),*], keys = []);
+    };
+    ($krate:ident, $plugin:ident, $prefix:literal, block_tolerance = $tol:expr, skip = [$($skip:literal),* $(,)?], hold = [$(($hold:literal, $value:expr)),* $(,)?], keys = [$($key:literal),* $(,)?]) => {
         fn gates() -> $crate::gates::Gates {
             use nih_plug::prelude::ClapPlugin;
             let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/golden");
             let g = $crate::gates::Gates::new(&$krate::clap_entry, $krate::$plugin::CLAP_ID).with_golden_state(&dir, $prefix);
             $(let g = g.holding($hold, $value);)*
+            let g = g.playing(&[$($key),*]);
             g
         }
 

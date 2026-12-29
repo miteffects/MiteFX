@@ -8,7 +8,7 @@ use std::ptr;
 
 use clap_sys::audio_buffer::clap_audio_buffer;
 use clap_sys::entry::clap_plugin_entry;
-use clap_sys::events::{clap_event_header, clap_event_param_value, clap_input_events, clap_output_events, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE};
+use clap_sys::events::{clap_event_header, clap_event_note, clap_event_param_value, clap_input_events, clap_output_events, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_NOTE_OFF, CLAP_EVENT_NOTE_ON, CLAP_EVENT_PARAM_VALUE};
 use clap_sys::ext::audio_ports::{clap_audio_port_info, clap_plugin_audio_ports, CLAP_EXT_AUDIO_PORTS};
 use clap_sys::ext::latency::{clap_plugin_latency, CLAP_EXT_LATENCY};
 use clap_sys::ext::render::{clap_plugin_render, CLAP_EXT_RENDER, CLAP_RENDER_OFFLINE, CLAP_RENDER_REALTIME};
@@ -36,6 +36,26 @@ pub struct ClapInstance {
     _host: Box<clap_host>,
     active: bool,
     steady: i64,
+    /// Keys held from the first block on ([`ClapInstance::hold_keys`]), and whether they still
+    /// have to go down.
+    held: Vec<u8>,
+    strike: bool,
+}
+
+/// A key going down or up `offset` samples into a block (channel 1).
+#[derive(Debug, Clone, Copy)]
+pub struct Note {
+    pub offset: u32,
+    pub key: u8,
+    pub on: bool,
+}
+
+/// An input event as CLAP lays it out: either kind begins with its header.
+#[repr(C)]
+union InputEvent {
+    header: clap_event_header,
+    note: clap_event_note,
+    param: clap_event_param_value,
 }
 
 /// A parameter as the plugin describes it to a host.
@@ -83,7 +103,7 @@ impl ClapInstance {
             let plugin = ((*factory).create_plugin.expect("create_plugin"))(factory, &*host, id.as_ptr());
             assert!(!plugin.is_null(), "unknown plugin id {id:?}");
             assert!(((*plugin).init.expect("init"))(plugin), "plugin init failed");
-            Self { entry, plugin, _host: host, active: false, steady: 0 }
+            Self { entry, plugin, _host: host, active: false, steady: 0, held: Vec::new(), strike: false }
         }
     }
 
@@ -93,6 +113,13 @@ impl ClapInstance {
             let ext = ((*self.plugin).get_extension.expect("get_extension"))(self.plugin, id.as_ptr()) as *const T;
             ext.as_ref()
         }
+    }
+
+    /// For an instrument: these keys go down in the first block after an activation or a reset and
+    /// stay down (a host that resets a plugin plays its notes again).
+    pub fn hold_keys(&mut self, keys: &[u8]) {
+        self.held = keys.to_vec();
+        self.strike = true;
     }
 
     /// Every parameter the plugin exposes.
@@ -188,6 +215,7 @@ impl ClapInstance {
         }
         self.active = true;
         self.steady = 0;
+        self.strike = true;
     }
 
     pub fn deactivate(&mut self) {
@@ -203,6 +231,7 @@ impl ClapInstance {
 
     /// The plugin's `reset()`: what a host calls on a transport jump (clears the DSP state).
     pub fn reset(&mut self) {
+        self.strike = true;
         // SAFETY: the plugin is active.
         unsafe { ((*self.plugin).reset.expect("reset"))(self.plugin) }
     }
@@ -210,6 +239,11 @@ impl ClapInstance {
     /// Runs one block: `main` (the main input's channels, replaced by the output) with the other
     /// input ports silent, and `changes` (sorted by offset) as parameter events.
     pub fn process(&mut self, main: &mut [Vec<f32>], changes: &[ParamChange]) {
+        self.play(main, changes, &[]);
+    }
+
+    /// [`process`](Self::process) with `notes` (sorted by offset) as well.
+    pub fn play(&mut self, main: &mut [Vec<f32>], changes: &[ParamChange], notes: &[Note]) {
         assert!(self.active, "activate first");
         let frames = main.iter().map(Vec::len).min().unwrap_or(0);
         let ins = self.ports(true);
@@ -222,28 +256,31 @@ impl ClapInstance {
         let buffer = |ptrs: &mut Vec<*mut f32>| clap_audio_buffer { data32: ptrs.as_mut_ptr(), data64: ptr::null_mut(), channel_count: ptrs.len() as u32, latency: 0, constant_mask: 0 };
         let inputs: Vec<clap_audio_buffer> = in_ptrs.iter_mut().map(buffer).collect();
         let mut outputs: Vec<clap_audio_buffer> = out_ptrs.iter_mut().map(buffer).collect();
-        let events: Vec<clap_event_param_value> = changes
+        let header = |size: usize, time: u32, type_: u16| clap_event_header { size: size as u32, time, space_id: CLAP_CORE_EVENT_SPACE_ID, type_, flags: 0 };
+        let struck: Vec<Note> = if std::mem::take(&mut self.strike) { self.held.iter().map(|&key| Note { offset: 0, key, on: true }).collect() } else { Vec::new() };
+        let mut events: Vec<(u32, InputEvent)> = changes
             .iter()
-            .map(|c| clap_event_param_value {
-                header: clap_event_header { size: std::mem::size_of::<clap_event_param_value>() as u32, time: c.offset, space_id: CLAP_CORE_EVENT_SPACE_ID, type_: CLAP_EVENT_PARAM_VALUE, flags: 0 },
-                param_id: c.id,
-                cookie: ptr::null_mut(),
-                note_id: -1,
-                port_index: -1,
-                channel: -1,
-                key: -1,
-                value: c.value,
+            .map(|c| {
+                let header = header(std::mem::size_of::<clap_event_param_value>(), c.offset, CLAP_EVENT_PARAM_VALUE);
+                (c.offset, InputEvent { param: clap_event_param_value { header, param_id: c.id, cookie: ptr::null_mut(), note_id: -1, port_index: -1, channel: -1, key: -1, value: c.value } })
             })
             .collect();
+        events.extend(struck.iter().chain(notes).map(|n| {
+            let header = header(std::mem::size_of::<clap_event_note>(), n.offset, if n.on { CLAP_EVENT_NOTE_ON } else { CLAP_EVENT_NOTE_OFF });
+            (n.offset, InputEvent { note: clap_event_note { header, note_id: -1, port_index: 0, channel: 0, key: i16::from(n.key), velocity: 0.8 } })
+        }));
+        // Stable: at one offset the parameters come first, as they were given.
+        events.sort_by_key(|e| e.0);
         unsafe extern "C" fn size(list: *const clap_input_events) -> u32 {
-            // SAFETY: `ctx` is the events Vec below.
-            unsafe { (*((*list).ctx as *const Vec<clap_event_param_value>)).len() as u32 }
+            // SAFETY: `ctx` is the events Vec above.
+            unsafe { (*((*list).ctx as *const Vec<(u32, InputEvent)>)).len() as u32 }
         }
         unsafe extern "C" fn get(list: *const clap_input_events, index: u32) -> *const clap_event_header {
-            // SAFETY: `ctx` is the events Vec below; the plugin asks for indices below `size`.
+            // SAFETY: `ctx` is the events Vec above; the plugin asks for indices below `size`, and
+            // the pointer covers the whole event, whichever kind it is.
             unsafe {
-                let events: &Vec<clap_event_param_value> = &*((*list).ctx as *const Vec<clap_event_param_value>);
-                &events[index as usize].header
+                let events: &Vec<(u32, InputEvent)> = &*((*list).ctx as *const Vec<(u32, InputEvent)>);
+                (&raw const events[index as usize].1).cast()
             }
         }
         unsafe extern "C" fn push(_: *const clap_output_events, _: *const clap_event_header) -> bool {

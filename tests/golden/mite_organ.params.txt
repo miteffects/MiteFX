@@ -1,0 +1,18 @@
+upper_16 |  | 0 | 8 | 8 | Linear
+upper_5_13 |  | 0 | 8 | 8 | Linear
+upper_8 |  | 0 | 8 | 8 | Linear
+upper_4 |  | 0 | 8 | 0 | Linear
+upper_2_23 |  | 0 | 8 | 0 | Linear
+upper_2 |  | 0 | 8 | 0 | Linear
+upper_1_35 |  | 0 | 8 | 0 | Linear
+upper_1_13 |  | 0 | 8 | 0 | Linear
+upper_1 |  | 0 | 8 | 0 | Linear
+vibrato | choice | Off, V1, V2, V3, C1, C2, C3 | 0
+percussion | bool | false
+perc_harmonic | choice | 2nd, 3rd | 1
+perc_soft | bool | false
+perc_fast | bool | true
+click | % | 0 | 100 | 45 | Linear
+leakage | % | 0 | 100 | 25 | Linear
+swell | % | 0 | 100 | 100 | Linear
+out_gain | dB | -24 | 24 | 0 | Linear

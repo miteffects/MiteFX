@@ -1,0 +1,63 @@
+{
+  "fields": {
+    "mitefx_state": "1",
+    "preset": "Jazz Trio",
+    "snapshots": "{\"active\":0,\"slots\":[{\"click\":0.7,\"leakage\":0.25,\"perc_fast\":1.0,\"perc_harmonic\":0.0,\"perc_soft\":0.0,\"percussion\":1.0,\"upper_1\":0.625,\"upper_16\":1.0,\"upper_1_13\":0.0,\"upper_1_35\":0.0,\"upper_2\":0.0,\"upper_2_23\":0.0,\"upper_4\":0.75,\"upper_5_13\":1.0,\"upper_8\":1.0,\"vibrato\":1.0},{\"click\":0.5},null,null]}"
+  },
+  "params": {
+    "click": {
+      "f32": 70.0
+    },
+    "leakage": {
+      "f32": 25.0
+    },
+    "out_gain": {
+      "f32": 0.0
+    },
+    "perc_fast": {
+      "bool": true
+    },
+    "perc_harmonic": {
+      "i32": 0
+    },
+    "perc_soft": {
+      "bool": false
+    },
+    "percussion": {
+      "bool": true
+    },
+    "swell": {
+      "f32": 100.0
+    },
+    "upper_1": {
+      "f32": 5.0
+    },
+    "upper_16": {
+      "f32": 8.0
+    },
+    "upper_1_13": {
+      "f32": 0.0
+    },
+    "upper_1_35": {
+      "f32": 0.0
+    },
+    "upper_2": {
+      "f32": 0.0
+    },
+    "upper_2_23": {
+      "f32": 0.0
+    },
+    "upper_4": {
+      "f32": 6.0
+    },
+    "upper_5_13": {
+      "f32": 8.0
+    },
+    "upper_8": {
+      "f32": 8.0
+    },
+    "vibrato": {
+      "i32": 6
+    }
+  }
+}

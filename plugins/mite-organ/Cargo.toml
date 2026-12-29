@@ -1,0 +1,26 @@
+[package]
+name = "mite_organ"
+description = "Mite Organ: a tonewheel organ — 91 wheels, nine drawbars, key click, percussion and scanner vibrato, computed"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[dependencies]
+mite-core.workspace = true
+mite-dsp.workspace = true
+mite-plugin.workspace = true
+mite-ui.workspace = true
+nih_plug.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+assert_no_alloc = { git = "https://github.com/robbert-vdh/rust-assert-no-alloc.git", branch = "feature/nested-permit-forbid" }
+baseview.workspace = true
+png = "0.18"

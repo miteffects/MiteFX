@@ -58,3 +58,6 @@ name = "Mite Cut"
 
 [mite_leveler]
 name = "Mite Leveler"
+
+[mite_organ]
+name = "Mite Organ"

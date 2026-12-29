@@ -10,7 +10,8 @@
 
 ## 1. Vision
 
-MiteFX is a free, open-source suite of studio effects that aims to be **better than FabFilter**:
+MiteFX is a free, open-source suite of studio effects (and, since 2026-12-29, a
+first instrument, Mite Organ) that aims to be **better than FabFilter**:
 better sound, more features, and a better-looking, faster-to-use interface. It should
 never become something people pirate, because it costs nothing and nobody can lock it up.
 
@@ -117,6 +118,8 @@ MiteFX/
 | Pitch detection (McLeod pitch method, sub-cent), notes and cents against a reference | `mite_dsp::pitch` (`PitchDetector`, `note_of`, `note_hz`; Tuner, 2026-11-04) |
 | Doubling: per-note timing, detune, level and tone from an onset detector, switched before each note arrives; chorus; placement | `mite_dsp::doubler` (`Doubler`; Double, 2026-11-04) |
 | Modulation matrix: two LFOs (seven shapes, sync locked to the song, phase), an envelope follower, eight slots each moving a target by a share of its knob's travel, in 32-sample control steps counted from the start (block-size invariant), sources smoothed 2 ms | `mite_dsp::modmatrix` (`Matrix::steps`, `lfo_at`); parameters `mite_core::modmatrix` (`manifest_lines`, `modulate`, `MatrixTap`); host glue and per-block plumbing `mite_plugin::matrix` (`MatrixParams`, `MatrixRunner`); the panel `mite_ui::widgets::matrix` (`MatrixPanel`, `knob_modulation`, `Knob::draw_modulation`). Delay, Sat, Mod; 2026-11-05 |
+| Tonewheel organ: 91 wheels on the real gears, nine drawbars with foldback, contacts that click, leakage, percussion, the scanner's vibrato and chorus; ticks on its own clock (block-size invariant) | `mite_dsp::organ` (`Organ`, `wheel_hz`, `wheel_of`; Organ, 2026-12-29) |
+| An instrument's gates: keys held throughout every check | `mite_plugin::gate_tests!(…, keys = [48, 60])`; notes at any offset in a test: `ClapInstance::play` (2026-12-29) |
 | Modulation: one smooth LFO (six shapes, sync locked to the song), chorus, ensemble, flanger (through zero), phaser (2–24 stages), vibrato, rotary speaker (horn and drum with their own inertia), micro pitch shift (correlation-matched splices), their responses for drawing; the doubler's sinc reads | `mite_dsp::modulation` (`Mod`, `shape_at`, `flanger_response`, `phaser_response`, `rotor_time_s`; Mod, 2026-11-05) |
 | Spectral noise reduction: learned or tracked noise floor (minimum statistics), a gate per bin with knee, smoothing across frequency, attack/release, the profile as a density per Hz at log points (portable across rates) | `mite_dsp::denoise` (`Denoiser`; DeNoise, 2026-11-09; Gate's spectral mode can build on it) |
 | De-essing: relative (band against the whole) or absolute detection, dynamic shelf / three-bell band / wide reduction exactly the identity at rest, lookahead, smart release | `mite_dsp::deess` (`DeEsser`, `response_db`; DeEss, 2026-11-05) |
@@ -874,6 +877,24 @@ the target line, which drags; a phrase drags up and down, double-click is automa
 splits or joins, Ctrl-click tells breath from voice, Ctrl+Z undoes; dials TARGET, AMOUNT, DETAIL,
 BREATHS. 1.2 ms a frame at 2× on a 4-minute take (`examples/drag_bench.rs`, `preview.rs`).
 Not in it: a real-time mode for hosts without ARA. A track that has Mite Pitch levels there (§14e).
+
+### 20. Mite Organ. Rival: B-3 emulations (Blue3, B-3X, VB3-II)
+
+**The first instrument** (user, 2026-12-29: "would we be able to replicate famous hammond?"; the
+name is ours, Hammond and Leslie are trademarks). Brief: `docs/design/organ-brief.md`, with what is
+documented fact about the real organ and what is our estimate.
+
+**Slice 1 built 2026-12-29, unheard:** `mite_dsp::organ` (computed, no samples) and
+`plugins/mite-organ`: one manual, nine drawbars, percussion, V1–C3, click, leakage, swell; CC 11 and
+CC 64; 11 presets. No audio input, so no bypass; notes in (`MIDI_INPUT`), which no plugin had before.
+Measured: A4 440.0 Hz and every wheel within 2 cents of equal temperament, 3.0 dB a drawbar step,
+percussion −60 dB in 1 s, V3 ±54 cents, no latency, 2.3 % of a core for eight keys with every drawbar
+out. `examples/render.rs` plays a tune through a preset into a WAV, with Mod's Rotary if asked.
+
+Next: slice 2 (tube drive, a better rotary, for Mod too), slice 3 (lower manual, pedals, drawbars on
+MIDI controllers). Held back from the release until heard.
+
+---
 
 ## 7. Shared UX system (Claude Design brief)
 

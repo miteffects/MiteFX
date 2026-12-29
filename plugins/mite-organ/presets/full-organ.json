@@ -1,0 +1,17 @@
+{
+  "plugin": "Mite Organ",
+  "version": 1,
+  "name": "Full Organ",
+  "params": {
+    "upper_16": 8.0,
+    "upper_5_13": 8.0,
+    "upper_8": 8.0,
+    "upper_4": 8.0,
+    "upper_2_23": 8.0,
+    "upper_2": 8.0,
+    "upper_1_35": 8.0,
+    "upper_1_13": 8.0,
+    "upper_1": 8.0,
+    "vibrato": 6.0
+  }
+}

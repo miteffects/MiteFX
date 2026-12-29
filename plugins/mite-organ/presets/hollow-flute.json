@@ -1,0 +1,18 @@
+{
+  "plugin": "Mite Organ",
+  "version": 1,
+  "name": "Hollow Flute",
+  "params": {
+    "upper_16": 0.0,
+    "upper_5_13": 0.0,
+    "upper_8": 8.0,
+    "upper_4": 0.0,
+    "upper_2_23": 8.0,
+    "upper_2": 0.0,
+    "upper_1_35": 0.0,
+    "upper_1_13": 0.0,
+    "upper_1": 0.0,
+    "vibrato": 2.0,
+    "click": 20.0
+  }
+}
