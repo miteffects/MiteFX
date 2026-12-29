@@ -6,8 +6,8 @@
 //! resistance wire of its own: what arrives is `OPEN / (SOURCE_OHMS + TAPER_OHMS)`, less when
 //! other contacts draw on the wheel (the readings are taken with the key's nine closed).
 
-/// Each wheel's voltage with nothing connected, scaled so that the median key's 8' drawbar gets
-/// 1. Wheels 12-90 from readings through the keys (Hammond's chart and six consoles), the
+/// Each wheel's voltage with nothing connected, scaled to 1 at the median key's 8' drawbar.
+/// Wheels 12-90 from readings through the keys (Hammond's chart and six consoles), the
 /// pedals' wheels 0-11 from readings on the busbar.
 pub const OPEN: [f32; 91] = [
     403.54, 396.73, 422.15, 396.98, 389.85, 370.70, 486.82, 498.98, 664.20, 486.83, 568.10, 507.78, 70.79,
