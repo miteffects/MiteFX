@@ -52,4 +52,6 @@ Pages (`.github/workflows/pages.yml`).
 ## License
 
 GPL-3.0-or-later (see [`LICENSE`](LICENSE)). The Manrope font is under the SIL Open Font License.
+Mite Organ's console measurements are Kon Zissis's compilation, by way of
+[RF-Organ](https://github.com/kalexis1994/RF-Organ) (GPL-2.0-or-later).
 VST is a trademark of Steinberg Media Technologies GmbH.

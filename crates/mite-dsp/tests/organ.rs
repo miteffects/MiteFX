@@ -113,7 +113,12 @@ fn a_released_key_goes_silent_and_silence_is_silent() {
     o.note_on(48, 0.5);
     assert!(rms(&play(&mut o, &s, 0.3)) > 0.01);
     o.note_off(48);
+    // The vibrato line rings on for a moment.
     play(&mut o, &s, 0.05);
+    let ring = play(&mut o, &s, 0.1).iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    println!("50 ms after the key: {:.0} dB", db(ring.into()));
+    assert!(ring < 1e-5);
+    play(&mut o, &s, 0.35);
     assert!(play(&mut o, &s, 0.1).iter().all(|v| v.abs() < 1e-9));
 }
 
@@ -324,4 +329,76 @@ fn a_chord_costs_little() {
     let x = play(&mut o, &s, 4.0);
     let peak = x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
     println!("8 keys, all drawbars out: peak {:.1} dBFS, {:.1} dBFS rms, {:.2} % of a core", db(peak.into()), db(rms(&x)), start.elapsed().as_secs_f64() / 4.0 * 100.0);
+}
+
+/// What a console gave through each of these contacts: key, drawbar, dB (medians of up to seven
+/// charts; source in `organ_data.rs`).
+const READINGS: [(u8, usize, f64); 79] = [
+    (0, 0, -2.8), (1, 0, -3.1), (2, 0, -3.1), (3, 0, -3.9), (4, 0, -3.8), (5, 0, -3.5), (6, 0, -3.8), (7, 0, -3.5),
+    (8, 0, -3.9), (9, 0, -3.3), (10, 0, -5.2), (11, 0, -5.9), (24, 0, 8.5), (25, 0, 8.0), (26, 0, 8.2), (27, 0, 7.7),
+    (28, 0, 7.5), (29, 0, 7.6), (30, 0, 7.6), (31, 0, 7.4), (32, 0, 6.9), (33, 0, 6.3), (34, 0, 5.8), (35, 0, 5.5),
+    (17, 1, 4.9), (18, 1, 4.9), (19, 1, 4.7), (20, 1, 5.1), (21, 1, 4.8), (22, 1, 4.5), (23, 1, 4.5), (24, 1, 3.9),
+    (25, 1, 4.0), (26, 1, 4.0), (27, 1, 3.7), (28, 1, 3.7), (0, 8, 1.4), (1, 8, 1.3), (2, 8, 1.1), (3, 8, 0.8),
+    (4, 8, 1.2), (5, 8, 1.0), (6, 8, 0.8), (7, 8, 0.5), (8, 8, 0.7), (9, 8, 0.1), (10, 8, 0.1), (11, 8, -0.2),
+    (12, 8, 0.5), (13, 8, -0.4), (14, 8, 0.3), (15, 8, -0.1), (16, 8, -0.4), (17, 8, -1.1), (18, 8, -0.6), (19, 8, -1.3),
+    (20, 8, -1.7), (21, 8, -1.8), (22, 8, -1.1), (23, 8, -1.9), (24, 8, -2.0), (25, 8, -2.3), (26, 8, -2.6), (27, 8, -3.2),
+    (28, 8, -3.0), (29, 8, -3.2), (30, 8, -5.4), (31, 8, -5.7), (32, 8, -4.6), (33, 8, -4.9), (34, 8, -4.8), (35, 8, -4.7),
+    (36, 8, -6.5), (37, 8, -6.4), (38, 8, -7.3), (39, 8, -7.6), (40, 8, -7.3), (41, 8, -7.6), (42, 8, -8.5),
+];
+
+/// The amplitude of one contact's wheel with nothing else sounding.
+fn contact(key: u8, bar: usize) -> f64 {
+    let mut o = Organ::new(FS);
+    o.note_on(FIRST_NOTE + key, 1.0);
+    let s = bars(&[(bar, 8.0)]);
+    play(&mut o, &s, 0.1);
+    tone(&play(&mut o, &s, 0.2), wheel_hz(wheel_of(key.into(), bar)))
+}
+
+#[test]
+fn every_contact_read_on_real_consoles_is_as_loud_as_it_was() {
+    let off: Vec<f64> = READINGS.iter().map(|&(k, b, want)| db(contact(k, b)) - want).collect();
+    let mean = off.iter().sum::<f64>() / off.len() as f64;
+    let worst = off.iter().fold(0.0f64, |m, d| m.max((d - mean).abs()));
+    println!("{} contacts, furthest from the readings: {worst:.2} dB", off.len());
+    assert!(worst < 0.3, "{worst}");
+}
+
+#[test]
+fn contacts_on_one_wheel_rob_each_other() {
+    // One wheel through the 8′ of C4 and the 4′ of C3: less than the sum of the two.
+    let (low, high) = (24u8, 36u8);
+    assert_eq!(wheel_of(low.into(), 3), wheel_of(high.into(), 2));
+    let hz = wheel_hz(wheel_of(high.into(), 2));
+    let s = bars(&[(2, 8.0), (3, 8.0)]);
+    let mut o = Organ::new(FS);
+    o.note_on(FIRST_NOTE + low, 1.0);
+    o.note_on(FIRST_NOTE + high, 1.0);
+    play(&mut o, &s, 0.1);
+    let both = tone(&play(&mut o, &s, 0.2), hz);
+    let sum = contact(low, 3) + contact(high, 2);
+    println!("two contacts on one wheel: {:.2} dB under their sum", db(sum / both));
+    assert!(both < 0.95 * sum && both > contact(low, 3).max(contact(high, 2)));
+}
+
+#[test]
+fn percussion_falls_as_its_capacitor_empties() {
+    let mut times = Vec::new();
+    for fast in [false, true] {
+        let s = OrganSettings { percussion: true, perc_fast: fast, ..pure() };
+        let hz = wheel_hz(wheel_of(24, 4));
+        let mut o = Organ::new(FS);
+        play(&mut o, &s, 0.05);
+        o.note_on(60, 1.0);
+        play(&mut o, &s, 0.012);
+        let x = play(&mut o, &s, 4.0);
+        let level = |at: f32| tone(&x[(at * FS) as usize..][..960], hz);
+        let start = level(0.0);
+        let falls = |d: f64| (0..390).map(|k| k as f32 / 100.0).find(|&t| db(level(t) / start) < -d).unwrap();
+        println!("fast {fast}: starts {:.1} dB, −20 dB after {:.2} s, −40 after {:.2} s", db(start), falls(20.0), falls(40.0));
+        times.push((db(start), falls(20.0)));
+    }
+    assert!((times[0].1 - 0.70).abs() < 0.06 && (times[1].1 - 0.17).abs() < 0.04, "{times:?}");
+    // Half as loud again (3.5 dB), less what it has already lost in the first 20 ms.
+    assert!(times[1].0 - times[0].0 > 0.5 && times[1].0 - times[0].0 < 3.5, "{times:?}");
 }

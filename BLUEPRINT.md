@@ -888,10 +888,15 @@ documented fact about the real organ and what is our estimate.
 `plugins/mite-organ`: one manual, nine drawbars, percussion, V1–C3, click, leakage, swell; CC 11 and
 CC 64; 11 presets. No audio input, so no bypass; notes in (`MIDI_INPUT`), which no plugin had before.
 Measured: A4 440.0 Hz and every wheel within 2 cents of equal temperament, 3.0 dB a drawbar step,
-percussion −60 dB in 1 s, V3 ±54 cents, no latency, 2.3 % of a core for eight keys with every drawbar
-out. `examples/render.rs` plays a tune through a preset into a WAV, with Mod's Rotary if asked.
+no latency, 3.4 % of a core for eight keys with every drawbar out. `examples/render.rs` plays a tune through a preset into a WAV, with Mod's Rotary if asked.
 
-Next: slice 2 (tube drive, a better rotary, for Mod too), slice 3 (lower manual, pedals, drawbars on
+**The model redone from sources, 2026-12-29** (user: "we should be more precise with this"): wheel
+voltages, impedances and the 549 taper wires as measured on real consoles (`organ_data`), robbing
+from that circuit, the vibrato line solved as its schematic (V1 ±11, V2 ±23, V3 ±34 cents), chorus by
+the lifted return, percussion from its capacitor and tube. What is documented, measured, borrowed or
+still an estimate is in the brief's table; click, leakage and percussion's level are the open ones.
+
+Next: clean console recordings to compare with, slice 2 (tube drive, a better rotary, for Mod too), slice 3 (lower manual, pedals, drawbars on
 MIDI controllers). Held back from the release until heard.
 
 ---

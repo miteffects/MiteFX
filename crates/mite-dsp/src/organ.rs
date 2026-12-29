@@ -6,15 +6,21 @@
 //! - **Wheels** ([`wheel_hz`]): 20 turns a second through the twelve gear pairs, 2–192 teeth.
 //!   Their phases are counted, not accumulated, so a wheel nobody plays costs nothing.
 //! - **Contacts:** each closes at its own moment (faster keys closer together), with a ramp and a
-//!   bounce set by Click. Several contacts on one wheel share its output (loudness robbing).
-//! - **Percussion:** the 2nd or 3rd harmonic of the keys held, on one decay for the whole manual,
-//!   which recharges only once every key is up.
-//! - **Scanner:** an 18-section delay line whose taps a rotor sweeps there and back 6.9 times a
-//!   second (V1–V3), or that mixed with the dry sound (C1–C3).
+//!   bounce set by Click. Each is fed through a resistance wire of its own from a wheel with an
+//!   impedance of its own, as measured (`organ_data`): that is what makes the drawbars even over
+//!   the manual, and contacts on one wheel rob each other.
+//! - **Percussion:** the 2nd or 3rd harmonic of the keys held, on one capacitor for the whole
+//!   manual that drives a tube towards cut-off, and recharges only once every key is up.
+//! - **Scanner:** the vibrato line's own circuit (18 coils and capacitors), whose taps a rotor
+//!   sweeps there and back 412 times a minute (V1–V3); lifting the line's ground end on a
+//!   resistor leaves the dry sound in (C1–C3).
+//!
+//! Which numbers are documented, measured or estimated: the brief, §2.
 //!
 //! Everything runs on the engine's own clock in ticks of about 1/6000 s, so the output does not
 //! depend on the host's blocks. No latency.
 
+use crate::organ_data::{OPEN, SOURCE_OHMS, TAPER_OHMS};
 use crate::LinearSmoother;
 
 pub const WHEELS: usize = 91;
@@ -34,31 +40,43 @@ const OFFSETS: [usize; DRAWBARS] = [0, 19, 12, 24, 31, 36, 40, 43, 48];
 const PERC_BARS: [usize; 2] = [3, 4];
 const PERC_MUTES: usize = 8;
 
-/// One drawbar full out on one key (peak).
-const FULL_LEVEL: f32 = 0.06;
+/// The median key's 8′ drawbar full out (peak); the others lie around it as measured.
+const FULL_LEVEL: f32 = 0.04;
 const TICK_HZ: f32 = 6000.0;
 const MAX_TICK: usize = 128;
 /// The last contact of the slowest and the fastest press, after the first (ms).
 const SPREAD_MS: (f32, f32) = (14.0, 3.0);
 /// A contact's ramp with Click at 0 and at 100 % (ms).
 const RAMP_MS: (f32, f32) = (9.0, 0.17);
-/// What a second contact takes from a wheel both draw on.
-const ROBBING: f32 = 0.15;
-/// Percussion's time to −60 dB, slow and fast (s), and its recharge (time constant, s).
-const PERC_T60: (f32, f32) = (4.0, 1.0);
-const PERC_CHARGE_S: f32 = 0.025;
-/// Percussion's level over a full drawbar, normal and soft; and the drawbars under normal.
+/// Percussion's capacitor (0.33 µF) through 4.7 MΩ, slow, and with 1.5 MΩ across that, fast; and
+/// its recharge through 104 kΩ (time constants, s).
+const PERC_DECAY_S: (f32, f32) = (1.551, 0.375);
+const PERC_CHARGE_S: f32 = 0.0343;
+/// What the control tube loses over the capacitor's whole way (10 V towards cut-off), in dB.
+const PERC_RANGE_DB: f32 = 55.0;
+/// Fast starts this much louder (its bias resistor is switched out).
+const PERC_FAST_GAIN: f32 = 1.5;
+/// Percussion's level over a full drawbar, normal and soft; and the drawbars under normal (−6 dB).
 const PERC_LEVEL: (f32, f32) = (1.6, 0.8);
-const PERC_DUCK: f32 = 0.708;
+const PERC_DUCK: f32 = 0.5012;
 
-const SCANNER_HZ: f64 = 6.87;
+/// The scanner's rotor: 412 turns a minute.
+const SCANNER_HZ: f64 = 412.0 / 60.0;
 const SECTIONS: usize = 18;
-/// The whole line's delay (s) and each section's low-pass (Hz: −3 dB at about 6 kHz at its end).
-const LINE_S: f32 = 1.1e-3;
-const SECTION_HZ: f32 = 30_000.0;
-const SECTION_LEN: usize = 32;
-/// The line sections each vibrato setting's nine scanner plates are wired to.
-const TAPS: [[usize; 9]; 3] = [[0, 1, 2, 3, 4, 5, 6, 7, 8], [0, 1, 2, 4, 6, 8, 9, 10, 12], [0, 1, 3, 6, 11, 12, 15, 17, 18]];
+const NODES: usize = SECTIONS + 1;
+/// The vibrato line: coils in series (H), a capacitor to the return after each (F), the resistor
+/// at its end and the one its return stands on in chorus (Ω).
+const COIL_H: f64 = 0.5;
+const CAP_F: f64 = 4e-9;
+const LAST_CAP_F: f64 = 1e-9;
+const END_OHM: f64 = 15_000.0;
+const CHORUS_OHM: f64 = 22_000.0;
+/// The first six taps are divided down: upper and lower resistor (Ω).
+const DIVIDERS: [(f64, f64); 6] = [(27e3, 68e3), (56e3, 150e3), (39e3, 150e3), (33e3, 180e3), (18e3, 180e3), (12e3, 180e3)];
+/// The nodes of the line each depth's nine scanner plates are wired to.
+const TAPS: [[usize; 9]; 3] = [[0, 1, 2, 3, 4, 5, 6, 7, 8], [0, 1, 2, 4, 6, 8, 10, 11, 12], [0, 1, 3, 6, 9, 12, 15, 17, 18]];
+/// The vibrato channel against the direct one (balanced by a selected resistor in the console).
+const VIBRATO_GAIN: f64 = 1.17;
 /// Off, V1–V3, C1–C3.
 pub const VIBRATOS: usize = 7;
 
@@ -78,6 +96,19 @@ pub fn wheel_of(key: usize, bar: usize) -> usize {
         w -= 12;
     }
     if w < 12 { w + 12 } else { w }
+}
+
+/// The wheels in `w`'s compartment, which all turn at its speed: the one on its own shaft (four
+/// octaves of teeth away; the 192 teeth go with 16) and the two on the other. Some places are
+/// empty.
+pub fn compartment(w: usize) -> (Option<usize>, [Option<usize>; 2]) {
+    // Which gear, and which of the eight tooth counts.
+    let (note, teeth) = if w < 84 { (w % 12, w / 12) } else { (w - 84 + 5, 7) };
+    let at = |teeth: usize| match teeth {
+        7 => (5..12).contains(&note).then(|| 84 + note - 5),
+        t => Some(12 * t + note),
+    };
+    (at((teeth + 4) % 8), [at((teeth + 2) % 8), at((teeth + 6) % 8)])
 }
 
 /// A drawbar's gain at `position` (0…8): 3 dB a step, off at 0.
@@ -139,6 +170,7 @@ struct Wheel {
     /// The rotation per sample.
     rot: (f32, f32),
     /// Its output, and its third harmonic (low wheels are not quite sines).
+    /// `level` is what it gives with nothing connected.
     level: f32,
     third: f32,
 }
@@ -161,7 +193,8 @@ pub struct Organ {
     perc_mix: f32,
     duck: f32,
     ninth: f32,
-    envelope: f32,
+    /// How full percussion's capacitor is (0…1).
+    charge: f32,
     fresh: bool,
     main_out: [f32; MAX_TICK],
     perc_out: [f32; MAX_TICK],
@@ -195,8 +228,7 @@ impl Organ {
                 step: (hz / fs * 2f64.powi(64)) as u64,
                 start: (f64::from(hash(w, 77)) * 2f64.powi(64)) as u64,
                 rot: (turn.sin() as f32, turn.cos() as f32),
-                // The filters behind the pickups ease the top off, and no two wheels are alike.
-                level: 10f32.powf((-2.5 * (w as f32 / 90.0).powi(3) + 1.2 * (hash(w, 5) - 0.5)) / 20.0),
+                level: OPEN[w],
                 third: if w < 48 { 0.012 * (1.0 - w as f32 / 48.0) } else { 0.0 },
             }
         });
@@ -215,7 +247,7 @@ impl Organ {
             perc_mix: 0.0,
             duck: 1.0,
             ninth: 1.0,
-            envelope: 1.0,
+            charge: 1.0,
             fresh: true,
             main_out: [0.0; MAX_TICK],
             perc_out: [0.0; MAX_TICK],
@@ -236,7 +268,7 @@ impl Organ {
         self.keys = [KeyState::default(); KEYS];
         self.main = [[0.0; WHEELS]; 2];
         self.perc = [[0.0; WHEELS]; 2];
-        self.envelope = 1.0;
+        self.charge = 1.0;
         // The settings are taken whole at the next tick, not glided to.
         self.fresh = true;
         self.scanner.reset();
@@ -296,7 +328,7 @@ impl Organ {
             glide(b, drawbar_gain(p), k);
         }
         glide(&mut self.leakage, 0.045 * s.leakage.clamp(0.0, 1.0), k);
-        glide(&mut self.perc_level, if !s.percussion { 0.0 } else if s.perc_soft { PERC_LEVEL.1 } else { PERC_LEVEL.0 }, k);
+        glide(&mut self.perc_level, if !s.percussion { 0.0 } else if s.perc_soft { PERC_LEVEL.1 } else { PERC_LEVEL.0 } * if s.perc_fast { PERC_FAST_GAIN } else { 1.0 }, k);
         glide(&mut self.perc_mix, if s.perc_third { 1.0 } else { 0.0 }, k);
         glide(&mut self.duck, if s.percussion && !s.perc_soft { PERC_DUCK } else { 1.0 }, k);
         glide(&mut self.ninth, if s.percussion { 0.0 } else { 1.0 }, k);
@@ -332,14 +364,18 @@ impl Organ {
             sounding |= key.sounding;
         }
 
-        // One capacitor for the whole manual: it empties while a key holds it, and fills again
-        // only once they are all up (so a legato line has one percussion, its first note's).
-        self.envelope = if sounding {
-            let t60 = if s.perc_fast { PERC_T60.1 } else { PERC_T60.0 };
-            self.envelope * (-6.908 * dt / t60).exp()
+        // One capacitor for the whole manual: it empties while any key holds its 1′ contact closed,
+        // and fills again only once they are all open (so a legato line has one percussion, its
+        // first note's, and one struck again at once is weaker).
+        self.charge = if self.keys.iter().any(|k| k.contacts[PERC_MUTES].closed) {
+            let tau = if s.perc_fast { PERC_DECAY_S.1 } else { PERC_DECAY_S.0 };
+            self.charge * (-dt / tau).exp()
         } else {
-            1.0 - (1.0 - self.envelope) * (-dt / PERC_CHARGE_S).exp()
+            1.0 - (1.0 - self.charge) * (-dt / PERC_CHARGE_S).exp()
         };
+        // Its voltage takes the tube to cut-off: near enough so many dB a volt, then nothing.
+        let floor = 10f32.powf(-PERC_RANGE_DB / 20.0);
+        let envelope = (floor.powf(1.0 - self.charge) - floor) / (1.0 - floor);
 
         self.main[0] = self.main[1];
         self.perc[0] = self.perc[1];
@@ -349,28 +385,31 @@ impl Organ {
                 for (bar, c) in key.contacts.iter().enumerate().filter(|(_, c)| c.gate > 0.0) {
                     let w = wheel_of(n, bar);
                     let ninth = if bar == PERC_MUTES { self.ninth } else { 1.0 };
-                    drawn[w] += c.gate * self.bars[bar] * ninth * self.duck;
-                    load[w] += c.gate;
+                    let through = c.gate / f32::from(TAPER_OHMS[n][bar]);
+                    drawn[w] += through * self.bars[bar] * ninth * self.duck;
+                    load[w] += through;
                 }
                 for (bar, mix) in PERC_BARS.into_iter().zip([1.0 - self.perc_mix, self.perc_mix]) {
-                    perc[wheel_of(n, bar)] += key.contacts[bar].gate * mix;
+                    perc[wheel_of(n, bar)] += key.contacts[bar].gate / f32::from(TAPER_OHMS[n][bar]) * mix;
                 }
             }
         }
         let leak = self.leakage;
-        let level = self.perc_level * self.envelope;
+        let level = self.perc_level * envelope;
         for w in 0..WHEELS {
-            let robbed = 1.0 / (1.0 + ROBBING * (load[w] - 1.0).max(0.0));
-            self.main[1][w] = drawn[w] * robbed;
-            self.perc[1][w] = perc[w] * level;
+            // The voltage left at the wheel's terminal with all its contacts drawing on it.
+            let terminal = self.wheels[w].level / (1.0 + SOURCE_OHMS[w] * load[w]);
+            self.main[1][w] = drawn[w] * terminal;
+            self.perc[1][w] = perc[w] * terminal * level;
         }
-        // Wheels four octaves apart share a shaft, two octaves apart a compartment: each pickup
-        // hears a little of the others.
+        // Four wheels turn in one compartment, two on each shaft: a pickup hears a little of the
+        // one on its own shaft and of the two beside it, and its terminal of the next ones.
         if leak > 0.0 && sounding {
             let own = self.main[1];
             for (w, g) in self.main[1].iter_mut().enumerate() {
+                let (shaft, beside) = compartment(w);
                 let at = |i: Option<usize>| i.and_then(|i| own.get(i)).copied().unwrap_or(0.0);
-                *g += leak * (at(w.checked_sub(48)) + at(Some(w + 48)) + 0.6 * (at(w.checked_sub(24)) + at(Some(w + 24))) + 0.35 * (at(w.checked_sub(1)) + at(Some(w + 1))));
+                *g += leak * (at(shaft) + 0.6 * (at(beside[0]) + at(beside[1])) + 0.35 * (at(w.checked_sub(1)) + at(Some(w + 1))));
             }
         }
     }
@@ -390,7 +429,7 @@ impl Organ {
             let (s0, c0) = ((phase >> 11) as f64 / (1u64 << 53) as f64 * std::f64::consts::TAU).sin_cos();
             let (mut s, mut c) = (s0 as f32, c0 as f32);
             let (rs, rc) = wheel.rot;
-            let scale = wheel.level * FULL_LEVEL;
+            let scale = FULL_LEVEL;
             let (mut m, dm) = (m0 * scale, (m1 - m0) * scale * per);
             let (mut p, dp) = (p0 * scale, (p1 - p0) * scale * per);
             let percussive = p0 != 0.0 || p1 != 0.0;
@@ -431,102 +470,260 @@ impl Organ {
     }
 }
 
+/// The vibrato line, solved as the circuit it is (trapezoidal rule, at twice the rate or more so
+/// its cut-off at 7.1 kHz stays put). Currents are scaled by 1 kΩ. Voltages are against the
+/// line's return, which stands on `CHORUS_OHM` in chorus and on ground in vibrato.
+struct Line {
+    substeps: usize,
+    /// A coil's and each capacitor's conductance over a step.
+    coil: f64,
+    caps: [f64; NODES],
+    /// What the line from each node on admits, and 1 / (coil + the next node's).
+    admits: [f64; NODES],
+    pivot: [f64; SECTIONS],
+    /// What the coils and the capacitors remember.
+    coils: [f64; SECTIONS],
+    held: [f64; NODES],
+    last: f64,
+    nodes: [f64; NODES],
+}
+
+impl Line {
+    fn new(fs: f64) -> Self {
+        let substeps = ((88_000.0 / fs).ceil() as usize).max(1);
+        let h = 1.0 / (fs * substeps as f64);
+        let coil = h / (2.0 * COIL_H) * 1e3;
+        let caps = std::array::from_fn(|k| match k {
+            0 => 0.0,
+            SECTIONS => 2.0 * LAST_CAP_F / h * 1e3,
+            _ => 2.0 * CAP_F / h * 1e3,
+        });
+        let shunt = |k: usize| caps[k] + DIVIDERS.get(k).map_or(0.0, |(a, b)| 1e3 / (a + b)) + if k == SECTIONS { 1e3 / END_OHM } else { 0.0 };
+        let (mut admits, mut pivot) = ([0.0; NODES], [0.0; SECTIONS]);
+        admits[SECTIONS] = shunt(SECTIONS);
+        for k in (0..SECTIONS).rev() {
+            pivot[k] = 1.0 / (coil + admits[k + 1]);
+            admits[k] = shunt(k) + coil * admits[k + 1] * pivot[k];
+        }
+        Self { substeps, coil, caps, admits, pivot, coils: [0.0; SECTIONS], held: [0.0; NODES], last: 0.0, nodes: [0.0; NODES] }
+    }
+
+    fn reset(&mut self) {
+        (self.coils, self.held, self.last, self.nodes) = ([0.0; SECTIONS], [0.0; NODES], 0.0, [0.0; NODES]);
+    }
+
+    /// One sample in; `lift` is the resistor under the return (kΩ).
+    #[inline]
+    fn step(&mut self, x: f64, lift: f64) {
+        let rise = (x - self.last) / self.substeps as f64;
+        for n in 1..=self.substeps {
+            let input = self.last + rise * n as f64 + 1e-24;
+            // From the far end: the current each node draws beyond what its voltage explains.
+            let mut own = [0.0; NODES];
+            own[SECTIONS] = -self.held[SECTIONS];
+            for k in (0..SECTIONS).rev() {
+                own[k] = (self.coils[k] * self.admits[k + 1] + self.coil * own[k + 1]) * self.pivot[k] - self.held[k];
+            }
+            // Then from the input on: the voltages.
+            let v = &mut self.nodes;
+            v[0] = (input - lift * own[0]) / (1.0 + lift * self.admits[0]);
+            for k in 0..SECTIONS {
+                v[k + 1] = (self.coil * v[k] + self.coils[k] - own[k + 1]) * self.pivot[k];
+                self.coils[k] += 2.0 * self.coil * (v[k] - v[k + 1]);
+                self.held[k + 1] = 2.0 * self.caps[k + 1] * v[k + 1] - self.held[k + 1];
+            }
+        }
+        self.last = x;
+    }
+}
+
 /// The vibrato line and the rotor that scans it.
 struct Scanner {
-    ring: [[f32; SECTION_LEN]; SECTIONS],
-    at: usize,
-    /// A section's whole-sample delay, its allpass (the fraction) and its low-pass.
-    whole: usize,
-    allpass: f32,
-    pole: f32,
-    ap: [(f32, f32); SECTIONS],
-    lp: [f32; SECTIONS],
+    line: Line,
+    /// What each node's divider lets through.
+    ratio: [f64; NODES],
     step: u64,
     phase: u64,
-    /// How much of each setting is heard: a change crossfades.
-    mix: [LinearSmoother; VIBRATOS],
+    /// How much of the direct sound and of each depth is heard, and how far the return is
+    /// lifted: a change crossfades.
+    mix: [LinearSmoother; 4],
+    lift: LinearSmoother,
     fresh: bool,
 }
 
 impl Scanner {
     fn new(fs: f32) -> Self {
-        let pole = 1.0 - (-std::f32::consts::TAU * SECTION_HZ / fs).exp();
-        // The low-pass delays too: the allpass and the ring make up the rest.
-        let want = (LINE_S / SECTIONS as f32 * fs - (1.0 - pole) / pole).max(0.55);
-        let whole = ((want - 0.5).floor().max(0.0) as usize).min(SECTION_LEN - 1);
-        let fraction = want - whole as f32;
+        let smoother = || {
+            let mut m = LinearSmoother::new_s_curve(0.0);
+            m.set_ramp(fs, 25.0);
+            m
+        };
         Self {
-            ring: [[0.0; SECTION_LEN]; SECTIONS],
-            at: 0,
-            whole,
-            allpass: (1.0 - fraction) / (1.0 + fraction),
-            pole,
-            ap: [(0.0, 0.0); SECTIONS],
-            lp: [0.0; SECTIONS],
+            line: Line::new(f64::from(fs)),
+            ratio: std::array::from_fn(|k| DIVIDERS.get(k).map_or(1.0, |(a, b)| b / (a + b))),
             step: (SCANNER_HZ / f64::from(fs) * 2f64.powi(64)) as u64,
             phase: 0,
-            mix: std::array::from_fn(|_| {
-                let mut m = LinearSmoother::new_s_curve(0.0);
-                m.set_ramp(fs, 25.0);
-                m
-            }),
+            mix: std::array::from_fn(|_| smoother()),
+            lift: smoother(),
             fresh: true,
         }
     }
 
     fn reset(&mut self) {
-        self.ring = [[0.0; SECTION_LEN]; SECTIONS];
-        self.at = 0;
-        self.ap = [(0.0, 0.0); SECTIONS];
-        self.lp = [0.0; SECTIONS];
+        self.line.reset();
         self.phase = 0;
         self.fresh = true;
     }
 
     #[inline]
     fn next(&mut self, x: f32, setting: usize) -> f32 {
-        let setting = setting.min(VIBRATOS - 1);
+        // 0 off, then the depth; chorus lifts the return.
+        let depth = if setting == 0 { 0 } else { (setting.min(VIBRATOS - 1) - 1) % 3 + 1 };
+        let lifted = if setting > 3 { 1.0 } else { 0.0 };
         if self.fresh {
             for (k, m) in self.mix.iter_mut().enumerate() {
-                m.reset(if k == setting { 1.0 } else { 0.0 });
+                m.reset(if k == depth { 1.0 } else { 0.0 });
             }
+            self.lift.reset(lifted);
             self.fresh = false;
         }
+        self.lift.set_target(lifted);
+        let input = f64::from(x);
         // The line runs whatever the setting, so switching vibrato on finds it full.
-        let mut line = [0.0f32; SECTIONS + 1];
-        line[0] = x;
-        for k in 0..SECTIONS {
-            self.ring[k][self.at] = line[k];
-            let d = self.ring[k][(self.at + SECTION_LEN - self.whole) % SECTION_LEN];
-            let (x1, y1) = self.ap[k];
-            let y = self.allpass * (d - y1) + x1;
-            self.ap[k] = (d, y);
-            self.lp[k] += self.pole * (y - self.lp[k]) + 1e-20;
-            line[k + 1] = self.lp[k];
-        }
-        self.at = (self.at + 1) % SECTION_LEN;
+        self.line.step(input, f64::from(self.lift.next_value()) * CHORUS_OHM * 1e-3);
+        let under = input - self.line.nodes[0];
         // There and back over the nine plates, one crossfading into the next.
-        let turn = (self.phase >> 40) as f32 / (1u64 << 24) as f32;
+        let turn = (self.phase >> 40) as f64 / (1u64 << 24) as f64;
         self.phase = self.phase.wrapping_add(self.step);
         let p = 8.0 * (1.0 - (2.0 * turn - 1.0).abs());
         let i = (p as usize).min(7);
-        let f = p - i as f32;
+        let f = p - i as f64;
         let mut y = 0.0;
         for (k, m) in self.mix.iter_mut().enumerate() {
-            m.set_target(if k == setting { 1.0 } else { 0.0 });
-            let g = m.next_value();
+            m.set_target(if k == depth { 1.0 } else { 0.0 });
+            let g = f64::from(m.next_value());
             if g == 0.0 {
                 continue;
             }
-            y += g * match k {
-                0 => x,
-                _ => {
-                    let taps = &TAPS[(k - 1) % 3];
-                    let wet = line[taps[i]] * (1.0 - f) + line[taps[i + 1]] * f;
-                    if k <= 3 { wet } else { 0.5 * (x + wet) }
-                }
+            y += g * if k == 0 {
+                input
+            } else {
+                let tap = |i: usize| {
+                    let node = TAPS[k - 1][i];
+                    self.ratio[node] * self.line.nodes[node]
+                };
+                VIBRATO_GAIN * (under + tap(i) * (1.0 - f) + tap(i + 1) * f)
             };
         }
-        y
+        y as f32
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type C = (f64, f64);
+    fn mul(a: C, b: C) -> C {
+        (a.0 * b.0 - a.1 * b.1, a.0 * b.1 + a.1 * b.0)
+    }
+    fn div(a: C, b: C) -> C {
+        let d = b.0 * b.0 + b.1 * b.1;
+        ((a.0 * b.0 + a.1 * b.1) / d, (a.1 * b.0 - a.0 * b.1) / d)
+    }
+    fn add(a: C, b: C) -> C {
+        (a.0 + b.0, a.1 + b.1)
+    }
+
+    /// Every node at `hz` for 1 V in, from the components by complex impedances: node voltages
+    /// against the return, and the return's own.
+    fn circuit(hz: f64, lift: f64) -> ([C; NODES], C) {
+        let w = std::f64::consts::TAU * hz;
+        let shunt = |k: usize| -> C {
+            let g = DIVIDERS.get(k).map_or(0.0, |(a, b)| 1.0 / (a + b)) + if k == SECTIONS { 1.0 / END_OHM } else { 0.0 };
+            (g, w * if k == 0 { 0.0 } else if k == SECTIONS { LAST_CAP_F } else { CAP_F })
+        };
+        // From the end back, taking 1 V there.
+        let (mut v, mut i) = ([(0.0, 0.0); NODES], shunt(SECTIONS));
+        v[SECTIONS] = (1.0, 0.0);
+        for k in (0..SECTIONS).rev() {
+            v[k] = add(v[k + 1], mul(i, (0.0, w * COIL_H)));
+            i = add(i, mul(v[k], shunt(k)));
+        }
+        let under = mul(i, (lift, 0.0));
+        let whole = add(v[0], under);
+        (v.map(|v| div(v, whole)), div(under, whole))
+    }
+
+    #[test]
+    fn the_line_is_its_circuit() {
+        for fs in [44_100.0, 48_000.0, 96_000.0] {
+            for lift in [0.0, CHORUS_OHM] {
+                let mut worst = (0.0f64, 0.0f64);
+                for hz in [100.0, 440.0, 1000.0, 2500.0, 4000.0, 6000.0] {
+                    let mut line = Line::new(fs);
+                    let (n, skip) = (fs as usize / 10, fs as usize / 10);
+                    let mut sums = [(0.0, 0.0); NODES];
+                    let mut under = (0.0, 0.0);
+                    for t in 0..n + skip {
+                        let p = std::f64::consts::TAU * hz * t as f64 / fs;
+                        line.step(p.cos(), lift * 1e-3);
+                        if t >= skip {
+                            let r: C = (p.cos() * 2.0 / n as f64, -p.sin() * 2.0 / n as f64);
+                            for (s, v) in sums.iter_mut().zip(line.nodes) {
+                                *s = add(*s, (r.0 * v, r.1 * v));
+                            }
+                            let u = p.cos() - line.nodes[0];
+                            under = add(under, (r.0 * u, r.1 * u));
+                        }
+                    }
+                    let (want, want_under) = circuit(hz, lift);
+                    let off = |a: C, b: C| (a.0 - b.0).hypot(a.1 - b.1);
+                    let e = sums.iter().zip(want).map(|(a, b)| off(*a, b)).fold(off(under, want_under), f64::max);
+                    if hz <= 2500.0 { worst.0 = worst.0.max(e) } else { worst.1 = worst.1.max(e) }
+                }
+                println!("{fs} Hz, {lift} ohm: off by {:.4} up to 2.5 kHz, {:.3} up to 6 kHz", worst.0, worst.1);
+                assert!(worst.0 < 0.05, "{worst:?}");
+            }
+        }
+    }
+
+    /// Loudness of each setting against the direct sound, over whole turns of the rotor.
+    #[test]
+    fn the_scanner_is_about_as_loud_as_the_direct_sound() {
+        let fs = 48_000.0f32;
+        let mut all = Vec::new();
+        for setting in 1..VIBRATOS {
+            let mut mean = 0.0;
+            let pitches = [130.0f64, 210.0, 330.0, 523.0, 830.0, 1320.0, 2093.0];
+            for hz in pitches {
+                let mut s = Scanner::new(fs);
+                let turn = (f64::from(fs) / SCANNER_HZ) as usize;
+                let mut e = 0.0;
+                for t in 0..3 * turn {
+                    let y = s.next((std::f64::consts::TAU * hz * t as f64 / f64::from(fs)).sin() as f32, setting);
+                    if t >= turn {
+                        e += f64::from(y).powi(2) / turn as f64;
+                    }
+                }
+                mean += 10.0 * e.log10() / pitches.len() as f64;
+            }
+            println!("setting {setting}: {mean:.2} dB");
+            all.push(mean);
+        }
+        assert!(all.iter().all(|d| d.abs() < 0.5), "{all:?}");
+    }
+
+    #[test]
+    fn compartments_hold_wheels_of_one_speed() {
+        let speed = |w: usize| wheel_hz(w) / if w < 84 { f64::from(2u32 << (w / 12)) } else { 192.0 };
+        for w in 0..WHEELS {
+            let (shaft, beside) = compartment(w);
+            for m in [shaft, beside[0], beside[1]].into_iter().flatten() {
+                assert!(m < WHEELS && m != w && (speed(m) - speed(w)).abs() < 1e-9, "{w} {m}");
+                let (s, b) = compartment(m);
+                assert!([s, b[0], b[1]].contains(&Some(w)), "{w} {m}");
+            }
+        }
     }
 }

@@ -42,7 +42,9 @@ const MANUAL: Rect = Rect::new(0.0, WHEELS_AT.y1, MAIN_X1, WHEELS_AT.y1 + 82.0);
 /// The wheels' and the manual's one scale: a semitone each.
 const SCALE_X0: f64 = 24.0;
 const SEMITONE: f64 = (MAIN_X1 - 2.0 * SCALE_X0) / WHEELS as f64;
-/// The quietest level a wheel shows (dB under one full drawbar).
+/// The loudest level a wheel shows (dB over the median key's full 8′: the low keys' 2⅔′ comes
+/// near it), and how far down the bar goes from there.
+const WHEEL_TOP: f32 = 10.0;
 const WHEEL_RANGE: f32 = 48.0;
 
 const LOWER: f64 = MANUAL.y1 + 12.0;
@@ -687,7 +689,7 @@ impl View for OrganView {
         let mut moved = busy;
         for (shown, wheel) in self.wheels.iter_mut().zip(&self.shared.wheels) {
             let v = wheel.load();
-            let to = if v > 1e-4 { (1.0 + 20.0 * v.log10() / WHEEL_RANGE).clamp(0.0, 1.0) } else { 0.0 };
+            let to = if v > 1e-4 { (1.0 + (20.0 * v.log10() - WHEEL_TOP) / WHEEL_RANGE).clamp(0.0, 1.0) } else { 0.0 };
             // Up at once, down in a tenth of a second.
             let next = if to > *shown { to } else { (*shown - 8.0 * dt).max(to) };
             moved |= next != *shown;

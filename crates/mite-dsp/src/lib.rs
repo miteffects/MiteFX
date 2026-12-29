@@ -33,6 +33,7 @@ pub mod modulation;
 pub mod multiband;
 pub mod natural_phase;
 pub mod organ;
+mod organ_data;
 pub mod output;
 pub mod oversample;
 pub mod oversample_iir;

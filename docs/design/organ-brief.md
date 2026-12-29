@@ -13,16 +13,42 @@ anything in it.
 | Drawbars | 9 per manual, 8 steps of 3 dB | The same; between the steps too |
 | Foldback | Past the top wheel, harmonics repeat an octave down; the lowest manual octave's 16′ repeats the next one's | The same |
 | Key click | Nine contacts per key close at different moments, mid-wave, and bounce | Each contact has its own moment (a faster key: closer together), ramp and bounce. CLICK sets the ramp and the bounce |
-| Leakage | Pickups hear neighbouring wheels | The wheels 4 and 2 octaves away and next door, only while keys are held (no idle hum) |
-| Loudness robbing | Keys that share a wheel share its output | Each further contact on a wheel takes 15 % |
-| Percussion | 2nd or 3rd harmonic, one decay for the manual, struck again only after all keys are up; mutes the 1′; normal volume lowers the drawbars | The same, with a 25 ms recharge. It joins after the vibrato |
-| Vibrato / chorus | An 18-section delay line scanned there and back 6.9 times a second | The same line, 1.1 ms, −3 dB at 6 kHz; V1–V3 sweep 8, 12 and 18 sections, C1–C3 mix it with the dry sound |
+| Leakage | Four wheels share a compartment between steel plates; a pickup hears the others | The wheel on the same shaft, the two beside it, and the neighbouring terminals, only while keys are held (no idle hum) |
+| Levels, loudness robbing | Each wheel has its own voltage and impedance, and reaches each contact through its own resistance wire (10–145 Ω) | The same circuit with measured values: 91 voltages, 91 impedances, 549 wires. Robbing follows from it |
+| Percussion | 2nd or 3rd harmonic, one capacitor for the manual, struck again only after all keys are up; takes over the 1′ contact; normal volume lowers the drawbars 6 dB | The capacitor's own time constants (1.55 s slow, 0.375 s fast, 34 ms to recharge) driving a tube to cut-off. It joins after the vibrato, as on the schematic |
+| Vibrato / chorus | A line of 18 coils and capacitors, scanned there and back 412 times a minute; chorus lifts its ground end onto 22 kΩ | That circuit, solved per sample at 88 kHz or more, with its six tap dividers and the switch's real taps |
 | Preamp, amp | Tubes, swell pedal | **Slice 2**; now a plain swell |
 | Rotating speaker | Horn and drum | **Slice 2**; until then Mite Mod's Rotary after it |
 
-**Not measured on an organ.** The gears, wiring, drawbar steps and scanner speed are documented
-facts. The amounts of leakage, robbing, click, percussion level and the wheels' unevenness are our
-estimates, to be tuned by ear and against clean recordings.
+### Where the numbers come from
+
+User, 2026-12-29: "we should be more precise with this to achieve industry level quality". The first
+version was written from memory and called facts what had not been looked up. Checked since:
+
+| Number | Basis | Source |
+|---|---|---|
+| Gears, teeth, 1200 rpm | documented | [tonewheel specification](https://goodeveca.net/RotorOrgan/ToneWheelSpec.html) |
+| Which contact plays which wheel | measured | all 549 contacts agree with five manuals' charts [K] |
+| Wheel voltages and impedances, taper wires | measured | [K]: medians of up to seven consoles. Our contacts give the 79 readings taken through keys within 0.05 dB (the voltages are set from them). An independent set, each wheel straight on a busbar, predicts those readings to 2.3 dB rms; the curve we had guessed was 4.1 dB off |
+| Compartments | documented | service manual [M]: four wheels of one speed in each |
+| Vibrato line, taps, chorus resistor | documented | [M] figure 3-3; [Werner, Dunkel, Germain, DAFx-16](https://dafx16.vutbr.cz/dafxpapers/38-DAFx-16_paper_54-PN.pdf) table 1 |
+| Rotor 412 rpm | published | [HammondWiki](https://www.dairiki.org/HammondWiki/ScannerVibrato) |
+| Percussion's time constants | derived | [M] figure 3-3: C31 0.33 µF, R58 4.7 MΩ, R57 1.5 MΩ, R55 + R56 104 kΩ. The scan loses the decimal points; these are the readings that make sense |
+| Percussion's curve (55 dB over the 10 V to cut-off) | derived | a 12AU7 model (Koren) at the manual's voltages. −20 dB after 0.71 s slow, 0.18 s fast |
+| Fast half as loud again | documented | [M] |
+| Drawbars −6 dB under normal percussion | second-hand | Hammond's documentation, as quoted by RF-Organ |
+| Drawbar steps of 3 dB | **nominal** | not checked against the transformer's taps |
+| Leakage | **borrowed** | the default 25 % is about setBfree's −40 dB; nobody seems to have published a measurement |
+| Key click: spread, ramps, bounce | **estimate** | the study that measured it (Moro, McPherson, Sandler, JASA 2017) could not be fetched |
+| Percussion's level, normal and soft | **estimate** | the schematic does not give the transformers |
+| Third harmonic of the low wheels | **estimate** | |
+
+[K]: Kon Zissis's compilation of owners' measurements (hammond-leslie.info), reduced to medians by
+[RF-Organ](https://github.com/kalexis1994/RF-Organ) (GPL-2.0-or-later). [M]: the
+[service manual](https://medias.audiofanzine.com/files/hammond-service-manual-a-a-100-ba-bc-bcv-bv-b2-b3-c-cv-c2-c2-text-470145.pdf).
+
+The levels were read at the preamp's output, so its frequency response is already in them: slice 2's
+preamp must not add it again. Still to do: compare with clean recordings of a real console.
 
 ## 2. The editor (1280×760)
 
@@ -53,7 +79,7 @@ size. No latency.
 
 ## 5. Slices
 
-1. **The organ:** engine, one manual, editor, presets, note input. *(built 2026-12-29, unheard)*
+1. **The organ:** engine, one manual, editor, presets, note input. *(built 2026-12-29, unheard; the model redone from sources the same day)*
 2. **The cabinet:** tube preamp and drive (Sat's oversampling), a better rotary (horn resonances,
    cabinet reflections, mic distance and angle), CC 1 or a switch for slow/fast. Mod gets the new
    rotary as an option of its own: existing sessions keep their sound.
