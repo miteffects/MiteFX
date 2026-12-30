@@ -6,7 +6,7 @@ User, 2026-12-30: "let's do microphone alignment but firstly, show the plan"; th
 every mic, before gates and compressors. One ALIGN press, about 10 s played, one instance works out
 all of them; then fixed and saved. A fixed latency of about 20 ms, so a track can move both ways.
 Overheads are the reference and move together (the stereo image); rooms stay; an unsure answer is
-said and not applied. Steps: 1 detection on the user's drums and WAVs (**stop here if it is not
+said and not applied. The compare switch keeps the level as it comes. Steps: 1 detection on the user's drums and WAVs (**stop here if it is not
 heard**), 2 plugin, 3 editor, 4 phase rotation only if needed.
 
 ## Step 1 (2026-12-30), a prototype outside the repository
@@ -30,3 +30,9 @@ enough: in the lows its neighbouring peaks are as high.
 The summed kit on hits not fitted, every close mic as loud as the overheads on its own hits, against
 the user's polarity flips alone: 100–250 Hz kick +3.8, snare +4.0, rack 1 +0.3, rack 2 +1.6, floor
 +1.2 dB; 250–800 Hz +1.1, +2.5, +0.2, +1.9, +1.0. Not every band wins: 800 Hz–3 kHz rack 2 −0.7.
+
+**Listening (2026-12-30).** Matched in loudness, the user heard their own version as the louder one:
+aligned had +0.6 to +0.8 dB at 100–800 Hz and −1.8 dB above 3 kHz, the match having turned all of it
+down. User: "dont align master volume, that is a positive artifact if it is louder". So the versions
+are compared at the same faders and the same master, and the plugin's own compare switch does not
+match loudness either.
