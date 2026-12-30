@@ -101,40 +101,26 @@ pub(crate) fn display_refresh_hz() -> Option<f64> {
     best.filter(|hz| (24.0..=500.0).contains(hz))
 }
 
-/// Asks the window manager to maximize standalone window `window` (EWMH `_NET_WM_STATE`): the
-/// state is set on the window for a manager that reads it at map time, and requested from the
-/// root for one that already mapped it. Best effort; a manager without EWMH leaves it be.
-pub(crate) fn maximize(window: u64) {
-    use x11rb::protocol::xproto::{ClientMessageEvent, PropMode};
+/// Has standalone window `window`, not shown yet, open maximized (EWMH `_NET_WM_STATE`, which a
+/// window manager reads as it maps the window). Best effort; a manager without EWMH leaves it be.
+pub(crate) fn start_maximized(window: u64) {
+    use x11rb::protocol::xproto::PropMode;
     use x11rb::wrapper::ConnectionExt as _;
-    let Ok((conn, screen)) = x11rb::connect(None) else {
+    let Ok((conn, _)) = x11rb::connect(None) else {
         return;
     };
     let Ok(window) = u32::try_from(window) else {
         return;
     };
-    let root = conn.setup().roots[screen].root;
-    let atom = |name: &[u8]| {
-        conn.intern_atom(false, name)
-            .ok()
-            .and_then(|c| c.reply().ok())
-            .map(|r| r.atom)
-    };
-    let (Some(state), Some(vert), Some(horz)) = (
-        atom(b"_NET_WM_STATE"),
-        atom(b"_NET_WM_STATE_MAXIMIZED_VERT"),
-        atom(b"_NET_WM_STATE_MAXIMIZED_HORZ"),
-    ) else {
+    let atom = |name: &[u8]| conn.intern_atom(false, name).ok().and_then(|c| c.reply().ok()).map(|r| r.atom);
+    let (Some(state), Some(vert), Some(horz)) =
+        (atom(b"_NET_WM_STATE"), atom(b"_NET_WM_STATE_MAXIMIZED_VERT"), atom(b"_NET_WM_STATE_MAXIMIZED_HORZ"))
+    else {
         return;
     };
-    let _ = conn.change_property32(PropMode::REPLACE, window, state, AtomEnum::ATOM, &[vert, horz]);
-    // _NET_WM_STATE_ADD = 1; source indication 1 = a normal application.
-    let event = ClientMessageEvent::new(32, window, state, [1, vert, horz, 1, 0]);
-    let _ = conn.send_event(
-        false,
-        root,
-        EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
-        event,
-    );
-    let _ = conn.flush();
+    // `check` waits for the server: the window is mapped over another connection, and must not
+    // get there first.
+    if let Ok(cookie) = conn.change_property32(PropMode::REPLACE, window, state, AtomEnum::ATOM, &[vert, horz]) {
+        let _ = cookie.check();
+    }
 }

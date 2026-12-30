@@ -115,11 +115,13 @@ pub fn run_standalone_with_theme(
     let fluid = view.fluid();
     let settings = settings(&options).with_resizable(fluid);
     let window = Window::create(settings, move |ctx| UiWindow::new(ctx, view, host, theme, on_resize, host_resize))?;
-    window.show()?;
+    // Before it is shown: a request sent while the window manager is still taking the window in
+    // is lost, and a fast app always sent it then.
     #[cfg(target_os = "linux")]
     if let Some(id) = native_window().filter(|_| fluid) {
-        crate::host_sync::maximize(id);
+        crate::host_sync::start_maximized(id);
     }
+    window.show()?;
     window.run_until_closed()
 }
 
