@@ -136,6 +136,14 @@ pub trait View: Send + 'static {
         1.0
     }
 
+    /// A fluid view lays itself out to whatever size the window has (`DrawCx::size` and its
+    /// events are in window logical px, unscaled): the window is resizable, opens maximized,
+    /// and has no corner grip. An application's main window (Nova), never a plugin editor,
+    /// which keeps its design size and scales. Read once, when the window opens.
+    fn fluid(&self) -> bool {
+        false
+    }
+
     fn draw(&mut self, cx: &mut DrawCx<'_>);
 
     /// Returns `true` if the event changed something that needs a redraw.

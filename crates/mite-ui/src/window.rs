@@ -112,8 +112,14 @@ pub fn run_standalone_with_theme(
     host: Box<dyn ParamHost + Send>,
 ) -> Result<(), baseview::Error> {
     let (on_resize, host_resize) = (options.on_resize.clone(), options.host_resize.clone());
-    let window = Window::create(settings(&options), move |ctx| UiWindow::new(ctx, view, host, theme, on_resize, host_resize))?;
+    let fluid = view.fluid();
+    let settings = settings(&options).with_resizable(fluid);
+    let window = Window::create(settings, move |ctx| UiWindow::new(ctx, view, host, theme, on_resize, host_resize))?;
     window.show()?;
+    #[cfg(target_os = "linux")]
+    if let Some(id) = native_window().filter(|_| fluid) {
+        crate::host_sync::maximize(id);
+    }
     window.run_until_closed()
 }
 
@@ -198,6 +204,8 @@ struct UiWindow {
     /// The view's design size; the window keeps its aspect ratio and the zoom is window width
     /// over design width.
     design: (f64, f64),
+    /// The view lays itself out to the window ([`View::fluid`]): no zoom, no letterbox, no grip.
+    fluid: bool,
     /// Grip drag in progress: pointer start (window logical px) and the window width then.
     resize_drag: Cell<Option<(Point, f64)>>,
     /// Last size asked for, so a drag doesn't repeat requests for the same pixel size.
@@ -225,6 +233,7 @@ impl UiWindow {
         host_resize: Option<HostResize>,
     ) -> Result<Self, HandlerError> {
         let design = view.logical_size();
+        let fluid = view.fluid();
         publish_native_window(&ctx);
         let size = ctx.size();
         let (w, h) = (size.physical.width.max(1), size.physical.height.max(1));
@@ -286,6 +295,7 @@ impl UiWindow {
             on_resize,
             host_resize,
             design,
+            fluid,
             resize_drag: Cell::new(None),
             over_grip: Cell::new(false),
             pointer: Cell::new(Point::ZERO),
@@ -361,6 +371,9 @@ impl UiWindow {
 
     /// The corner resize grip. Returns `Some` when it consumed the event.
     fn grip_event(&self, mouse: &MouseEvent, dpi: f64, window: (f64, f64)) -> Option<EventStatus> {
+        if self.fluid {
+            return None;
+        }
         match *mouse {
             MouseEvent::CursorMoved { position, .. } => {
                 let p = Point::new(position.x / dpi, position.y / dpi);
@@ -403,6 +416,9 @@ impl UiWindow {
     /// (within 50–400 %), centred. The host may give us any size (it can keep growing the window
     /// past 400 % during a drag), so the content letterboxes rather than the window refusing.
     fn layout(&self, window: (f64, f64)) -> (f64, Point) {
+        if self.fluid {
+            return (1.0, Point::ZERO);
+        }
         let zoom = (window.0 / self.design.0).min(window.1 / self.design.1).clamp(MIN_ZOOM, MAX_ZOOM);
         let offset = Point::new(
             ((window.0 - self.design.0 * zoom) / 2.0).max(0.0).round(),
@@ -470,12 +486,14 @@ impl UiWindow {
         let State { view, host, theme, text, logical, fx, scale, logical_size, .. } = &mut *st;
         logical.reset();
         let (zoom, offset) = self.layout(*logical_size);
-        view.draw(&mut DrawCx { scene: logical, theme, text, host: host.as_ref(), size: self.design, fx });
+        let size = if self.fluid { *logical_size } else { self.design };
+        view.draw(&mut DrawCx { scene: logical, theme, text, host: host.as_ref(), size, fx });
         let transform = Affine::scale(*scale) * Affine::translate(offset.to_vec2()) * Affine::scale(zoom);
         // Resize grip: three short diagonals in the bottom-right corner, in window logical px.
         let (w, h) = *logical_size;
         let mut grip = BezPath::new();
-        for k in [4.0, 8.0, 12.0] {
+        let diagonals: &[f64] = if self.fluid { &[] } else { &[4.0, 8.0, 12.0] };
+        for k in diagonals {
             grip.move_to((w - 3.0, h - 3.0 - k));
             grip.line_to((w - 3.0 - k, h - 3.0));
         }
