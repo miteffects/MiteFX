@@ -48,10 +48,10 @@ const NEAR: f32 = 0.15;
 /// louder in its mic than any other drum in its own, whose mic stands out at least this share as
 /// much as in its loud hits, with less than this of the attack in the bands from [`HIGH_BAND`]
 /// (5 kHz) up; and so many alike this much.
-const SOUNDS: usize = 6;
+const SOUNDS: usize = 4;
 const SAME_SOUND: f32 = 0.93;
 const SOUND_LEVEL: f32 = 0.0012;
-const SOUND_OVER: f32 = 2.0;
+const SOUND_OVER: f32 = 5.0;
 const SOUND_SHARE: f32 = 0.05;
 const SOUND_HIGHS: f32 = 0.5;
 const SOUND_HITS: usize = 6;
