@@ -1,10 +1,11 @@
-//! The Toms page: every tom's whole track, lit where it sounds, dim where it is cut.
+//! The Drums page: every drum's whole track, lit where it sounds, dim where it is cut. A drum of
+//! several mics is one lane (its first mic's), and they are cut as one.
 //!
 //! - **A mark on top** is a hit: filled, it sounds; hollow, it is left out; amber, it is near the
-//!   line. A click on it (or under it) turns it over, for every mic of that tom.
+//!   line. A click on it (or under it) turns it over.
 //! - **KEEP** moves the line (the hits go one by one, the least likely first), **LENGTH** how long
-//!   each sounds, **DIPS** how far another drum landing in the ring is turned down. All of them
-//!   while the song plays.
+//!   each sounds, **BLEED** what is left between them, **DIPS** how far another drum landing in a
+//!   tom's ring is turned down. All of them while the song plays.
 //! - The wheel zooms, a drag moves along the song.
 //!
 //! Levels are drawn in dB: bleed 30 dB under a hit is what the page is about.
@@ -20,7 +21,7 @@ use mite_ui::widgets::Help;
 use mite_ui::widgets::knob::{Knob, KnobKind};
 use mite_ui::{Align, DrawCx, MouseButton, ParamHost, TextStyle, UiEvent};
 
-use crate::cut::{Cut, DIPS_MOST, KEEP_DB, LENGTH};
+use crate::cut::{Cut, DIPS_MOST, KEEP_DB, LENGTH, OFTEN_DB, SILENT_DB};
 use crate::kit::{Member, Picture, PEAK_S};
 use crate::roles::Is;
 
@@ -28,12 +29,16 @@ const fn dial(id: &'static str, name: &'static str, unit: &'static str, min: f32
     ParamSpec { id, name, unit, min, max, default, scale, smoothing_ms: 0.0, decimals: 0, wheel_step: wheel, wheel_step_fine: wheel * 0.2, display: ParamDisplay::Number }
 }
 
-const DIALS: [ParamSpec; 3] = [
+const DIALS: [ParamSpec; 4] = [
     dial("keep", "Keep", "dB", -KEEP_DB, KEEP_DB, 0.0, ParamScale::Linear, 1.0),
     dial("length", "Length", "%", 100.0 * LENGTH.0, 100.0 * LENGTH.1, 100.0, ParamScale::Log, 5.0),
+    dial("bleed", "Bleed", "dB", SILENT_DB, 0.0, SILENT_DB, ParamScale::Linear, 1.0),
     dial("dips", "Dips", "%", 0.0, 100.0 * DIPS_MOST, 100.0, ParamScale::Linear, 5.0),
 ];
-const LABELS: [&str; 3] = ["KEEP", "LENGTH", "DIPS"];
+const LABELS: [&str; 4] = ["KEEP", "LENGTH", "BLEED", "DIPS"];
+/// The lanes; the dials stand right of them.
+pub const X0: f64 = 150.0;
+pub const X1: f64 = 876.0;
 const LANE_MAX: f64 = 172.0;
 /// The lowest level drawn, dB under the track's loudest.
 const RANGE_DB: f32 = 54.0;
@@ -41,12 +46,15 @@ const RANGE_DB: f32 = 54.0;
 const CLOSEST_S: f64 = 0.25;
 /// Marks of what is left out crowd a long view: only from this near on, s across.
 const MARKS_S: f64 = 40.0;
+/// Marks closer than this on the whole are a line, not marks: only what asks for a look is shown.
+const MARK_PX: f64 = 9.0;
 const REACH_PX: f64 = 8.0;
 
-/// One tom's cut as the dials see it.
+/// One drum's cut as the dials see it.
 struct Dials<'a> {
     me: &'a Arc<Member>,
-    member: &'a Arc<Member>,
+    mics: &'a [Arc<Member>],
+    tom: bool,
 }
 
 fn spec(id: &str) -> &'static ParamSpec {
@@ -55,8 +63,8 @@ fn spec(id: &str) -> &'static ParamSpec {
 
 impl ParamHost for Dials<'_> {
     fn normalized(&self, id: &str) -> f32 {
-        let cut = self.member.mic().cut;
-        spec(id).normalize(match id { "keep" => cut.keep, "length" => 100.0 * cut.length, _ => 100.0 * cut.dips })
+        let cut = self.mics[0].mic().cut;
+        spec(id).normalize(match id { "keep" => cut.keep, "length" => 100.0 * cut.length, "bleed" => cut.bleed, _ => 100.0 * cut.dips })
     }
     fn plain(&self, id: &str, normalized: f32) -> f32 {
         spec(id).denormalize(normalized)
@@ -65,14 +73,16 @@ impl ParamHost for Dials<'_> {
         spec(id).normalize(plain)
     }
     fn default_normalized(&self, id: &str) -> f32 {
-        spec(id).normalize(spec(id).default)
+        spec(id).normalize(if id == "bleed" && !self.tom { OFTEN_DB } else { spec(id).default })
     }
     fn begin_gesture(&self, _: &str) {
         self.me.kit.mark(self.me);
     }
     fn set_normalized(&self, id: &str, normalized: f32) {
         let v = spec(id).denormalize(normalized.clamp(0.0, 1.0));
-        self.member.set(|m| match id { "keep" => m.cut.keep = v, "length" => m.cut.length = v / 100.0, _ => m.cut.dips = v / 100.0 });
+        for m in self.mics {
+            m.set(|m| match id { "keep" => m.cut.keep = v, "length" => m.cut.length = v / 100.0, "bleed" => m.cut.bleed = v, _ => m.cut.dips = v / 100.0 });
+        }
     }
     fn end_gesture(&self, _: &str) {}
 }
@@ -86,7 +96,8 @@ struct Drawn {
 }
 
 struct Lane {
-    member: Arc<Member>,
+    mics: Vec<Arc<Member>>,
+    tom: bool,
     name: String,
     drum: String,
     cut: Cut,
@@ -94,7 +105,8 @@ struct Lane {
     /// The gain at every peak.
     gain: Vec<f32>,
     loudest: f32,
-    dials: [Knob; 3],
+    /// (DIPS is for toms.)
+    dials: Vec<Knob>,
     drawn: RefCell<Option<Drawn>>,
 }
 
@@ -112,8 +124,8 @@ struct Pan {
     moved: bool,
 }
 
-/// The page, in `area` (the lanes from `x0` to `x1`).
-pub struct Toms {
+/// The page, in `area`.
+pub struct Drums {
     me: Arc<Member>,
     area: Rect,
     x: (f64, f64),
@@ -133,23 +145,32 @@ fn clock(t: f64, step: f64) -> String {
     if step < 0.1 { format!("{m:.0}:{s:05.2}") } else if step < 1.0 { format!("{m:.0}:{s:04.1}") } else { format!("{m:.0}:{s:02.0}") }
 }
 
-impl Toms {
-    pub fn new(me: Arc<Member>, area: Rect, x: (f64, f64)) -> Self {
-        Self { me, area, x, lanes: Vec::new(), song: (0.0, 0.0), view: (0.0, 0.0), hot: Hot::None, pan: None, at: f64::NAN }
+impl Drums {
+    pub fn new(me: Arc<Member>, area: Rect) -> Self {
+        Self { me, area, x: (X0, X1), lanes: Vec::new(), song: (0.0, 0.0), view: (0.0, 0.0), hot: Hot::None, pan: None, at: f64::NAN }
     }
 
     /// The kit changed.
     pub fn refresh(&mut self, mics: &[(Arc<Member>, Is)]) {
         let mut old = std::mem::take(&mut self.lanes);
-        for (member, is) in mics.iter().filter(|(_, is)| is.is_tom()) {
+        let mut kit: Vec<(&Is, Vec<Arc<Member>>)> = Vec::new();
+        for (member, is) in mics.iter().filter(|(_, is)| is.is_drum()) {
+            match kit.iter_mut().find(|(d, _)| *d == is) {
+                Some((_, mics)) => mics.push(member.clone()),
+                None => kit.push((is, vec![member.clone()])),
+            }
+        }
+        for (is, members) in kit {
+            let member = &members[0];
             let (cut, picture) = (member.mic().cut, member.picture());
-            let kept = old.iter().position(|l| Arc::ptr_eq(&l.member, member)).map(|i| old.swap_remove(i));
+            let kept = old.iter().position(|l| l.drum == is.label()).map(|i| old.swap_remove(i));
             let mut lane = kept.unwrap_or_else(|| Lane {
-                member: member.clone(), name: String::new(), drum: String::new(), cut: Cut::default(), picture: Arc::default(), gain: Vec::new(), loudest: 0.0,
-                dials: std::array::from_fn(|k| Knob::new(DIALS[k], LABELS[k], if k == 0 { KnobKind::Bipolar } else { KnobKind::Unipolar }, Point::ZERO, 46.0)),
+                mics: Vec::new(), tom: is.is_tom(), name: String::new(), drum: String::new(), cut: Cut::default(), picture: Arc::default(), gain: Vec::new(), loudest: 0.0,
+                dials: (0..if is.is_tom() { 4 } else { 3 }).map(|k| Knob::new(DIALS[k], LABELS[k], if k == 0 { KnobKind::Bipolar } else { KnobKind::Unipolar }, Point::ZERO, 46.0)).collect(),
                 drawn: RefCell::new(None),
             });
-            lane.name = member.name();
+            // (A drum of one mic goes by its track's name.)
+            lane.name = if members.len() == 1 { member.name() } else { is.label().to_owned() };
             is.label().clone_into(&mut lane.drum);
             if lane.cut != cut || !Arc::ptr_eq(&lane.picture, &picture) || lane.gain.is_empty() {
                 // (A saved project knows its hits, not its waveforms: the hits stand for them.)
@@ -162,6 +183,7 @@ impl Toms {
                 (lane.cut, lane.picture) = (cut, picture);
                 *lane.drawn.borrow_mut() = None;
             }
+            lane.mics = members;
             self.lanes.push(lane);
         }
         let ready = || self.lanes.iter().filter(|l| l.cut.to > l.cut.from);
@@ -174,7 +196,7 @@ impl Toms {
         let rects: Vec<Rect> = (0..self.lanes.len()).map(|i| self.lane(i)).collect();
         for (lane, r) in self.lanes.iter_mut().zip(rects) {
             for (k, d) in lane.dials.iter_mut().enumerate() {
-                d.center = Point::new(self.x.1 + 34.0 + 52.0 * k as f64, r.center().y - 7.0);
+                d.center = Point::new(self.x.1 + 33.0 + 53.0 * k as f64, r.center().y - 7.0);
             }
         }
     }
@@ -197,9 +219,16 @@ impl Toms {
         self.x.0 + (t - self.view.0) / self.per_px().max(1e-9)
     }
 
-    fn shows(&self, lane: &Lane, hit: usize) -> bool {
-        let h = &lane.cut.hits[hit];
-        lane.cut.kept(h) || lane.cut.unsure(h) || h.hand.is_some() || self.view.1 - self.view.0 < MARKS_S
+    /// Which of the lane's hits have a mark in this view.
+    fn marks(&self, lane: &Lane) -> Vec<usize> {
+        let (cut, near) = (&lane.cut, self.view.1 - self.view.0 < MARKS_S);
+        let seen: Vec<usize> = (0..cut.hits.len()).filter(|k| (self.view.0..=self.view.1).contains(&cut.hits[*k].at)).collect();
+        let kept = seen.iter().filter(|k| cut.kept(&cut.hits[**k])).count();
+        let crowded = kept as f64 * MARK_PX > self.x.1 - self.x.0;
+        seen.into_iter().filter(|k| {
+            let h = &cut.hits[*k];
+            cut.unsure(h) || h.hand.is_some() || near || !crowded && cut.kept(h)
+        }).collect()
     }
 
     /// The middle of lane `i`'s mark of its hit `k` (tests and tools).
@@ -208,9 +237,8 @@ impl Toms {
     }
 
     /// Lane `i`'s switch and its dials (tests and tools).
-    pub fn control_points(&self, i: usize) -> [Point; 4] {
-        let l = &self.lanes[i];
-        [Self::switch(self.lane(i)).center(), l.dials[0].center, l.dials[1].center, l.dials[2].center]
+    pub fn control_points(&self, i: usize) -> Vec<Point> {
+        std::iter::once(Self::switch(self.lane(i)).center()).chain(self.lanes[i].dials.iter().map(|d| d.center)).collect()
     }
 
     pub fn span(&self) -> (f64, f64) {
@@ -230,7 +258,7 @@ impl Toms {
                 return Hot::Dial(k);
             }
             if (self.x.0..self.x.1).contains(&p.x) && lane.cut.ready() {
-                let near = (0..lane.cut.hits.len()).filter(|k| self.shows(lane, *k)).map(|k| (k, (self.x_of(lane.cut.hits[k].at) - p.x).abs())).min_by(|a, b| a.1.total_cmp(&b.1));
+                let near = self.marks(lane).into_iter().map(|k| (k, (self.x_of(lane.cut.hits[k].at) - p.x).abs())).min_by(|a, b| a.1.total_cmp(&b.1));
                 return match near {
                     Some((k, d)) if d <= REACH_PX => Hot::Hit(i, k),
                     _ => Hot::Lane,
@@ -247,14 +275,14 @@ impl Toms {
         self.view = (from, from + span);
     }
 
-    /// Turns a hit over, on every mic of its tom.
+    /// Turns a hit over, on every mic of its drum.
     fn turn(&self, i: usize, k: usize) {
         let lane = &self.lanes[i];
         let hit = lane.cut.hits[k];
         let keep = !lane.cut.kept(&hit);
         self.me.kit.mark(&self.me);
-        for l in self.lanes.iter().filter(|l| l.drum == lane.drum) {
-            l.member.set(|m| {
+        for m in &lane.mics {
+            m.set(|m| {
                 let line = m.cut.keep;
                 for h in m.cut.hits.iter_mut().filter(|h| (h.at - hit.at).abs() < 0.02) {
                     // (Back to what the ears say: nothing said by hand.)
@@ -317,7 +345,7 @@ impl Toms {
         let theme = cx.theme;
         let (x0, x1) = self.x;
         if self.lanes.is_empty() {
-            cx.text.draw(cx.scene, "No toms yet: put Mite Kit on their tracks", 0.5 * (x0 + x1), self.area.center().y - 8.0, TextStyle::BODY.sized(13.0), theme.text_mid, Align::Center);
+            cx.text.draw(cx.scene, "No drums yet: put Mite Kit on their tracks", 0.5 * (x0 + x1), self.area.center().y - 8.0, TextStyle::BODY.sized(13.0), theme.text_mid, Align::Center);
             return;
         }
         // The song's time.
@@ -348,22 +376,24 @@ impl Toms {
         let theme = cx.theme;
         let r = self.lane(i);
         let mid = r.center().y;
-        let own = Arc::ptr_eq(&lane.member, &self.me);
+        let own = lane.mics.iter().any(|m| Arc::ptr_eq(m, &self.me));
+        // (A kick or a snare is off until it is found and asked for.)
+        let on = lane.cut.on && (lane.tom || lane.cut.ready());
         cx.begin_clip(&Rect::new(14.0, r.y0, self.x.0 - 10.0, r.y1));
         let name = if lane.name.is_empty() { "Unnamed track" } else { &lane.name };
         cx.text.draw(cx.scene, name, 14.0, mid - 16.0, TextStyle::BODY.sized(13.0).weighted(if own { 700.0 } else { 500.0 }), if own { theme.text_strong } else { theme.text_hi }, Align::Left);
         cx.end_clip();
         let b = Self::switch(r);
-        let ink = mite_ui::paint::icon_button(cx.scene, theme, b, theme.panel_control, self.hot == Hot::Switch(i), lane.cut.on, theme.accent);
+        let ink = mite_ui::paint::icon_button(cx.scene, theme, b, theme.panel_control, self.hot == Hot::Switch(i), on, theme.accent);
         cx.text.draw(cx.scene, "Cut", b.center().x, b.center().y - 8.0, TextStyle::BODY.sized(12.0).weighted(700.0), ink, Align::Center);
-        let dials = Dials { me: &self.me, member: &lane.member };
+        let dials = Dials { me: &self.me, mics: &lane.mics, tom: lane.tom };
         {
             let mut cx = DrawCx { scene: cx.scene, theme: cx.theme, text: cx.text, host: &dials, size: cx.size, fx: cx.fx };
             lane.dials.iter().for_each(|d| d.draw(&mut cx));
         }
         cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, theme.line, None, &Line::new((0.0, r.y1), (r.x1, r.y1)));
         if !lane.cut.ready() {
-            let say = if lane.cut.to > lane.cut.from { "Not struck in this song" } else { "Press Align: it finds this tom's hits" };
+            let say = if lane.cut.to > lane.cut.from { "Not struck in this song" } else { "Press Align: it finds this drum's hits" };
             cx.text.draw(cx.scene, say, 0.5 * (self.x.0 + self.x.1), mid - 8.0, TextStyle::BODY.sized(12.5), theme.text_mid, Align::Center);
             return;
         }
@@ -380,10 +410,8 @@ impl Toms {
                 cx.scene.fill(Fill::NonZero, at, theme.accent.multiply_alpha(if lane.cut.on { 0.85 } else { 0.4 }), None, &d.sounds);
             }
         }
-        for (k, h) in lane.cut.hits.iter().enumerate() {
-            if h.at < self.view.0 || h.at > self.view.1 || !self.shows(lane, k) {
-                continue;
-            }
+        for k in self.marks(lane) {
+            let h = &lane.cut.hits[k];
             let c = Point::new(self.x_of(h.at), r.y0 + 11.0);
             let (kept, unsure, hot) = (lane.cut.kept(h), lane.cut.unsure(h), self.hot == Hot::Hit(i, k));
             let ink = if unsure { theme.warn } else if kept { theme.accent } else { theme.text_mid };
@@ -406,19 +434,20 @@ impl Toms {
     pub fn help(&self) -> Help {
         let say = |s: &str| Help::default().text(s);
         match self.hot {
-            Hot::Switch(_) => say("Cut: only this tom's own hits sound, or the track as recorded"),
+            Hot::Switch(_) => say("Cut: only this drum's own hits sound, or the track as recorded"),
             Hot::Hit(i, k) => {
                 let cut = &self.lanes[i].cut;
                 let h = &cut.hits[k];
                 say(match (cut.kept(h), cut.unsure(h)) {
-                    (true, false) => "A hit of this tom · click: leave it out",
-                    (true, true) => "Kept, but not sure it is this tom · click: leave it out",
-                    (false, true) => "Left out, but it may be this tom · click: keep it",
-                    (false, false) => "Left out: another drum, or the tom ringing along · click: keep it",
+                    (true, false) => "A hit of this drum · click: leave it out",
+                    (true, true) => "Kept, but not sure it is this drum · click: leave it out",
+                    (false, true) => "Left out, but it may be this drum · click: keep it",
+                    (false, false) => "Left out: another drum, or this one ringing along · click: keep it",
                 })
             }
             Hot::Dial(0) => say("Keep: up, softer and less certain hits sound too; down, only the clearest · turn it while the song plays"),
             Hot::Dial(1) => say("Length: how long each hit holds and fades"),
+            Hot::Dial(2) => say("Bleed: what is left between the hits · all the way down: silence · kick and snare sound more natural with some left"),
             Hot::Dial(_) => say("Dips: how far a snare landing in the tom's ring is turned down · 0 %: not at all"),
             _ => say("Lit: what sounds · dim: what is cut · click a mark to keep or leave a hit · wheel: zoom · drag: along the song"),
         }
@@ -434,7 +463,7 @@ impl Toms {
         let busy = self.pan.is_some();
         if !busy {
             for lane in &mut self.lanes {
-                let host = Dials { me: &me, member: &lane.member };
+                let host = Dials { me: &me, mics: &lane.mics, tom: lane.tom };
                 for d in &mut lane.dials {
                     if d.event(event, &host) {
                         if let UiEvent::PointerMove { pos, .. } = *event {
@@ -467,8 +496,11 @@ impl Toms {
                 self.hot = self.hot_at(pos);
                 match self.hot {
                     Hot::Switch(i) => {
-                        self.me.kit.mark(&self.me);
-                        self.lanes[i].member.set(|m| m.cut.on = !m.cut.on);
+                        let lane = &self.lanes[i];
+                        if lane.tom || lane.cut.ready() {
+                            self.me.kit.mark(&self.me);
+                            lane.mics.iter().for_each(|m| m.set(|m| m.cut.on = !lane.cut.on));
+                        }
                     }
                     Hot::Hit(..) | Hot::Lane => self.pan = Some(Pan { x: pos.x, moved: false }),
                     _ => return false,

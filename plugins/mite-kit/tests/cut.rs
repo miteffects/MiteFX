@@ -13,6 +13,8 @@ use mite_ui::{Modifiers, MouseButton, UiEvent, View};
 /// RACK 1 in the made-up kit; its hits: 1.35 s and every 2 s on, the song's start 2 s before.
 const TOM: usize = 3;
 const START: i64 = 96_000;
+/// Its lane on the page: after the kick's and the snare's.
+const TOM_LANE: usize = 2;
 
 fn tom(rig: &Rig) -> &Member {
     &rig.members[TOM]
@@ -52,8 +54,12 @@ fn a_tom_plays_its_own_hits_and_only_there() {
     for (k, h) in cut.hits.iter().filter(|h| cut.kept(h)).enumerate() {
         assert!((h.at - (2.0 + 1.35 + 2.0 * k as f64)).abs() < 0.012, "{k}: {}", h.at);
     }
-    // The kick's and the snare's mics are left alone.
-    assert!(rig.members.iter().zip(MICS).all(|(m, (name, ..))| name == "RACK 1" || m.mic().cut.hits.is_empty()));
+    // The kick's and the snare's hits are known; their mics sound as they did until asked.
+    for (m, (name, ..)) in rig.members.iter().zip(MICS) {
+        let (cut, drum) = (m.mic().cut, matches!(name, "KICK IN" | "KICK SUB" | "SNARE TOP"));
+        assert_eq!((drum, cut.hits.is_empty()), (drum, !drum && name != "RACK 1"), "{name}");
+        assert!(name == "RACK 1" || cut.gain(FS).is_none(), "{name}");
+    }
     // (As recorded, in its place but not cut: what it is measured against.)
     let x = takes(24.0).swap_remove(TOM);
     let wet = play(&mut rig, &x, START, true, 512);
@@ -112,16 +118,16 @@ fn click(v: &mut AlignView, p: Point) {
 fn a_click_turns_a_hit_over_a_dial_turns_and_undo_takes_them_back() {
     let rig = Rig::read(24.0);
     let mut v = AlignView::new(rig.members[0].clone());
-    // The Toms page.
+    // The Drums page.
     click(&mut v, Point::new(220.0, 24.0));
     let was = tom(&rig).mic();
     let first = (0..was.cut.hits.len()).find(|k| was.cut.kept(&was.cut.hits[*k])).expect("a hit");
-    let mark = v.toms.mark_point(0, first);
+    let mark = v.drums.mark_point(TOM_LANE, first);
     click(&mut v, mark);
     assert_eq!((kept(tom(&rig)), tom(&rig).mic().cut.hits[first].hand), (11, Some(false)));
     click(&mut v, mark);
     assert_eq!(tom(&rig).mic(), was, "back as it was: nothing said by hand");
-    let [switch, _, length, _] = v.toms.control_points(0);
+    let [switch, _, length, ..] = v.drums.control_points(TOM_LANE)[..] else { panic!("its controls") };
     let (host, mods) = (memory_host(), Modifiers::default());
     v.event(&UiEvent::PointerDown { pos: length, button: MouseButton::Left, mods }, &host);
     v.event(&UiEvent::PointerMove { pos: (length.x, length.y - 40.0).into(), mods }, &host);
@@ -132,15 +138,15 @@ fn a_click_turns_a_hit_over_a_dial_turns_and_undo_takes_them_back() {
     (0..2).for_each(|_| rig.kit.undo(&rig.members[0], false));
     assert_eq!(tom(&rig).mic(), was);
     // The wheel zooms around the pointer; a drag moves along.
-    let (a, b) = v.toms.span();
+    let (a, b) = v.drums.span();
     let over = Point::new(600.0, 200.0);
     v.event(&UiEvent::Wheel { pos: over, lines: 3.0, mods }, &host);
-    let (c, d) = v.toms.span();
+    let (c, d) = v.drums.span();
     assert!(c > a && d < b);
     v.event(&UiEvent::PointerDown { pos: over, button: MouseButton::Left, mods }, &host);
     v.event(&UiEvent::PointerMove { pos: (over.x - 40.0, over.y).into(), mods }, &host);
     v.event(&UiEvent::PointerUp { pos: over, button: MouseButton::Left, mods }, &host);
-    assert!(v.toms.span().0 > c);
+    assert!(v.drums.span().0 > c);
     assert_eq!(tom(&rig).mic(), was, "moving along changes nothing");
 }
 
@@ -188,5 +194,44 @@ fn the_picture_keeps_the_songs_time_at_any_rate() {
         let p = Picture::new(&x, (2.0 * rate) as i64, rate);
         let at = p.peaks.iter().position(|v| *v == 1.0).expect("the click");
         assert!((p.from + at as f64 * PEAK_S - 192.0).abs() < 0.002, "at {rate} Hz: {}", p.from + at as f64 * PEAK_S);
+    }
+}
+
+#[test]
+fn a_kick_is_cut_as_one_drum_with_some_bleed_left() {
+    let mut rig = Rig::read(24.0);
+    let mut v = AlignView::new(rig.members[0].clone());
+    click(&mut v, Point::new(220.0, 24.0));
+    let controls = v.drums.control_points(0);
+    assert_eq!((controls.len(), v.drums.control_points(TOM_LANE).len()), (4, 5), "DIPS is for toms");
+    click(&mut v, controls[0]);
+    // Both its mics, and with every hit of theirs.
+    for m in &rig.members[..2] {
+        let cut = m.mic().cut;
+        assert!(cut.on && cut.gain(FS).is_some());
+        assert!((23..=24).contains(&kept(m)), "{}", kept(m));
+    }
+    assert!(!rig.members[2].mic().cut.on, "the snare is another drum");
+    let x = takes(24.0).swap_remove(0);
+    let late = latency(FS);
+    let mut play_kick = |rig: &mut Rig| {
+        let mut out = x.clone();
+        out.resize(x.len() + late, 0.0);
+        rig.engines[0].reset();
+        for (k, b) in out.chunks_mut(512).enumerate() {
+            rig.engines[0].process(&mut [b], Transport { playing: true, pos: Some(START + 512 * k as i64) }, false);
+        }
+        out.split_off(late)
+    };
+    let wet = play_kick(&mut rig);
+    rig.members[0].set(|m| m.cut.on = false);
+    let whole = play_kick(&mut rig);
+    let shift = f64::from(rig.members[0].mic().shift_ms) * 1e-3;
+    for k in 2..20 {
+        // The kick at .1, the snare's bleed at .6: 10 dB down, not gone.
+        let (hit, bleed) = (f64::from(k) + 0.1 + shift, f64::from(k) + 0.6);
+        assert!((level(&wet, hit, hit + 0.05) / level(&whole, hit, hit + 0.05) - 1.0).abs() < 0.01, "kick {k}");
+        let down = 20.0 * (level(&wet, bleed, bleed + 0.1) / level(&whole, bleed, bleed + 0.1)).log10();
+        assert!((down + 10.0).abs() < 0.3, "bleed at {k}: {down} dB");
     }
 }

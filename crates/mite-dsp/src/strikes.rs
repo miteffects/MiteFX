@@ -13,6 +13,9 @@
 //!   the others, then from the hits as loud that it clearly owns (softer ones would let it drift
 //!   onto a neighbour that makes it ring). A few free ones take the cymbals. A drum that never
 //!   stands out was not struck.
+//! - **A drum of several sounds** (a snare: full, ghosted, a sidestick): hits its own mics stand
+//!   out in that are alike among themselves and unlike its loud ones get a fingerprint of their
+//!   own, and are loud or soft among their own kind.
 //! - **The verdict:** every event is fitted as a sum of fingerprints (beta-divergence, 0.5). A
 //!   drum was struck where its own part of its mic is louder than all the rest there, and not far
 //!   under its loud hits (a tom that merely rings along lies 15 dB and more under them); the
@@ -41,6 +44,18 @@ const STRUCK: f32 = 3.0;
 /// A fingerprint is refined on hits it owns this much of, no softer than this under the loudest.
 const OWNED: f32 = 0.8;
 const NEAR: f32 = 0.15;
+/// A drum's further sounds, at most: hits this loud at least (of its loudest, power), this much
+/// louder in its mic than any other drum in its own, whose mic stands out at least this share as
+/// much as in its loud hits, with less than this of the attack in the bands from [`HIGH_BAND`]
+/// (5 kHz) up; and so many alike this much.
+const SOUNDS: usize = 6;
+const SAME_SOUND: f32 = 0.93;
+const SOUND_LEVEL: f32 = 0.0012;
+const SOUND_OVER: f32 = 2.0;
+const SOUND_SHARE: f32 = 0.05;
+const SOUND_HIGHS: f32 = 0.5;
+const SOUND_HITS: usize = 6;
+const HIGH_BAND: usize = 20;
 /// A hit's score is its level under the drum's loud ones, dB, plus this much for every dB it is
 /// more (or less) clearly the drum's than [`CLEAR_DB`], within these: a soft hit nothing else
 /// explains is one, a louder one half explained by the snare is not.
@@ -299,12 +314,14 @@ fn normalized(v: &[f32]) -> Vec<f32> {
     v.iter().map(|x| x / sum).collect()
 }
 
+/// How alike two events or fingerprints are, 0…1, however loud.
+fn alike(a: &[f32], b: &[f32]) -> f32 {
+    let sum = |v: &[f32]| v.iter().sum::<f32>().max(1e-20);
+    a.iter().zip(b).map(|(a, b)| (a * b).sqrt()).sum::<f32>() / (sum(a) * sum(b)).sqrt()
+}
+
 /// Drops the free fingerprints that have become one of the first `known`.
 fn no_doubles(prints: &mut Vec<Vec<f32>>, known: usize) {
-    let alike = |a: &[f32], b: &[f32]| {
-        let sum = |v: &[f32]| v.iter().sum::<f32>().max(1e-20);
-        a.iter().zip(b).map(|(a, b)| (a * b).sqrt()).sum::<f32>() / (sum(a) * sum(b)).sqrt()
-    };
     let (drums, free) = prints.split_at(known);
     let free: Vec<Vec<f32>> = free.iter().filter(|x| drums.iter().all(|d| alike(d, x) < ALIKE)).cloned().collect();
     prints.truncate(known);
@@ -325,8 +342,9 @@ fn top_mean(v: &[f32], n: usize) -> f32 {
 }
 
 /// Listens to a whole kit. `drums`: how many there are (`Mic::drum` counts them from 0).
-/// `stop` ends it early, with nothing heard.
-pub fn listen(mics: &[Mic<'_>], drums: usize, fs: f32, stop: &(dyn Fn() -> bool + Sync)) -> Heard {
+/// `varied`: the drums that may have several sounds, a snare; a tom's ring along with the kick
+/// would pass for one. `stop` ends it early, with nothing heard.
+pub fn listen(mics: &[Mic<'_>], drums: usize, varied: &[usize], fs: f32, stop: &(dyn Fn() -> bool + Sync)) -> Heard {
     let (window, hop) = frame_sizes(fs);
     let nothing = Heard { decay: vec![Vec::new(); drums], hop, window, fs, ..Heard::default() };
     let frames = in_parallel(mics, |m| if stop() { Frames { power: Vec::new(), n: 0 } } else { frames(m.audio, fs) });
@@ -381,12 +399,48 @@ pub fn listen(mics: &[Mic<'_>], drums: usize, fs: f32, stop: &(dyn Fn() -> bool 
     if struck.is_empty() {
         return nothing;
     }
+    // The other sounds a drum has (a sidestick, a snare with the wires off, a rimshot): hits that
+    // its own mics stand out in, as they do in its loud ones, but that sound unlike those.
+    let mut of: Vec<usize> = (0..struck.len()).collect();
+    let mic_sum = |v: &[f32], m: usize| v[m * FEATURES..(m + 1) * FEATURES].iter().sum::<f32>();
+    for (j, &d) in struck.iter().enumerate().filter(|(_, d)| varied.contains(d)) {
+        let stands_out = |v: &[f32]| {
+            let its: f32 = own[d].iter().map(|m| mic_sum(v, *m)).sum();
+            its / (v.iter().sum::<f32>() - its).max(1e-20)
+        };
+        // (Cymbals reach a close mic too, all highs.)
+        let high = |v: &[f32]| {
+            let (mut top, mut all) = (0.0, 1e-20);
+            for m in &own[d] {
+                let attack = &v[m * FEATURES..m * FEATURES + BANDS];
+                top += attack[HIGH_BAND..].iter().sum::<f32>();
+                all += attack.iter().sum::<f32>();
+            }
+            top / all
+        };
+        let usual = stands_out(&prints[j]);
+        let mut left: Vec<(usize, Vec<f32>)> = (0..at.len()).filter(|&e| {
+            let others = struck.iter().filter(|k| **k != d).map(|k| level[*k][e]).fold(0.0, f32::max);
+            level[d][e] > SOUND_LEVEL && level[d][e] > SOUND_OVER * others && stands_out(row(e)) > SOUND_SHARE * usual && high(row(e)) < SOUND_HIGHS
+        }).map(|e| (e, normalized(row(e)))).collect();
+        for _ in 0..SOUNDS {
+            left.retain(|(_, v)| of.iter().zip(&prints).all(|(o, p)| *o != j || alike(v, p) < SAME_SOUND));
+            let near = in_parallel(&left, |(_, v)| left.iter().filter(|(_, o)| alike(v, o) > SAME_SOUND).count());
+            let Some((i, n)) = near.iter().copied().enumerate().max_by_key(|(_, n)| *n) else { break };
+            if n < SOUND_HITS {
+                break;
+            }
+            let like: Vec<usize> = left.iter().filter(|(_, v)| alike(v, &left[i].1) > SAME_SOUND).map(|(e, _)| *e).collect();
+            prints.push(mean_print(&like));
+            of.push(j);
+        }
+    }
     let floor: Vec<f32> = (0..width).map(|k| 0.3 * percentile(&mut (0..at.len()).map(|e| row(e)[k]).collect::<Vec<_>>(), 0.1) + 1e-6).collect();
     let quiet: Vec<f32> = (0..at.len()).map(|e| if level.iter().all(|l| l[e] < 0.08) { row(e).iter().sum() } else { 0.0 }).collect();
     let mut order = ranked(&quiet);
     order.retain(|e| quiet[*e] > 0.0);
     let from = order.len().min(200);
-    let known = struck.len();
+    let known = of.len();
     if from >= EXTRAS {
         prints.extend((0..EXTRAS).map(|k| normalized(row(order[(2 * k + 1) * from / (2 * EXTRAS)])).iter().map(|v| v + 1e-6).collect()));
     }
@@ -436,17 +490,23 @@ pub fn listen(mics: &[Mic<'_>], drums: usize, fs: f32, stop: &(dyn Fn() -> bool 
             model(h, &prints, &floor, &mut r);
             let (mut a, mut b) = (0.0f32, 0.0f32);
             for k in own[d].iter().flat_map(|m| m * FEATURES..(m + 1) * FEATURES) {
-                let its = h[j] * prints[j][k] / r[k];
+                let its = of.iter().zip(&prints).zip(h).filter(|((o, _), _)| **o == j).map(|((_, p), h)| h * p[k]).sum::<f32>() / r[k];
                 a += row(e)[k] * its;
                 b += row(e)[k] * (1.0 - its);
             }
             mine.push(a);
             rest.push(b);
         }
+        // Loud for its kind: a sidestick is no soft hit.
+        let sound: Vec<usize> = h.iter().map(|h| (0..known).filter(|p| of[*p] == j).max_by(|a, b| h[*a].total_cmp(&h[*b])).unwrap_or(j)).collect();
         let loud = top_mean(&mine, 4).max(1e-20);
+        let loud: Vec<f32> = (0..known).map(|p| {
+            let its: Vec<f32> = (0..at.len()).filter(|e| sound[*e] == p && mine[*e] > rest[*e]).map(|e| mine[e]).collect();
+            if p == j || its.len() < SOUND_HITS { loud } else { top_mean(&its, 4).max(loud * SOUND_LEVEL) }
+        }).collect();
         let db = |v: f32| 10.0 * v.max(1e-12).log10();
         let mut found: Vec<Strike> = (0..at.len()).map(|e| {
-            let (level_db, own_db) = (db(mine[e] / loud), db((mine[e] + 1e-7) / (rest[e] + 1e-7)));
+            let (level_db, own_db) = (db(mine[e] / loud[sound[e]]), db((mine[e] + 1e-7) / (rest[e] + 1e-7)));
             let clear = ((own_db - CLEAR_DB) * CLEAR_WEIGHT).clamp(CLEAR_RANGE_DB.0, CLEAR_RANGE_DB.1);
             Strike { at: at_sample(e), drum: d, level_db, own_db, score_db: level_db + clear, over_db: 0.0, kept: false, sure: true }
         }).filter(|s| s.own_db > -UNSURE_DB && s.level_db > -30.0).collect();

@@ -16,7 +16,7 @@ pub mod kit;
 pub mod params;
 pub mod presets;
 pub mod roles;
-pub mod toms;
+pub mod drums;
 
 use dsp::{AlignEngine, Transport};
 use kit::{Member, KIT};

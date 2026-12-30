@@ -1,4 +1,4 @@
-//! The shared editor gates (`mite_ui::testing`) on the Toms page, with a kit that was read.
+//! The shared editor gates (`mite_ui::testing`) on the Drums page, with a kit that was read.
 
 mod common;
 

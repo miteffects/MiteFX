@@ -46,7 +46,7 @@ impl Is {
         matches!(self, Self::Close(d) if d != "Other")
     }
 
-    /// A tom's close mic: the ones that are cut to their own hits.
+    /// A tom's close mic: struck now and then, silent in between.
     pub fn is_tom(&self) -> bool {
         matches!(self, Self::Close(d) if d.starts_with("Tom") || d.starts_with("Floor"))
     }

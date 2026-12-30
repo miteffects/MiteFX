@@ -18,7 +18,7 @@ fn main() {
     }
     let mics: Vec<Mic<'_>> = takes.iter().map(|(n, x)| Mic { audio: x, drum: names.iter().position(|m| m == n) }).collect();
     let t = std::time::Instant::now();
-    let heard = listen(&mics, names.len(), fs, &|| false);
+    let heard = listen(&mics, names.len(), &names.iter().enumerate().filter(|(_, n)| **n == "snare").map(|(k, _)| k).collect::<Vec<_>>(), fs, &|| false);
     eprintln!("{} events in {:?}", heard.events.len(), t.elapsed());
     for (d, n) in names.iter().enumerate() {
         let hits: Vec<_> = heard.strikes.iter().filter(|s| s.drum == d).collect();

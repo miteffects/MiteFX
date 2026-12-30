@@ -1,4 +1,4 @@
-//! A tom's track cut to its own hits (`mite_dsp::strikes`): what was found, what the user makes of
+//! A drum's track cut to its own hits (`mite_dsp::strikes`): what was found, what the user makes of
 //! it, and the gain it comes to. Everything is in seconds of the song, so it holds at any rate.
 
 use mite_dsp::strikes::{Curve, Dip, Heard, Stretch};
@@ -8,6 +8,10 @@ use serde::{Deserialize, Serialize};
 pub const KEEP_DB: f32 = 24.0;
 pub const LENGTH: (f32, f32) = (0.25, 4.0);
 pub const DIPS_MOST: f32 = 2.0;
+/// BLEED at this, dB, is silence. Kick and snare sound too often for that: hats and room would
+/// come and go with every hit. They begin at [`OFTEN_DB`], and off.
+pub const SILENT_DB: f32 = -60.0;
+pub const OFTEN_DB: f32 = -10.0;
 /// Nobody plays more hits in a song; a file may say it.
 const MOST: usize = 20_000;
 /// A hit found again is the same one within this, s.
@@ -46,6 +50,8 @@ pub struct Cut {
     pub keep: f32,
     pub length: f32,
     pub dips: f32,
+    /// What is left between the hits, dB.
+    pub bleed: f32,
     /// The stretch of the song that was read; outside it nothing is cut.
     pub from: f64,
     pub to: f64,
@@ -55,7 +61,7 @@ pub struct Cut {
 
 impl Default for Cut {
     fn default() -> Self {
-        Self { on: true, keep: 0.0, length: 1.0, dips: 1.0, from: 0.0, to: 0.0, hits: Vec::new(), under: Vec::new() }
+        Self { on: true, keep: 0.0, length: 1.0, dips: 1.0, bleed: SILENT_DB, from: 0.0, to: 0.0, hits: Vec::new(), under: Vec::new() }
     }
 }
 
@@ -70,6 +76,7 @@ impl Cut {
         self.keep = within(self.keep, -KEEP_DB, KEEP_DB, 0.0);
         self.length = within(self.length, LENGTH.0, LENGTH.1, 1.0);
         self.dips = within(self.dips, 0.0, DIPS_MOST, 1.0);
+        self.bleed = within(self.bleed, SILENT_DB, 0.0, SILENT_DB);
         let time = |t: f64| t.is_finite() && (0.0..1e6).contains(&t);
         if !time(self.from) || !time(self.to) {
             (self.from, self.to) = (0.0, 0.0);
@@ -111,8 +118,11 @@ impl Cut {
     }
 
     /// Takes what was heard on `x` (a mic on `drum`), which starts `from` samples into the song;
-    /// what the user said of a hit stays, and so do the dials.
-    pub fn found(&mut self, heard: &Heard, x: &[f32], drum: usize, from: i64, rate: f32) {
+    /// what the user said of a hit stays, and so do the dials. `rare`: a tom.
+    pub fn found(&mut self, heard: &Heard, x: &[f32], drum: usize, rare: bool, from: i64, rate: f32) {
+        if !rare && self.is_default() {
+            (self.on, self.bleed) = (false, OFTEN_DB);
+        }
         let song = |n: usize| round((from + n as i64) as f64 / f64::from(rate), 1e5);
         let mut open = Vec::new();
         let hits: Vec<Hit> = heard.strikes.iter().filter(|s| s.drum == drum).map(|s| {
@@ -124,6 +134,10 @@ impl Cut {
             let hand = self.hits.iter().filter(|h| h.hand.is_some()).min_by(|a, b| (a.at - at).abs().total_cmp(&(b.at - at).abs())).filter(|h| (h.at - at).abs() < SAME_S).and_then(|h| h.hand);
             Hit { at, hold: s_of(l.until - l.at), fade: s_of(l.closed - l.until), over: round(f64::from(s.over_db), 10.0) as f32, hand }
         }).collect();
+        // (In a kick's or a snare's short ring nothing is turned down.)
+        if !rare {
+            open.clear();
+        }
         self.under = heard.dips(x, &open).into_iter().map(|d| Under { at: song(d.at), db: d.db.iter().map(|v| round(f64::from(*v), 10.0) as f32).collect() }).collect();
         self.hits = hits;
         (self.from, self.to) = (song(0).max(0.0), song(x.len()).max(0.0));
@@ -141,7 +155,8 @@ impl Cut {
             Stretch { at: n(h.at), until: n(h.at + hold), closed: n(h.at + hold + fade) }
         }).collect();
         let under: Vec<Dip> = self.under.iter().map(|u| Dip { at: n(u.at), db: u.db.clone() }).collect();
-        Some(SongGain { curve: Curve::new(&hits, &under, self.dips, rate), from: n(self.from) as i64, to: n(self.to) as i64, edge: ((EDGE_S * r) as i64).max(1) })
+        let floor = if self.bleed <= SILENT_DB { 0.0 } else { 10f32.powf(self.bleed / 20.0) };
+        Some(SongGain { floor, curve: Curve::new(&hits, &under, self.dips, rate), from: n(self.from) as i64, to: n(self.to) as i64, edge: ((EDGE_S * r) as i64).max(1) })
     }
 }
 
@@ -149,6 +164,7 @@ impl Cut {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SongGain {
     curve: Curve,
+    floor: f32,
     from: i64,
     to: i64,
     edge: i64,
@@ -158,6 +174,7 @@ impl SongGain {
     /// The gain at song samples `from..from + out.len()`. Allocation-free.
     pub fn fill(&self, from: i64, out: &mut [f32]) {
         self.curve.fill(from, out);
+        out.iter_mut().for_each(|g| *g = self.floor + (1.0 - self.floor) * *g);
         let last = from.saturating_add(out.len() as i64);
         if from >= self.from + self.edge && last <= self.to - self.edge {
             return;

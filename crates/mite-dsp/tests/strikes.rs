@@ -43,7 +43,7 @@ fn kit(low: bool) -> Kit {
 
 fn hear(k: &Kit) -> Heard {
     let mics: Vec<Mic<'_>> = k.tracks.iter().enumerate().map(|(i, x)| Mic { audio: x, drum: (i < 4).then_some(i) }).collect();
-    listen(&mics, 4, FS, &|| false)
+    listen(&mics, 4, &[], FS, &|| false)
 }
 
 fn kept(h: &Heard, drum: usize) -> Vec<usize> {
@@ -103,7 +103,7 @@ fn a_snare_in_the_ring_is_turned_down() {
     let (t, s) = (drum(90.0, 0.2, 0.25, &toms, 5), drum(190.0, 0.08, 1.0, &snare, 6));
     let mix = |a: f32, b: f32| -> Vec<f32> { t.iter().zip(&s).map(|(t, s)| 0.5 * (a * t + b * s)).collect() };
     let (tom, top, over) = (mix(1.0, 0.9), mix(0.05, 1.0), mix(0.4, 0.5));
-    let h = listen(&[Mic { audio: &tom, drum: Some(0) }, Mic { audio: &top, drum: Some(1) }, Mic { audio: &over, drum: None }], 2, FS, &|| false);
+    let h = listen(&[Mic { audio: &tom, drum: Some(0) }, Mic { audio: &top, drum: Some(1) }, Mic { audio: &over, drum: None }], 2, &[], FS, &|| false);
     let hits = kept(&h, 0);
     assert_eq!(hits.len(), 8);
     let c = h.curve(&tom, 0, &hits);
@@ -138,11 +138,35 @@ fn the_curve_is_the_same_in_any_blocks() {
 fn nothing_to_hear_is_no_trouble() {
     let bad: Vec<f32> = (0..200_000).map(|i| if i % 1000 == 0 { f32::NAN } else { 0.0 }).collect();
     for x in [vec![], vec![0.0; 100], vec![0.0; 200_000], bad] {
-        let h = listen(&[Mic { audio: &x, drum: Some(0) }, Mic { audio: &x, drum: Some(1) }, Mic { audio: &x, drum: None }], 2, FS, &|| false);
+        let h = listen(&[Mic { audio: &x, drum: Some(0) }, Mic { audio: &x, drum: Some(1) }, Mic { audio: &x, drum: None }], 2, &[], FS, &|| false);
         assert!(h.strikes.iter().all(|s| !s.kept));
         let mut g = [1.0; 64];
         h.curve(&x, 0, &[]).fill(0, &mut g);
         assert_eq!(g, [0.0; 64]);
     }
-    assert!(listen(&[], 0, FS, &|| false).strikes.is_empty());
+    assert!(listen(&[], 0, &[], FS, &|| false).strikes.is_empty());
+}
+
+#[test]
+fn a_sidestick_is_the_snare_too() {
+    let mut k = kit(true);
+    // Between the beats the snare is played on its rim: 16 dB under a full hit, short, no body.
+    let every = |from: f32, to: f32| (0..).map(move |i| from + 2.0 * i as f32).take_while(move |t| *t < to).map(|t| (t + 0.25, 0.14f32)).collect::<Vec<_>>();
+    let sticks = every(4.0, 36.0);
+    let stick = drum(1100.0, 0.02, 0.5, &sticks, 9);
+    for (track, g) in k.tracks.iter_mut().zip([0.03, 1.0, 0.06, 0.03, 0.8]) {
+        track.iter_mut().zip(&stick).for_each(|(o, v)| *o += 0.5 * g * v);
+    }
+    let mics: Vec<Mic<'_>> = k.tracks.iter().enumerate().map(|(i, x)| Mic { audio: x, drum: (i < 4).then_some(i) }).collect();
+    let alone = |t: f32| k.toms.iter().flatten().all(|(at, _)| (at - t).abs() > 0.1);
+    let missed = |h: &Heard| sticks.iter().filter(|(t, _)| alone(*t) && !kept(h, 1).iter().any(|g| (*g as f32 / FS - t).abs() < 0.01)).count();
+    let h = listen(&mics, 4, &[1], FS, &|| false);
+    let all: Vec<_> = h.strikes.iter().filter(|s| s.drum == 1 && sticks.iter().any(|(t, _)| (s.at as f32 / FS - t).abs() < 0.01)).map(|s| (s.level_db, s.own_db)).collect();
+    assert_eq!(missed(&h), 0, "{all:?}");
+    // One sound a drum is not enough for that.
+    assert!(missed(&listen(&mics, 4, &[], FS, &|| false)) > 5);
+    // The toms are none the worse.
+    for (d, hits) in k.toms.iter().enumerate() {
+        assert_eq!(kept(&h, d + 2).len(), hits.len(), "tom {d}");
+    }
 }

@@ -58,7 +58,7 @@ pub struct Mic {
     /// The phase the shift leaves (`mite_dsp::align::point_hz`); empty: none.
     pub phase: Vec<f32>,
     pub found: Option<Found>,
-    /// A tom's own hits, and what is done with the rest.
+    /// A drum's own hits, and what is done with the rest.
     #[serde(skip_serializing_if = "Cut::is_default")]
     pub cut: Cut,
 }
@@ -268,7 +268,7 @@ pub struct Excerpt {
 pub const EXCERPT_PRE_MS: f32 = 60.0;
 pub const EXCERPT_POST_MS: f32 = 90.0;
 
-/// A tom's whole track, to draw: its loudest every [`PEAK_S`], from `from` s into the song.
+/// A drum's whole track, to draw: its loudest every [`PEAK_S`], from `from` s into the song.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Picture {
     pub from: f64,
@@ -301,7 +301,7 @@ pub struct Member {
     /// To the audio thread: what the mic goes through, and what to record into.
     pub kernel: Handover<KernelSet>,
     pub recording: Handover<Arc<Recording>>,
-    /// And the gain over the song that leaves a tom its own hits (`None`: none).
+    /// And the gain over the song that leaves a drum its own hits (`None`: none).
     pub gain: Handover<Option<SongGain>>,
     /// Its track's items and the way to the main thread, in a host that gives them.
     items: Mutex<Option<Arc<dyn Items>>>,
@@ -706,9 +706,9 @@ impl Kit {
     /// Works the places out and puts every sure mic there. Says how it went.
     fn finish(&self, takes: &[Take], whole_song: bool) -> &'static str {
         // (The two do not need each other.)
-        let (places, toms) = std::thread::scope(|s| {
-            let toms = whole_song.then(|| s.spawn(|| find_strikes(takes)));
-            (work_out(takes), toms.and_then(|t| t.join().unwrap_or_else(|e| std::panic::resume_unwind(e))))
+        let (places, struck) = std::thread::scope(|s| {
+            let struck = whole_song.then(|| s.spawn(|| find_strikes(takes)));
+            (work_out(takes), struck.and_then(|t| t.join().unwrap_or_else(|e| std::panic::resume_unwind(e))))
         });
         let Some(first) = takes.iter().find_map(|t| t.member.upgrade()) else { return "" };
         if places.iter().all(Option::is_none) {
@@ -735,18 +735,18 @@ impl Kit {
             open += usize::from(!m.mic().found.is_some_and(|f| f.sure));
         }
         self.keep_excerpts(takes, &places);
-        if let Some(toms) = &toms {
-            self.cut_toms(toms);
+        if let Some(struck) = &struck {
+            self.cut_drums(struck);
         }
         if open == 0 { "Every mic is in its place" } else if whole_song { "Not every mic is sure: the amber ones are for you to take or leave" } else { "Not every mic is sure: play a part where each drum is struck often" }
     }
 
-    /// Every tom gets its own hits.
-    fn cut_toms(&self, toms: &Toms<'_>) {
-        for (t, x, drum) in &toms.heard {
-            let (Some(m), Some(drum), true) = (t.member.upgrade(), drum, t.is.is_tom()) else { continue };
-            m.set_picture(Arc::new(Picture::new(x, toms.from, toms.rate)));
-            m.set(|mic| mic.cut.found(&toms.found, x, *drum, toms.from, toms.rate));
+    /// Every drum's mics get its hits.
+    fn cut_drums(&self, struck: &Struck<'_>) {
+        for (t, x, drum) in &struck.heard {
+            let (Some(m), Some(drum)) = (t.member.upgrade(), drum) else { continue };
+            m.set_picture(Arc::new(Picture::new(x, struck.from, struck.rate)));
+            m.set(|mic| mic.cut.found(&struck.found, x, *drum, t.is.is_tom(), struck.from, struck.rate));
         }
         self.changed();
     }
@@ -775,17 +775,17 @@ impl Kit {
     }
 }
 
-/// Which drum each hit of the song was, for the toms' cuts: with every mic's audio and drum.
-struct Toms<'a> {
+/// Which drum each hit of the song was, for the cuts: with every mic's audio and drum.
+struct Struck<'a> {
     heard: Vec<(&'a Take, Cow<'a, [f32]>, Option<usize>)>,
     found: strikes::Heard,
     from: i64,
     rate: f32,
 }
 
-/// Tells every tom's own hits from the rest of the kit's, over the whole song. (Only where the
-/// song was read: what was merely heard ends somewhere, and so would the tom.) `None`: no toms.
-fn find_strikes(takes: &[Take]) -> Option<Toms<'_>> {
+/// Tells every drum's own hits from the rest of the kit's, over the whole song. (Only where the
+/// song was read: what was merely heard ends somewhere, and so would the drum.) `None`: no drums.
+fn find_strikes(takes: &[Take]) -> Option<Struck<'_>> {
     let (Some((from, n)), Some(rate)) = (overlap(takes), rate(takes)) else { return None };
     let mut drums: Vec<&str> = Vec::new();
     let mut heard = Vec::new();
@@ -798,12 +798,14 @@ fn find_strikes(takes: &[Take]) -> Option<Toms<'_>> {
         };
         heard.push((t, t.rec.read(from, n), drum));
     }
-    if !heard.iter().any(|(t, ..)| t.is.is_tom()) {
+    if drums.is_empty() {
         return None;
     }
+    // (A sidestick sounds nothing like the drum struck full.)
+    let snare: Vec<usize> = drums.iter().position(|d| *d == "Snare").into_iter().collect();
     let mics: Vec<strikes::Mic<'_>> = heard.iter().map(|(_, x, drum)| strikes::Mic { audio: x, drum: *drum }).collect();
-    let found = strikes::listen(&mics, drums.len(), rate, &|| false);
-    Some(Toms { heard, found, from, rate })
+    let found = strikes::listen(&mics, drums.len(), &snare, rate, &|| false);
+    Some(Struck { heard, found, from, rate })
 }
 
 struct Take {
