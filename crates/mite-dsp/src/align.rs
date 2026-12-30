@@ -56,15 +56,73 @@ pub struct Placement {
     pub hits: usize,
     /// Both halves of the hits say so.
     pub sure: bool,
-    /// The phase left after the shift, as a symmetric-length FIR (its middle is time 0).
-    pub rotation: Vec<f32>,
+    /// The phase left after the shift: radians at [`point_hz`], [`POINTS`] of them.
+    pub phase: Vec<f32>,
+    /// Where its drum is struck hardest, in samples.
+    pub strongest: Option<usize>,
+}
+
+/// The rotation's phase is kept at this many points, a twelfth of an octave apart and closer.
+pub const POINTS: usize = 97;
+const LOW_HZ: f64 = 30.0;
+const HIGH_HZ: f64 = 3000.0;
+
+/// Point `i`'s frequency.
+pub fn point_hz(i: usize) -> f64 {
+    LOW_HZ * (HIGH_HZ / LOW_HZ).powf(i as f64 / (POINTS - 1) as f64)
+}
+
+/// The turn at `hz` of a phase kept at the points; none outside them.
+fn turn_at(phase: &[f32], hz: f64) -> C {
+    let one = C::new(1.0, 0.0);
+    if phase.len() != POINTS || !(LOW_HZ..HIGH_HZ).contains(&hz) {
+        return one;
+    }
+    let at = (hz / LOW_HZ).ln() / (HIGH_HZ / LOW_HZ).ln() * (POINTS - 1) as f64;
+    let i = (at as usize).min(POINTS - 2);
+    let (a, b) = (C::from_polar(1.0, f64::from(phase[i])), C::from_polar(1.0, f64::from(phase[i + 1])));
+    let v = a + (b - a) * (at - i as f64);
+    if v.norm() < 1e-6 { one } else { v / v.norm() }
+}
+
+/// What a mic goes through, as one FIR of `len` samples: `shift` s later than `centre` samples
+/// (earlier when negative), flipped if `inverted`, its phase turned by `phase` (empty: not at
+/// all). Allocates.
+pub fn kernel(phase: &[f32], shift: f64, inverted: bool, fs: f64, centre: usize, len: usize) -> Vec<f64> {
+    let half = (ROTATION_HALF * fs) as usize;
+    let n = (4 * half).next_power_of_two();
+    let late = shift * fs;
+    // (A whole number of samples stays one: the rest is dust.)
+    let whole = if (late - late.round()).abs() < 1e-6 { late.round() } else { late.floor() };
+    let part = if late == whole || (late - late.round()).abs() < 1e-6 { 0.0 } else { late - whole };
+    let sign = if inverted { -1.0 } else { 1.0 };
+    let at = centre as i64 + whole as i64;
+    let mut out = vec![0.0; len];
+    if phase.is_empty() && part == 0.0 {
+        if let Some(o) = usize::try_from(at).ok().and_then(|i| out.get_mut(i)) {
+            *o = sign;
+        }
+        return out;
+    }
+    let inverse = RealFftPlanner::<f64>::new().plan_fft_inverse(n);
+    let mut spec: Vec<C> = (0..=n / 2).map(|k| turn_at(phase, k as f64 * fs / n as f64) * C::from_polar(sign / n as f64, -TAU * k as f64 * part / n as f64)).collect();
+    spec[0].im = 0.0;
+    spec[n / 2].im = 0.0;
+    let mut h = inverse.make_output_vec();
+    inverse.process(&mut spec, &mut h).expect("sizes from the plan");
+    let half = half as i64;
+    for i in -half..=half {
+        let w = 0.5 + 0.5 * (PI * ((i as f64 - part) / (half + 1) as f64).clamp(-1.0, 1.0)).cos();
+        if let Some(o) = usize::try_from(at + i).ok().and_then(|k| out.get_mut(k)) {
+            *o = h[i.rem_euclid(n as i64) as usize] * w;
+        }
+    }
+    out
 }
 
 impl Placement {
-    fn stay(half: usize) -> Self {
-        let mut rotation = vec![0.0; 2 * half + 1];
-        rotation[half] = 1.0;
-        Self { shift: 0.0, inverted: false, match_: 1.0, hits: 0, sure: true, rotation }
+    fn stay() -> Self {
+        Self { shift: 0.0, inverted: false, match_: 1.0, hits: 0, sure: true, phase: vec![0.0; POINTS], strongest: None }
     }
 }
 
@@ -181,9 +239,9 @@ fn curve(look: &Look, a: &[Vec<C>], b: &[Vec<C>], from: f64, steps: usize, pick:
         if norm <= 0.0 {
             continue;
         }
-        for k in lo..hi {
+        for (k, c) in cross.iter().enumerate().take(hi).skip(lo) {
             let w = TAU * look.hz(k);
-            let (mut v, turn) = (cross[k] * C::from_polar(1.0, w * from), C::from_polar(1.0, w * step));
+            let (mut v, turn) = (c * C::from_polar(1.0, w * from), C::from_polar(1.0, w * step));
             for o in &mut out {
                 *o += v.re / norm / BANDS as f64;
                 v *= turn;
@@ -300,8 +358,8 @@ fn turning(look: &Look, mic: &[Vec<C>], target: &[Vec<C>]) -> Vec<C> {
     }).collect()
 }
 
-/// `turn` as an FIR of ±`half` samples, and what that FIR does, bin by bin.
-fn as_fir(look: &Look, turn: &[C], half: usize) -> (Vec<f32>, Vec<C>) {
+/// What `turn` does, bin by bin, once it is an FIR of ±`half` samples.
+fn as_fir(look: &Look, turn: &[C], half: usize) -> Vec<C> {
     let mut planner = RealFftPlanner::<f64>::new();
     let inverse = planner.plan_fft_inverse(look.n);
     let mut spec = turn.to_vec();
@@ -317,7 +375,7 @@ fn as_fir(look: &Look, turn: &[C], half: usize) -> (Vec<f32>, Vec<C>) {
     taps.iter().enumerate().for_each(|(i, v)| buf[(i + look.n - half) % look.n] = *v);
     let mut done = look.fft.make_output_vec();
     look.fft.process(&mut buf, &mut done).expect("sizes from the plan");
-    (taps.iter().map(|v| *v as f32).collect(), done)
+    done
 }
 
 /// Where each track belongs: whole takes, aligned as recorded, all at `fs`. Nothing moves without
@@ -325,7 +383,7 @@ fn as_fir(look: &Look, turn: &[C], half: usize) -> (Vec<f32>, Vec<C>) {
 pub fn solve(tracks: &[(&[f32], Role)], fs: f64) -> Vec<Placement> {
     let look = Look::new(fs);
     let half = (ROTATION_HALF * fs) as usize;
-    let mut out = vec![Placement::stay(half); tracks.len()];
+    let mut out = vec![Placement::stay(); tracks.len()];
     let refs: Vec<usize> = (0..tracks.len()).filter(|&i| tracks[i].1 == Role::Reference).collect();
     let powers: Vec<Option<Power>> = tracks.iter().map(|(x, r)| matches!(r, Role::Close(_)).then(|| power(x, fs))).collect();
     let drum = |i: usize| if let Role::Close(d) = tracks[i].1 { Some(d) } else { None };
@@ -352,6 +410,10 @@ pub fn solve(tracks: &[(&[f32], Role)], fs: f64) -> Vec<Placement> {
             out[i].inverted = s < 0.0;
             out[i].match_ = (s * all.with_reference[k][step]).max(0.0);
             out[i].hits = at.len();
+            out[i].strongest = at.iter().copied().max_by(|a, b| {
+                let loud = |t: usize| own.blocks[(t / ((0.01 * fs) as usize).max(1)).min(own.blocks.len() - 1)..].iter().take(3).copied().fold(0.0, f64::max);
+                loud(*a).total_cmp(&loud(*b))
+            });
             out[i].sure = at.len() >= MIN_HITS && halves.iter().all(|h| h[k].1 == s && h[k].0.abs_diff(step) <= near);
         }
         // The phase a shift leaves: each mic against the reference and its drum's other mics, in
@@ -370,8 +432,14 @@ pub fn solve(tracks: &[(&[f32], Role)], fs: f64) -> Vec<Placement> {
                     (0..mics.len()).filter(|o| *o != k).for_each(|o| sum.iter_mut().zip(&turned[o][h]).for_each(|(s, v)| *s += v * level[o]));
                     sum
                 }).collect();
-                let (fir, does) = as_fir(&look, &turning(&look, &moved[k], &target), half);
-                out[mics[k]].rotation = fir;
+                let turn = turning(&look, &moved[k], &target);
+                let does = as_fir(&look, &turn, half);
+                out[mics[k]].phase = (0..POINTS).map(|i| {
+                    let at = point_hz(i) * look.n as f64 / fs;
+                    let bin = (at as usize).min(turn.len() - 2);
+                    let v = turn[bin] + (turn[bin + 1] - turn[bin]) * (at - bin as f64);
+                    v.im.atan2(v.re) as f32
+                }).collect();
                 turned[k] = moved[k].iter().map(|x| x.iter().zip(&does).map(|(v, t)| v * t).collect()).collect();
             }
         }
@@ -444,7 +512,17 @@ mod tests {
         assert!(p.iter().all(|p| p.shift == 0.0 && !p.inverted));
         let silent = vec![0.0f32; 44_100];
         let p = solve(&[(&silent, Role::Close(0)), (&x[5], Role::Reference)], FS);
-        assert!(!p[0].sure && p[0].hits == 0 && p[0].rotation.iter().all(|v| v.is_finite()));
+        assert!(!p[0].sure && p[0].hits == 0 && p[0].phase.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn a_kernel_is_a_delay_and_a_flip() {
+        assert_eq!(kernel(&[], 0.0, false, 48_000.0, 10, 21).iter().position(|v| *v == 1.0), Some(10));
+        assert_eq!(kernel(&[], 0.001, true, 48_000.0, 10, 80)[58], -1.0);
+        // Half a sample late: its phase at 5 kHz says so.
+        let h = kernel(&[], -10.5 / FS, false, FS, 1200, 2400);
+        let v: C = h.iter().enumerate().map(|(i, v)| C::from_polar(*v, -TAU * 5000.0 * (i as f64 - 1189.5) / FS)).sum();
+        assert!((v - C::new(1.0, 0.0)).norm() < 1e-3, "{v}");
     }
 
     /// The rotation undoes an allpass the shift cannot.
@@ -457,11 +535,12 @@ mod tests {
         let (mut x1, mut y1) = (0.0, 0.0);
         let over: Vec<f32> = x.iter().map(|&v| { let y = c * v + x1 - c * y1; (x1, y1) = (v, y); y }).collect();
         let p = &solve(&[(&x, Role::Close(0)), (&over, Role::Reference)], FS)[0];
-        let half = p.rotation.len() / 2;
+        let half = (ROTATION_HALF * FS) as usize;
+        let fir = kernel(&p.phase, 0.0, false, FS, half, 2 * half + 1);
         let d = (p.shift * FS).round() as usize;
         let s = if p.inverted { -1.0 } else { 1.0 };
         let shifted: Vec<f32> = (0..x.len()).map(|i| if i >= d { s * x[i - d] } else { 0.0 }).collect();
-        let turned: Vec<f32> = (half..x.len() - half).map(|i| p.rotation.iter().enumerate().map(|(k, h)| h * shifted[i + half - k]).sum()).collect();
+        let turned: Vec<f32> = (half..x.len() - half).map(|i| fir.iter().enumerate().map(|(k, h)| *h as f32 * shifted[i + half - k]).sum()).collect();
         let alike = |a: &[f32], b: &[f32]| { let s = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| f64::from(x * y)).sum::<f64>(); s(a, b) / (s(a, a) * s(b, b)).sqrt() };
         let (before, after) = (alike(&shifted[half..x.len() - half], &over[half..x.len() - half]), alike(&turned, &over[half..x.len() - half]));
         // Not all of it: the turning ends by 3 kHz, the click does not.

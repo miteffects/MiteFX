@@ -1,0 +1,187 @@
+//! Mite Align's engine: one FIR a mic (`mite_dsp::align::kernel`: its delay, polarity and phase
+//! at once), so the latency is fixed and every change is a crossfade between two kernels. While
+//! ALIGN listens it also records what comes in.
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use mite_dsp::align::ROTATION_HALF;
+use mite_dsp::conv::{Convolver, KernelSet};
+use mite_dsp::LinearSmoother;
+
+use crate::kit::{Member, Recording};
+
+/// A mic moves this far by hand, either way.
+pub const MAX_SHIFT_MS: f32 = 8.0;
+const FADE_MS: f32 = 20.0;
+const BYPASS_MS: f32 = 10.0;
+const CHUNK: usize = 64;
+
+/// The convolver's block: 128 samples at 44.1 and 48 kHz, as long in time above.
+pub fn block_len(rate: f32) -> usize {
+    ((rate / 48_000.0).round().max(1.0) as usize * 128).next_power_of_two()
+}
+
+/// Where in the kernel a mic that does not move has its tap.
+pub fn centre(rate: f32) -> usize {
+    ((ROTATION_HALF + f64::from(MAX_SHIFT_MS) * 1e-3) * f64::from(rate)).ceil() as usize + 1
+}
+
+pub fn kernel_len(rate: f32) -> usize {
+    2 * centre(rate) + 1
+}
+
+/// The latency reported, samples: what a mic that does not move takes.
+pub fn latency(rate: f32) -> usize {
+    block_len(rate) + centre(rate)
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Transport {
+    pub playing: bool,
+    pub pos: Option<i64>,
+}
+
+pub struct AlignEngine {
+    member: Arc<Member>,
+    conv: Convolver,
+    /// A kernel that came while another was fading in.
+    waiting: Option<Box<KernelSet>>,
+    /// Done with, and nowhere to put it yet.
+    spent: Option<Box<KernelSet>>,
+    dry: [Vec<f32>; 2],
+    dry_pos: usize,
+    /// 1: aligned, 0: as recorded.
+    wet: LinearSmoother,
+    fresh: bool,
+    offline: bool,
+    recording: Option<Box<Arc<Recording>>>,
+}
+
+impl AlignEngine {
+    pub fn new(rate: f32, member: Arc<Member>) -> Self {
+        let mut e = Self { member, conv: Convolver::new(128, 1, 1), waiting: None, spent: None, dry: [Vec::new(), Vec::new()], dry_pos: 0, wet: LinearSmoother::new(1.0), fresh: true, offline: false, recording: None };
+        e.prepare(rate);
+        e
+    }
+
+    /// Sizes everything for `rate`. Allocates.
+    pub fn prepare(&mut self, rate: f32) {
+        self.conv = Convolver::new(block_len(rate), kernel_len(rate), (FADE_MS * 1e-3 * rate) as usize);
+        self.waiting = None;
+        self.spent = None;
+        self.conv.replace(self.member.prepare(rate));
+        self.dry = [vec![0.0; latency(rate)], vec![0.0; latency(rate)]];
+        self.wet.set_ramp(rate, BYPASS_MS);
+        self.reset();
+    }
+
+    pub fn set_offline(&mut self, offline: bool) {
+        self.offline = offline;
+    }
+
+    pub fn reset(&mut self) {
+        self.conv.reset();
+        self.dry.iter_mut().for_each(|d| d.fill(0.0));
+        self.dry_pos = 0;
+        self.fresh = true;
+    }
+
+    /// Gives a kernel back to be freed elsewhere; keeps it while there is no room.
+    fn let_go(&mut self, k: Box<KernelSet>) {
+        if let Err(k) = self.member.kernel.retire(k) {
+            self.spent = Some(k);
+        }
+    }
+
+    fn kernels(&mut self) {
+        if let Some(k) = self.spent.take() {
+            self.let_go(k);
+        }
+        if self.spent.is_none() {
+            if let Some(k) = self.conv.retired() {
+                self.let_go(k);
+            }
+        }
+        if self.spent.is_none() {
+            if let Some(new) = self.member.kernel.take() {
+                if let Some(old) = self.waiting.replace(new) {
+                    self.let_go(old);
+                }
+            }
+        }
+        if let Some(k) = self.waiting.take() {
+            self.waiting = self.conv.offer(k).err();
+        }
+    }
+
+    fn record(&mut self, channels: &[&mut [f32]], transport: Transport) {
+        if let Some(new) = self.member.recording.take() {
+            if let Some(old) = self.recording.replace(new) {
+                self.recording_done(old);
+            }
+        }
+        let Some(rec) = &self.recording else { return };
+        let (l, r) = (&*channels[0], &*channels[channels.len().min(2) - 1]);
+        rec.write(transport.playing, transport.pos, l.len(), |i| 0.5 * (l[i] + r[i]));
+        if rec.has_ended() {
+            if let Some(rec) = self.recording.take() {
+                self.recording_done(rec);
+            }
+        }
+    }
+
+    fn recording_done(&mut self, rec: Box<Arc<Recording>>) {
+        if let Err(rec) = self.member.recording.retire(rec) {
+            // No room to hand it back: tried again with the next block. (Never freed here.)
+            if self.recording.is_none() {
+                self.recording = Some(rec);
+            } else {
+                std::mem::forget(rec);
+            }
+        }
+    }
+
+    /// One block, in place, one or two channels.
+    pub fn process(&mut self, channels: &mut [&mut [f32]], transport: Transport, bypass: bool) {
+        if channels.is_empty() {
+            return;
+        }
+        self.record(channels, transport);
+        self.kernels();
+        // The kit's compare switch is for listening: a render is always aligned.
+        let on = !bypass && (self.offline || !self.member.kit.as_recorded.load(Ordering::Relaxed));
+        let target = if on { 1.0 } else { 0.0 };
+        if std::mem::take(&mut self.fresh) {
+            self.wet.reset(target);
+        }
+        self.wet.set_target(target);
+        let (first, rest) = channels.split_at_mut(1);
+        let left = &mut *first[0];
+        let mut right = rest.first_mut();
+        for start in (0..left.len()).step_by(CHUNK) {
+            let n = CHUNK.min(left.len() - start);
+            let mut wet = [[0.0f32; CHUNK]; 2];
+            wet[0][..n].copy_from_slice(&left[start..start + n]);
+            if let Some(r) = &right {
+                wet[1][..n].copy_from_slice(&r[start..start + n]);
+            }
+            let (a, b) = wet.split_at_mut(1);
+            self.conv.process(&mut a[0][..n], &mut b[0][..n]);
+            for i in 0..n {
+                let w = self.wet.next_value();
+                let mut one = |c: usize, x: &mut f32| {
+                    let v = if x.is_finite() { *x } else { 0.0 };
+                    let dry = std::mem::replace(&mut self.dry[c][self.dry_pos], v);
+                    // (Equal power would swell: the two are nearly the same.)
+                    *x = if w >= 1.0 { wet[c][i] } else if w <= 0.0 { dry } else { dry + w * (wet[c][i] - dry) };
+                };
+                one(0, &mut left[start + i]);
+                if let Some(r) = &mut right {
+                    one(1, &mut r[start + i]);
+                }
+                self.dry_pos = (self.dry_pos + 1) % self.dry[0].len();
+            }
+        }
+    }
+}

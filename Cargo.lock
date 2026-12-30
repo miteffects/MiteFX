@@ -1571,6 +1571,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "mite_align"
+version = "0.1.0"
+dependencies = [
+ "assert_no_alloc",
+ "mite-core",
+ "mite-dsp",
+ "mite-plugin",
+ "mite-ui",
+ "nih_plug",
+ "png",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "mite_analyzer"
 version = "0.1.0"
 dependencies = [

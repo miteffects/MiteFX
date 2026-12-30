@@ -61,5 +61,26 @@ about (spaced, mid-side) rather than assumed.
 ms, 0.62 s for 251 s of 10 tracks. The odd and even hits must agree within 0.3 ms: the floor tom does
 not and says so. `--example align_probe` runs it on files.
 
-**Next, step 2, the plugin:** the capture between instances (aligned on the song position), the
-fixed latency, delay, polarity and rotation; PUNCH stays out (it is not alignment).
+## Steps 2 to 4: the plugin (2026-12-30), `plugins/mite-align`
+
+- **One FIR a mic** (`align::kernel`): shift, polarity and phase at once in `mite_dsp::conv`, so the
+  latency is fixed (35.9 ms: the phase's 25, 8 of travel either way, one block) and every change is a
+  20 ms crossfade. A mic that does not move is only late (tested to 1e-7).
+- **Not parameters.** One ALIGN sets every instance, and a plugin cannot write another's parameters:
+  each mic's place is in its own state (`mic`). Only Bypass is a parameter.
+- **The kit** (`kit.rs`): the instances find each other through `mite_core::Registry` (one process
+  only; two open projects would share one list). ALIGN arms a recorder in each, written against the
+  song position; a worker hands out the memory 5 s at a time (180 s at most), looks every few seconds,
+  and ends when every mic is sure after 10 s or more, when the song stops or jumps, or on a second press. Sure
+  places are applied; an unsure one is kept beside the mic (amber) for a click. It never unseats a
+  sure one, so toms can be aligned later on their own fill.
+- **Roles** by the track's name, or said by hand. With a mic in the middle of the overheads (OH C,
+  mid, mono) it alone is the reference and the others are left alone: right for a spaced pair with
+  a centre and for a mid-side pair. Two plain overheads are both the reference. A pair whose names do
+  not say it is mid-side has to be told by hand.
+- **Compare** switches the whole kit to as recorded, never matched in loudness, and never in a render.
+- **On the user's kit** (two minutes, through the plugin's engines): snare top 2.88 +, bottom 2.49 −,
+  rack 1 2.32 −, rack 2 2.66 +, kick in 2.05 −, sub 3.31 −, all sure; the floor tom 3.16 + not sure.
+
+**Open:** the user's ears in REAPER; the pictures are not saved with the project (a reload shows the
+shifts only); PUNCH stays out (it is not alignment); held back from the release until heard.
