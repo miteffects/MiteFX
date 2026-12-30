@@ -424,20 +424,13 @@ and right. No phase turn at any crossover: a neutral Shape is the input delayed 
 (within 0.003 on tones at and between crossovers, tested), 90.7 ms of latency, switched behind the
 dip with the new path filled first.
 
-### 11. Mite Soothe. Rival: oeksound soothe2
+### 11. Mite Soothe (dropped, 2026-12-30)
 
-- Dynamic resonance suppression with sharpness and selectivity.
-- M/S.
-- Sidechain (for de-masking against another track).
-- Delta.
-- Shares its engine (`mite-dsp::spectral`) with the EQ's spectral compressor.
+User: "we have it inside eq". The EQ's spectral bands do the job; what is missing there is improved there.
 
-### 12. Mite Filter. Rival: FabFilter Volcano 3
+### 12. Mite Filter (dropped, 2026-12-30)
 
-- 4 filters with routing.
-- Analog-modelled ZDF ladder, SVF, comb, formant and vowel filters.
-- Modulation matrix.
-- Drive per filter.
+User: "crazy filter also no".
 
 ### 13. Mite Mod. Rival: Twin-style modulation, Soundtoys
 
@@ -476,10 +469,10 @@ Pitch tested within 0.3 Hz; 0.66 % of a core. Editor: each side's cents scrollin
 DETUNE), DETUNE and DELAY in MODE. State 3 (`mode` again re-normalised, `detune` appended);
 presets Micro Shift, Thicken, Wide Detune. **Modulation matrix (2026-11-05, user: "let's do the modulation matrix", for Mod, Sat and Delay at once):** the shared component (DSP table): two LFOs, an envelope follower (−60…0 dB after its gain read as 0…100 %), eight slots (source, target, amount); a slot moves its target as a hand on its knob would (the amount a share of the knob's travel, held inside it), applied before the engine sees the settings, so every target glides as its knob does. The plugin runs in 32-sample control steps from the start, so the output is the same for every block size (tested through each engine at blocks 1, 7, 333, 512; the LFOs move once a step completes, by a whole step: a phase summed per host block rounded differently, 3e−8 off after 16 000 samples); nothing routed is one call with the plain settings, bit for bit as before (tested). Editor: a MOD button in the footer (lit, with the count, while routes play) opens the panel over the lower view: LFO cards (the cycle playing with a dot, seven shapes drawn by `lfo_at`, SYNC and division, rate or division, phase), the envelope (its level, attack, release, gain), eight slots (source pill steps Off/LFO 1/LFO 2/ENV, target from a sheet of the plugin's targets, amount bar dragged across with a tick where it plays now); a modulated dial shows its reach as an arc and where it plays as a dot. Escape or × closes it; the routes keep playing. Mod's targets: rate, depth, spread, feedback, delay, manual, centre, mix, width, low and high cut, output, balance, inertia, detune (state 4, appended).
 
-### 14. Mite Analyzer and Mite Utility
+### 14. Mite Analyzer (Mite Utility dropped, 2026-12-30)
 
 - **Mite Analyzer** (named Mite Meter until 2026-11-09, user: "rename it as analyzer"): loudness (R128 with history graph), true peak, spectrum, spectrogram, phase scope, correlation and stereo imager.
-- **Mite Utility:** gain, pan law, width, mono, phase, swap, DC and bass-mono below a set frequency.
+- **Mite Utility and an imager: dropped** (user, 2026-12-30): the DAW has the first, and the plugins have their own stereo controls.
 
 **Mite Analyzer status (2026-11-09): v1 built** (`docs/design/analyzer-brief.md`; accent pewter). Pass-through; on the audio thread BS.1770 loudness (momentary, short-term, integrated, range) and 4× true peak, a history record every 100 ms, the raw L/R streams (`SpectrumTap`) for the editor. Editor: spectrum (8192 FFT, sum / mid-side / left-right, tilt, speed, peak hold, hover with note) over a spectrogram on the same axis (8 s, heat scale, drawn as one image), loudness panel (integrated vs target, M, S, LRA, TP, PLR, last minute), stereo panel (vectorscope, correlation, balance, correlation per band). Tested: −23 LUFS tone reads −23 ±0.3, true peak, a record per 100 ms, reset; mono vs out-of-phase lows per band; menus, HOLD, RESET; no allocation. 120 fps, 0.27 ms scene + 0.65 ms render a frame. Same day: 1520×900 (bigger than the others), larger text, the numbers held 250 ms and right-aligned (user: fonts small, numbers too fast and shaking). **Phase page (2026-11-21, user: "focus on phase analysis", picked "phase response of a chain"):** a SPECTRUM | PHASE switch in the footer (`page`, state 2 with `psmooth` and `pavg`). It measures what a chain does to live material, no test signal: the reference is the signal before the chain, either another Mite Analyzer before it (found through `mite_analyzer::INSTANCES`; streams lined up by write count, Δ = the running minimum of the reference's count minus ours over 2 s) or the new stereo sidechain input ("Reference"). `mite_dsp::transfer`: the delay by GCC-PHAT (65536 samples, averaged over about 1 s; fractional, signed, with polarity and a confidence), then H = Gxy/Gxx averaged over 75 %-overlapped Hann frames (16384, and 65536 below 180–360 Hz so a bass note's window lobe doesn't lend its phase to its neighbours), read at 600 points as the coherence-weighted mean of the bins' own H (the ratio of smoothed spectra let the loudest bin win and stepped between notes), coherence γ² from the smoothed spectra, group delay as the phase slope over at least 1/12 octave. Editor: magnitude, phase (wrapped ±180°, on top of the delay) and group delay (total, the delay dashed) on one frequency axis, every curve fading with its coherence; the chain delay (ms, samples), polarity, mean coherence and coherence across the band; the impulse response around the delay (min/max per column, the window from where it reaches 1 % of its peak). The instance before the chain finds the other lagging it and says it is the reference. Tested: delay 1234 → ±0.05, a fractional half sample, polarity, all-pass and low-pass phase within 3°, a 60 Hz high-pass's group delay within 6 % down to 20 Hz, unrelated noise finds nothing; through the plugin: a 256-sample inverted chain on the sidechain, a one-pole's phase at its corner, two registered instances 300 samples apart (each knows its role); no allocation with the sidechain. 120 fps at 2× DPI with the measurement live (worst interval 9.4 ms over 1657 frames). Untried in REAPER.
 
@@ -1248,7 +1241,7 @@ Mite Verb, Mite Delay and Mite Sat, plus the modulation matrix.
 
 ### Phase 4: The rest
 
-DeEss, Gate, Shape, Soothe, Filter, Mod, Meter, Utility and Amp.
+DeEss, Gate, Shape, Mod and Analyzer. Soothe, Filter, Utility (2026-12-30) and Amp (2026-12-28) were dropped: **the roster is complete**.
 
 **Status (2026-10-25):** Mite Shape's first version is built ahead of this phase (§6.10), at the user's request.
 
