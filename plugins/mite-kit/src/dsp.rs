@@ -1,4 +1,4 @@
-//! Mite Align's engine: one FIR a mic (`mite_dsp::align::kernel`: its delay, polarity and phase
+//! Mite Kit's engine: one FIR a mic (`mite_dsp::align::kernel`: its delay, polarity and phase
 //! at once), so the latency is fixed and every change is a crossfade between two kernels. While
 //! ALIGN listens it also records what comes in.
 

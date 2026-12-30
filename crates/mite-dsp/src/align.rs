@@ -1,5 +1,5 @@
-//! Mite Align's engine: how far each microphone of a kit (or of anything recorded with several)
-//! must move, and whether it must be flipped, to add up with the reference (docs/design/align-brief.md).
+//! Mite Kit's engine: how far each microphone of a kit (or of anything recorded with several)
+//! must move, and whether it must be flipped, to add up with the reference (docs/design/kit-brief.md).
 //! Offline: allocates freely, never on the audio thread.
 //!
 //! - **Its own hits:** a drum is judged only where its own mic is louder, against its usual level,

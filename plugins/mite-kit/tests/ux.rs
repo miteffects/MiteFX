@@ -3,7 +3,7 @@
 mod common;
 
 use common::{Rig, MICS};
-use mite_align::editor::{memory_host, AlignView, ACCENT};
+use mite_kit::editor::{memory_host, AlignView, ACCENT};
 use mite_ui::{Modifiers, MouseButton, UiEvent, View};
 
 fn make() -> (AlignView, mite_ui::MemoryParamHost) {

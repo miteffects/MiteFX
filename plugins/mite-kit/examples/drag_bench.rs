@@ -1,14 +1,14 @@
 //! Times the editor while a mic is dragged: the worst event (its kernel and its picture made
 //! anew) and the worst draw.
 //!
-//!     cargo run --profile fasttest -p mite_align --example drag_bench
+//!     cargo run --profile fasttest -p mite_kit --example drag_bench
 
 #[path = "../tests/common/mod.rs"]
 mod common;
 
 use std::time::Instant;
 
-use mite_align::editor::{ACCENT, AlignView, memory_host};
+use mite_kit::editor::{ACCENT, AlignView, memory_host};
 use mite_ui::kurbo::Vec2;
 use mite_ui::{DrawCx, Modifiers, MouseButton, Theme, ThemeKind, UiEvent, View};
 

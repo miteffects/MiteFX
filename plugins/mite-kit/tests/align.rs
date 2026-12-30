@@ -3,8 +3,8 @@
 mod common;
 
 use common::{takes, Rig, FS, MICS};
-use mite_align::dsp::{latency, AlignEngine, Transport};
-use mite_align::kit::{Items, Job, Kit, Member, OnMain, Stage};
+use mite_kit::dsp::{latency, AlignEngine, Transport};
+use mite_kit::kit::{Items, Job, Kit, Member, OnMain, Stage};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread::ThreadId;

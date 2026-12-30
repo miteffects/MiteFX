@@ -72,7 +72,7 @@ fn ci_validates_every_plugin() {
 #[test]
 fn a_release_leaves_out_only_what_is_held_back() {
     // Built, but not published yet.
-    const HELD_BACK: [&str; 4] = ["mite_cut", "mite_leveler", "mite_organ", "mite_align"];
+    const HELD_BACK: [&str; 4] = ["mite_cut", "mite_leveler", "mite_organ", "mite_kit"];
     let packages = workflow_list("release.yml", "PACKAGES");
     let packages: Vec<&str> = packages.split(" -p ").map(|p| p.trim_start_matches("-p ").trim()).collect();
     let bad: Vec<String> = bundled().into_iter().map(|(p, _)| p).filter(|p| packages.contains(&p.as_str()) == HELD_BACK.contains(&p.as_str())).map(|p| format!("{p}: release.yml and HELD_BACK disagree")).collect();

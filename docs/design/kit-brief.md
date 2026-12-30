@@ -1,4 +1,4 @@
-# Mite Align: microphones of one source lined up
+# Mite Kit: microphones of one source lined up
 
 **Accepted (user, 2026-12-30), after hearing the right file:** "it centereed everything better, snare
 sits purely in the center, at least more. everytrhing is cleaner. subtle but it is there" (the
@@ -61,7 +61,7 @@ about (spaced, mid-side) rather than assumed.
 ms, 0.62 s for 251 s of 10 tracks. The odd and even hits must agree within 0.3 ms: the floor tom does
 not and says so. `--example align_probe` runs it on files.
 
-## Steps 2 to 4: the plugin (2026-12-30), `plugins/mite-align`
+## Steps 2 to 4: the plugin (2026-12-30), `plugins/mite-kit`
 
 - **One FIR a mic** (`align::kernel`): shift, polarity and phase at once in `mite_dsp::conv`, so the
   latency is fixed (35.9 ms: the phase's 25, 8 of travel either way, one block) and every change is a

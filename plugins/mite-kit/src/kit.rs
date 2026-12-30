@@ -1,4 +1,4 @@
-//! The mics that belong together: every Mite Align in the process, their places, and the one job
+//! The mics that belong together: every Mite Kit in the process, their places, and the one job
 //! that listens to all of them and works the places out.
 //!
 //! In REAPER, ALIGN reads every mic's items from the project, the whole song without playing it
@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use crate::dsp::{block_len, centre, kernel_len, MAX_SHIFT_MS};
 use crate::roles::{resolve, Is, Role};
 
-/// Every Mite Align in the process.
+/// Every Mite Kit in the process.
 pub static KIT: Kit = Kit::new();
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -489,7 +489,7 @@ impl Kit {
             return;
         }
         if closes == 0 {
-            self.say(idle("No close mics yet: put Mite Align on them too, or say what each is"));
+            self.say(idle("No close mics yet: put Mite Kit on them too, or say what each is"));
             return;
         }
         let stop = Arc::new(AtomicBool::new(false));
@@ -497,7 +497,7 @@ impl Kit {
         let on_main = lock(&me.on_main).clone().filter(|_| mics.iter().all(|(m, is)| *is == Is::Leave || lock(&m.items).is_some()));
         *lock(&self.progress) = Progress { stage: if on_main.is_some() { Stage::Reading } else { Stage::Waiting }, of: closes, ..Progress::default() };
         let mics: Vec<(Weak<Member>, Is)> = mics.into_iter().map(|(m, is)| (Arc::downgrade(&m), is)).collect();
-        if mite_core::background::spawn("mite-align", { let stop = stop.clone(); move || self.run(mics, on_main, &stop) }) {
+        if mite_core::background::spawn("mite-kit", { let stop = stop.clone(); move || self.run(mics, on_main, &stop) }) {
             *run = Some(stop);
         } else {
             *lock(&self.progress) = Progress::default();

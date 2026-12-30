@@ -1,4 +1,4 @@
-//! Mite Align's presets: which parameters are settings, and the factory list (Init). The settings
+//! Mite Kit's presets: which parameters are settings, and the factory list (Init). The settings
 //! live with each mic (`kit::Mic`), not in parameters.
 
 use mite_core::presets::{self as core, Preset};
@@ -6,7 +6,7 @@ use mite_core::presets::{self as core, Preset};
 pub use crate::params::sound_ids as preset_ids;
 
 /// The plugin a preset file belongs to (also its folder's name).
-pub const PLUGIN: &str = "Mite Align";
+pub const PLUGIN: &str = "Mite Kit";
 
 pub const FACTORY: &[&str] = &[include_str!("../presets/init.json")];
 

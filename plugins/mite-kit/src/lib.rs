@@ -1,5 +1,5 @@
-//! Mite Align: the microphones of one source lined up in time, polarity and phase
-//! (`mite_dsp::align`, docs/design/align-brief.md). One instance on every mic, first on its
+//! Mite Kit: the microphones of one source lined up in time, polarity and phase
+//! (`mite_dsp::align`, docs/design/kit-brief.md). One instance on every mic, first on its
 //! track; one ALIGN press in any of them listens to all while the song plays and puts each in
 //! its place, against the overheads. The places are fixed and saved.
 
@@ -20,13 +20,13 @@ use dsp::{AlignEngine, Transport};
 use kit::{Member, KIT};
 use params::AlignParams;
 
-pub struct MiteAlign {
+pub struct MiteKit {
     params: Arc<AlignParams>,
     engine: AlignEngine,
     member: Arc<Member>,
 }
 
-impl Default for MiteAlign {
+impl Default for MiteKit {
     fn default() -> Self {
         let params = Arc::new(AlignParams::default());
         let member = params.member.clone();
@@ -36,14 +36,14 @@ impl Default for MiteAlign {
     }
 }
 
-impl Drop for MiteAlign {
+impl Drop for MiteKit {
     fn drop(&mut self) {
         self.member.leave();
     }
 }
 
-impl Plugin for MiteAlign {
-    const NAME: &'static str = "Mite Align";
+impl Plugin for MiteKit {
+    const NAME: &'static str = "Mite Kit";
     const VENDOR: &'static str = "MiteFX";
     const URL: &'static str = "https://github.com/ansabic/MiteFX";
     const EMAIL: &'static str = "";
@@ -65,7 +65,7 @@ impl Plugin for MiteAlign {
 
     fn filter_state(state: &mut PluginState) {
         mite_plugin::state::migrate(state, params::STATE_VERSION, &[]);
-        mite_plugin::state::keep_in_range("Mite Align", state);
+        mite_plugin::state::keep_in_range("Mite Kit", state);
     }
 
     fn params(&self) -> Arc<dyn Params> {
@@ -74,7 +74,7 @@ impl Plugin for MiteAlign {
 
     fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
         let member = self.member.clone();
-        mite_plugin::create_editor(self.params.clone(), "Mite Align", editor::ACCENT, move || editor::AlignView::new(member.clone()))
+        mite_plugin::create_editor(self.params.clone(), "Mite Kit", editor::ACCENT, move || editor::AlignView::new(member.clone()))
     }
 
     fn track_info_listener(&self) -> Option<Arc<dyn Fn(&TrackInfo) + Send + Sync>> {
@@ -102,7 +102,7 @@ impl Plugin for MiteAlign {
 }
 
 /// The host lets this instance read its track.
-fn meet(context: *const c_void, items: Option<TrackItems>, main: MainThread<MiteAlign>) {
+fn meet(context: *const c_void, items: Option<TrackItems>, main: MainThread<MiteKit>) {
     if let (Some(items), false) = (items, context.is_null()) {
         // SAFETY: `Arc::as_ptr` of the member the live instance keeps.
         unsafe { &*context.cast::<Member>() }.set_host(Some(Arc::new(items)), Some(main));
@@ -116,7 +116,7 @@ fn part(context: *const c_void) {
     }
 }
 
-impl ClapPlugin for MiteAlign {
+impl ClapPlugin for MiteKit {
     const CLAP_ID: &'static str = "io.github.ansabic.mitefx.align";
     const CLAP_DESCRIPTION: Option<&'static str> = Some("The microphones of one source lined up in time, polarity and phase");
     const CLAP_MANUAL_URL: Option<&'static str> = Some(Self::URL);
@@ -137,7 +137,7 @@ impl ClapPlugin for MiteAlign {
     }
 }
 
-impl Vst3Plugin for MiteAlign {
+impl Vst3Plugin for MiteKit {
     const VST3_CLASS_ID: [u8; 16] = *b"MiteFX-Align0001";
     const VST3_SUBCATEGORIES: &'static [Vst3SubCategory] = &[Vst3SubCategory::Fx, Vst3SubCategory::Tools];
 
@@ -155,5 +155,5 @@ impl Vst3Plugin for MiteAlign {
     }
 }
 
-nih_export_clap!(MiteAlign);
-nih_export_vst3!(MiteAlign);
+nih_export_clap!(MiteKit);
+nih_export_vst3!(MiteKit);

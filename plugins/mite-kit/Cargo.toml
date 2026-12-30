@@ -1,6 +1,6 @@
 [package]
-name = "mite_align"
-description = "Mite Align: the microphones of one source lined up in time, polarity and phase"
+name = "mite_kit"
+description = "Mite Kit: the microphones of one source lined up in time, polarity and phase"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

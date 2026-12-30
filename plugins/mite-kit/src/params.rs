@@ -1,8 +1,8 @@
-//! Mite Align parameters: only bypass. A mic's place is not a parameter: one ALIGN sets every
+//! Mite Kit parameters: only bypass. A mic's place is not a parameter: one ALIGN sets every
 //! mic's, and a plugin can write no other instance's parameters. It is saved with the instance's
 //! state (the `mic` field).
 //!
-//! IDs are frozen once released (`tests/golden/mite_align.params.txt`).
+//! IDs are frozen once released (`tests/golden/mite_kit.params.txt`).
 
 use std::sync::Arc;
 

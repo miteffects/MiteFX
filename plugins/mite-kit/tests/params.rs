@@ -1,9 +1,9 @@
 //! Parameter contract: IDs and ranges are frozen once released (BLUEPRINT §5 rules 5–6).
 
-use mite_align::params::{AlignParams, ids, manifest, sound_ids};
+use mite_kit::params::{AlignParams, ids, manifest, sound_ids};
 use nih_plug::prelude::Params;
 
-const GOLDEN: &str = include_str!("../../../tests/golden/mite_align.params.txt");
+const GOLDEN: &str = include_str!("../../../tests/golden/mite_kit.params.txt");
 
 #[test]
 fn manifest_matches_golden() {

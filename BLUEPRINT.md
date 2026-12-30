@@ -510,9 +510,9 @@ after its editor froze REAPER (a name-shortening loop that never ended on long t
 of it is in the code; the plugins report to nothing. The nih-plug fork keeps the track-info hook
 it added (miteffects/nih-plug 75780dc), unused: MiteFX stays pinned to 2d0eca3.
 
-### 14f. Mite Align (built 2026-12-30)
+### 14f. Mite Kit (built 2026-12-30)
 
-Microphones of one source lined up in time, polarity and phase, against the overheads. An ordinary insert on every mic, first on its track; one ALIGN in any of them reads every mic's items, the whole song without playing it (REAPER, `mite_plugin::reaper`; in other hosts it listens to all while the song plays), and puts each in its place. The places are fixed and saved in each instance's state (not parameters). Engine `mite_dsp::align`, plugin `plugins/mite-align`, decisions and numbers in `docs/design/align-brief.md`. Held back from the release until the user has heard it in REAPER.
+Microphones of one source lined up in time, polarity and phase, against the overheads. An ordinary insert on every mic, first on its track; one ALIGN in any of them reads every mic's items, the whole song without playing it (REAPER, `mite_plugin::reaper`; in other hosts it listens to all while the song plays), and puts each in its place. The places are fixed and saved in each instance's state (not parameters). Engine `mite_dsp::align`, plugin `plugins/mite-kit`, decisions and numbers in `docs/design/kit-brief.md`. Held back from the release until the user has heard it in REAPER.
 
 ### 14e. Mite Pitch (2026-11-05)
 

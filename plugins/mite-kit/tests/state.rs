@@ -2,13 +2,13 @@
 
 use std::path::Path;
 
-use mite_align::params::STATE_VERSION;
+use mite_kit::params::STATE_VERSION;
 use mite_plugin::testing::{ClapInstance, check_golden_states, normalized_state_json};
 use nih_plug::prelude::ClapPlugin;
 use serde_json::{Value, json};
 
 fn instance() -> ClapInstance {
-    ClapInstance::new(&mite_align::clap_entry, mite_align::MiteAlign::CLAP_ID)
+    ClapInstance::new(&mite_kit::clap_entry, mite_kit::MiteKit::CLAP_ID)
 }
 
 /// Bypassed, a mic moved and flipped, with a snapshot and a preset name.
@@ -34,10 +34,10 @@ fn configured_state() -> Vec<u8> {
 fn every_golden_state_loads_and_saves_back() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/golden");
     check_golden_states(
-        &mite_align::clap_entry,
-        mite_align::MiteAlign::CLAP_ID,
+        &mite_kit::clap_entry,
+        mite_kit::MiteKit::CLAP_ID,
         &dir,
-        "mite_align",
+        "mite_kit",
         STATE_VERSION,
         configured_state,
     );

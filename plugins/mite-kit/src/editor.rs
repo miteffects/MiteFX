@@ -1,4 +1,4 @@
-//! Mite Align's editor: every mic of the kit on one timeline, on one hit.
+//! Mite Kit's editor: every mic of the kit on one timeline, on one hit.
 //!
 //! - **Lanes:** each mic around one drum's hardest hit: lit where it now plays, its outline as
 //!   recorded. A click on a lane shows its own drum's hit. A sideways drag moves the mic
@@ -394,9 +394,9 @@ impl AlignView {
             Hot::Align if self.me.kit.progress().stage == Stage::Reading => say("Stop: every mic stays where it is"),
             Hot::Align if self.me.kit.running() => say("Stop here, and use what was heard"),
             Hot::Align => say(if self.me.reads_items() {
-                "Read every mic's track, the whole song, and put each in its place · no need to play · every mic needs its own Mite Align, first on its track"
+                "Read every mic's track, the whole song, and put each in its place · no need to play · every mic needs its own Mite Kit, first on its track"
             } else {
-                "Listen to every mic while the song plays, then put each in its place · about 10 s, with every drum struck · every mic needs its own Mite Align, first on its track"
+                "Listen to every mic while the song plays, then put each in its place · about 10 s, with every drum struck · every mic needs its own Mite Kit, first on its track"
             }),
             Hot::Compare => say("The whole kit as it was recorded, or aligned · the level stays as it comes · renders are always aligned"),
             Hot::Role(i) if row(i).mic.role == crate::roles::Role::Auto => say("What this mic is, by its track's name · click to say it yourself · the reference stays; the others move to it"),
@@ -411,7 +411,7 @@ impl AlignView {
             Hot::Phase(_) => say("Phase: what the shift leaves, turned back below 3 kHz"),
             Hot::Lane(i) if Self::moves(row(i)) => say("Lit: as it plays · outline: as recorded · drag: move it · double-click: where it belongs · click: its own drum's hit · wheel: zoom"),
             Hot::Lane(_) => say("The reference: the others line up with it · wheel: zoom"),
-            Hot::None => say("One Mite Align on every mic, first on its track · Align: all of them at once · switch the tracks' own polarity buttons off"),
+            Hot::None => say("One Mite Kit on every mic, first on its track · Align: all of them at once · switch the tracks' own polarity buttons off"),
         }
     }
 }
@@ -473,7 +473,7 @@ impl View for AlignView {
         // Header.
         cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, theme.line, None, &Line::new((0.0, HEADER - 0.5), (WIDTH, HEADER - 0.5)));
         draw_mark(cx, 14.0, 11.0, 26.0);
-        draw_title(cx, 48.0, 14.0, "Align");
+        draw_title(cx, 48.0, 14.0, "Kit");
         let p = kit.progress();
         let text = match p.stage {
             Stage::Idle => p.said.to_owned(),

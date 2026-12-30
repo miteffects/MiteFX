@@ -4,8 +4,8 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use mite_align::dsp::{AlignEngine, Transport};
-use mite_align::kit::{Kit, Member, Stage};
+use mite_kit::dsp::{AlignEngine, Transport};
+use mite_kit::kit::{Kit, Member, Stage};
 
 pub const FS: f32 = 48_000.0;
 /// (name, shift the overheads call for in ms, flipped)

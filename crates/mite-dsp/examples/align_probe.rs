@@ -1,4 +1,4 @@
-//! Mite Align's answers on real takes: `cargo run --profile fasttest -p mite-dsp --example align_probe
+//! Mite Kit's answers on real takes: `cargo run --profile fasttest -p mite-dsp --example align_probe
 //! -- <rate> <role>:<mono.f32> …`, the role `ref`, `stay` or a drum's number (mics of one drum share it).
 use mite_dsp::align::{solve, Role};
 
