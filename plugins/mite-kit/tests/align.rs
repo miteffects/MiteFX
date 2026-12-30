@@ -178,3 +178,49 @@ fn a_reading_that_is_stopped_or_gets_no_answer_moves_nothing() {
     rig2.wait();
     assert!(rig.members.iter().chain(&rig2.members).all(|m| m.mic().shift_ms == 0.0));
 }
+
+/// A track whose files say their rate, and what it was read at.
+struct Filed(Track, u32, Arc<std::sync::Mutex<Vec<u32>>>);
+
+impl mite_kit::kit::Items for Filed {
+    fn on_main(&self) -> bool {
+        self.0.on_main()
+    }
+    fn file_rate(&self) -> Option<u32> {
+        Some(self.1)
+    }
+    fn span(&self, rate: u32) -> Option<(f64, f64)> {
+        self.0.span(rate)
+    }
+    fn read(&self, from: i64, rate: u32, n: usize, budget: Duration) -> Option<Vec<f32>> {
+        self.2.lock().expect("the list").push(rate);
+        self.0.read(from, rate, n, budget)
+    }
+    fn close(&self) {}
+}
+
+#[test]
+fn files_are_read_at_their_own_rate() {
+    // (files at, the engine at, read at): 96 kHz files would only be more of the same.
+    for (file, engine, want) in [(48_000, 44_100.0, 48_000), (44_100, 48_000.0, 44_100), (96_000, 48_000.0, 48_000)] {
+        let names: Vec<&str> = MICS.iter().map(|m| m.0).collect();
+        let rig = Rig::at(&names, engine);
+        let (tx, rx) = std::sync::mpsc::channel::<Job>();
+        let main = std::thread::spawn(move || rx.iter().for_each(|job| job()));
+        let on_main: mite_kit::kit::OnMain = Arc::new(move |job| tx.send(job).expect("the main thread"));
+        let read = Arc::new(std::sync::Mutex::new(Vec::new()));
+        for (m, audio) in rig.members.iter().zip(takes(14.0)) {
+            m.set_host(Some(Arc::new(Filed(Track { main: main.thread().id(), at: 0, audio }, file, read.clone()))), Some(on_main.clone()));
+        }
+        rig.kit.align(&rig.members[0]);
+        rig.wait();
+        let read = read.lock().expect("the list");
+        assert!(!read.is_empty() && read.iter().all(|r| *r == want), "files at {file}: {read:?}");
+        if want == FS as u32 {
+            // The places are in time, whatever the engine runs at.
+            for (m, (name, shift, _)) in rig.members.iter().zip(MICS).take(4) {
+                assert!((m.mic().shift_ms - shift).abs() < 0.08, "{name}: {}", m.mic().shift_ms);
+            }
+        }
+    }
+}

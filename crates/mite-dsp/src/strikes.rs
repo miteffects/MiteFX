@@ -22,6 +22,7 @@
 //!
 //! Tuned on hand-cut toms of three songs, two kits (crates/mite-dsp/examples/strikes_probe.rs).
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use realfft::RealFftPlanner;
 
 const BANDS: usize = 24;
@@ -215,13 +216,20 @@ fn events(mics: &[Mic<'_>], frames: &[Frames]) -> Vec<usize> {
     out
 }
 
-fn in_parallel<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    let threads = std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(1, 4));
-    let share = items.len().div_ceil(threads).max(1);
-    std::thread::scope(|s| {
-        let parts: Vec<_> = items.chunks(share).map(|c| { let f = &f; s.spawn(move || c.iter().map(f).collect::<Vec<R>>()) }).collect();
+/// `f` of every item, on a few threads: whichever is free takes the next.
+pub(crate) fn in_parallel<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let threads = std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(1, 6)).min(items.len());
+    if threads < 2 {
+        return items.iter().map(f).collect();
+    }
+    let next = AtomicUsize::new(0);
+    let mut done: Vec<(usize, R)> = std::thread::scope(|s| {
+        let work = || std::iter::from_fn(|| { let i = next.fetch_add(1, Ordering::Relaxed); items.get(i).map(|x| (i, f(x))) }).collect::<Vec<_>>();
+        let parts: Vec<_> = (0..threads).map(|_| s.spawn(work)).collect();
         parts.into_iter().flat_map(|p| p.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
-    })
+    });
+    done.sort_unstable_by_key(|d| d.0);
+    done.into_iter().map(|d| d.1).collect()
 }
 
 /// What each event adds in one mic, [`FEATURES`] each.

@@ -48,11 +48,33 @@ struct Api {
     end: unsafe extern "C" fn(*mut c_void) -> f64,
     samples: unsafe extern "C" fn(*mut c_void, c_int, c_int, f64, c_int, *mut f64) -> c_int,
     track_value: unsafe extern "C" fn(*mut c_void, *const c_char) -> f64,
+    files: Option<Files>,
+}
+
+/// The way from a track to its items' files.
+struct Files {
+    items: unsafe extern "C" fn(*mut c_void) -> c_int,
+    item: unsafe extern "C" fn(*mut c_void, c_int) -> *mut c_void,
+    take: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
+    source: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
+    rate: unsafe extern "C" fn(*mut c_void) -> c_int,
 }
 
 impl Api {
     fn load(get: impl Fn(&CStr) -> *mut c_void) -> Option<Self> {
         let f = |name: &CStr| Some(get(name)).filter(|p| !p.is_null());
+        // SAFETY: as below.
+        let files = || unsafe {
+            type Next = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
+            type Number = unsafe extern "C" fn(*mut c_void) -> c_int;
+            Some(Files {
+                items: std::mem::transmute::<*mut c_void, Number>(f(c"GetTrackNumMediaItems")?),
+                item: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, c_int) -> *mut c_void>(f(c"GetTrackMediaItem")?),
+                take: std::mem::transmute::<*mut c_void, Next>(f(c"GetActiveTake")?),
+                source: std::mem::transmute::<*mut c_void, Next>(f(c"GetMediaItemTake_Source")?),
+                rate: std::mem::transmute::<*mut c_void, Number>(f(c"GetMediaSourceSampleRate")?),
+            })
+        };
         // SAFETY: REAPER's functions of these names have these types (reaper_plugin_functions.h).
         unsafe {
             Some(Self {
@@ -62,6 +84,7 @@ impl Api {
                 end: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> f64>(f(c"GetAudioAccessorEndTime")?),
                 samples: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, c_int, c_int, f64, c_int, *mut f64) -> c_int>(f(c"GetAudioAccessorSamples")?),
                 track_value: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *const c_char) -> f64>(f(c"GetMediaTrackInfo_Value")?),
+                files: files(),
             })
         }
     }
@@ -152,22 +175,42 @@ impl TrackItems {
         self.reading.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// A reader on the track, and the track's media playback offset, s (the reader leaves it out,
-    /// the effects hear it); `None` off the main thread or on no track (an item's own effects).
-    fn open(&self, rate: u32) -> Option<(*mut c_void, f64)> {
+    /// The track, asked anew each time, so that it is one that exists; `None` off the main thread
+    /// or on no track (an item's own effects).
+    fn track(&self) -> Option<*mut c_void> {
         if !self.on_main() {
             return None;
         }
-        // SAFETY: on the main thread, with the live host; asked anew each time, so the track is
-        // one that exists.
-        unsafe {
-            let track = match self.host {
+        // SAFETY: on the main thread, with the live host.
+        let track = unsafe {
+            match self.host {
                 Host::Vst3(h) => ((**h.cast::<*const HostVtable>()).get_reaper_parent)(h, 1),
                 Host::Clap { host, context } => context(host, 1),
-            };
-            if track.is_null() {
-                return None;
             }
+        };
+        (!track.is_null()).then_some(track)
+    }
+
+    /// The sample rate of the track's files: the first item's that has one. Read at that rate the
+    /// items come some thirty times faster than converted to another.
+    pub fn file_rate(&self) -> Option<u32> {
+        let (track, f) = (self.track()?, self.api.files.as_ref()?);
+        // SAFETY: on the main thread; each comes from the one before and is checked.
+        unsafe {
+            (0..(f.items)(track)).find_map(|i| {
+                let there = |p: *mut c_void| (!p.is_null()).then_some(p);
+                let source = there((f.source)(there((f.take)(there((f.item)(track, i))?))?))?;
+                u32::try_from((f.rate)(source)).ok().filter(|r| *r > 0)
+            })
+        }
+    }
+
+    /// A reader on the track, and the track's media playback offset, s (the reader leaves it out,
+    /// the effects hear it); `None` off the main thread or on no track (an item's own effects).
+    fn open(&self, rate: u32) -> Option<(*mut c_void, f64)> {
+        let track = self.track()?;
+        // SAFETY: on the main thread, a track that exists.
+        unsafe {
             let value = |name: &CStr| (self.api.track_value)(track, name.as_ptr());
             // Bit 0: off; bit 1: in samples.
             let (flags, offset) = (value(c"I_PLAY_OFFSET_FLAG") as i64, value(c"D_PLAY_OFFSET"));

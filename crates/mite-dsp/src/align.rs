@@ -12,6 +12,7 @@
 //!   add up with, a third of an octave wide, corrected where the two are coherent, to 1.5 kHz.
 //! - **Sure or not:** the odd and the even hits are asked separately and must agree.
 
+use crate::strikes::in_parallel;
 use std::f64::consts::{PI, TAU};
 
 use realfft::num_complex::Complex;
@@ -385,7 +386,7 @@ pub fn solve(tracks: &[(&[f32], Role)], fs: f64) -> Vec<Placement> {
     let half = (ROTATION_HALF * fs) as usize;
     let mut out = vec![Placement::stay(); tracks.len()];
     let refs: Vec<usize> = (0..tracks.len()).filter(|&i| tracks[i].1 == Role::Reference).collect();
-    let powers: Vec<Option<Power>> = tracks.iter().map(|(x, r)| matches!(r, Role::Close(_)).then(|| power(x, fs))).collect();
+    let powers: Vec<Option<Power>> = in_parallel(tracks, |(x, r)| matches!(r, Role::Close(_)).then(|| power(x, fs)));
     let drum = |i: usize| if let Role::Close(d) = tracks[i].1 { Some(d) } else { None };
     let mut drums: Vec<usize> = (0..tracks.len()).filter_map(drum).collect();
     drums.sort_unstable();
@@ -393,28 +394,31 @@ pub fn solve(tracks: &[(&[f32], Role)], fs: f64) -> Vec<Placement> {
     if refs.is_empty() {
         return out;
     }
-    for d in drums {
+    // (The drums do not depend on each other.)
+    let placed = in_parallel(&drums, |&d| {
+        let mut out: Vec<(usize, Placement)> = Vec::new();
         let mics: Vec<usize> = (0..tracks.len()).filter(|&i| drum(i) == Some(d)).collect();
+        out.extend(mics.iter().map(|i| (*i, Placement::stay())));
         let others: Vec<&Power> = (0..tracks.len()).filter(|&i| drum(i).is_some_and(|o| o != d)).filter_map(|i| powers[i].as_ref()).collect();
         // Struck where its first mic says so.
-        let Some(own) = powers[mics[0]].as_ref() else { continue };
+        let Some(own) = powers[mics[0]].as_ref() else { return out };
         let at = hits(own, &others, fs);
         let spectra = |i: &usize| look.spectra(tracks[*i].0, &at);
         let (m, r): (Vec<_>, Vec<_>) = (mics.iter().map(spectra).collect(), refs.iter().map(spectra).collect());
         let all = Drum::new(&look, &m, &r, |_| true);
         let placed = all.place();
         let halves = [Drum::new(&look, &m, &r, |i| i % 2 == 0).place(), Drum::new(&look, &m, &r, |i| i % 2 == 1).place()];
-        for (k, &i) in mics.iter().enumerate() {
+        for (k, (_, out)) in out.iter_mut().enumerate() {
             let ((step, s), near) = (placed[k], (AGREE * fs * 2.0) as usize);
-            out[i].shift = step as f64 * 0.5 / fs;
-            out[i].inverted = s < 0.0;
-            out[i].match_ = (s * all.with_reference[k][step]).max(0.0);
-            out[i].hits = at.len();
-            out[i].strongest = at.iter().copied().max_by(|a, b| {
+            out.shift = step as f64 * 0.5 / fs;
+            out.inverted = s < 0.0;
+            out.match_ = (s * all.with_reference[k][step]).max(0.0);
+            out.hits = at.len();
+            out.strongest = at.iter().copied().max_by(|a, b| {
                 let loud = |t: usize| own.blocks[(t / ((0.01 * fs) as usize).max(1)).min(own.blocks.len() - 1)..].iter().take(3).copied().fold(0.0, f64::max);
                 loud(*a).total_cmp(&loud(*b))
             });
-            out[i].sure = at.len() >= MIN_HITS && halves.iter().all(|h| h[k].1 == s && h[k].0.abs_diff(step) <= near);
+            out.sure = at.len() >= MIN_HITS && halves.iter().all(|h| h[k].1 == s && h[k].0.abs_diff(step) <= near);
         }
         // The phase a shift leaves: each mic against the reference and its drum's other mics, in
         // turn, a few times over (each moves the others' target).
@@ -434,7 +438,7 @@ pub fn solve(tracks: &[(&[f32], Role)], fs: f64) -> Vec<Placement> {
                 }).collect();
                 let turn = turning(&look, &moved[k], &target);
                 let does = as_fir(&look, &turn, half);
-                out[mics[k]].phase = (0..POINTS).map(|i| {
+                out[k].1.phase = (0..POINTS).map(|i| {
                     let at = point_hz(i) * look.n as f64 / fs;
                     let bin = (at as usize).min(turn.len() - 2);
                     let v = turn[bin] + (turn[bin + 1] - turn[bin]) * (at - bin as f64);
@@ -443,6 +447,10 @@ pub fn solve(tracks: &[(&[f32], Role)], fs: f64) -> Vec<Placement> {
                 turned[k] = moved[k].iter().map(|x| x.iter().zip(&does).map(|(v, t)| v * t).collect()).collect();
             }
         }
+        out
+    });
+    for (i, p) in placed.into_iter().flatten() {
+        out[i] = p;
     }
     out
 }

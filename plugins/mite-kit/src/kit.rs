@@ -116,6 +116,10 @@ impl Mic {
 pub trait Items: Send + Sync {
     /// Whether this is the main thread.
     fn on_main(&self) -> bool;
+    /// The rate its files are at, if they say.
+    fn file_rate(&self) -> Option<u32> {
+        None
+    }
     /// From where to where in the song, s, there is anything.
     fn span(&self, rate: u32) -> Option<(f64, f64)>;
     /// Mono, from song sample `from` at `rate`: as many of `n` samples as fit into `budget`.
@@ -127,6 +131,9 @@ pub trait Items: Send + Sync {
 impl Items for mite_plugin::reaper::TrackItems {
     fn on_main(&self) -> bool {
         self.on_main()
+    }
+    fn file_rate(&self) -> Option<u32> {
+        self.file_rate()
     }
     fn span(&self, rate: u32) -> Option<(f64, f64)> {
         self.span(rate)
@@ -143,8 +150,10 @@ impl Items for mite_plugin::reaper::TrackItems {
 pub type Job = Box<dyn FnOnce() + Send>;
 pub type OnMain = Arc<dyn Fn(Job) + Send + Sync>;
 
-/// The main thread is kept this long at a time.
-const READ_BUDGET: Duration = Duration::from_millis(10);
+/// The main thread is kept this long at a time. (It comes round some 30 times a second.)
+const READ_BUDGET: Duration = Duration::from_millis(15);
+/// Files at these rates are read as they are: converting them takes most of the time.
+const FILE_RATES: std::ops::RangeInclusive<u32> = 44_100..=48_000;
 /// It has not answered for this long: a dialog is open, or it never will.
 const MAIN_PATIENCE: Duration = Duration::from_secs(5);
 /// The most samples read, all mics together (1.2 GB, given back at the end): eight minutes of
@@ -604,6 +613,13 @@ impl Kit {
             }
         }
         let asked: Vec<&(Weak<Member>, Is)> = mics.iter().filter(|(_, is)| *is != Is::Leave).collect();
+        let mut rates: Vec<u32> = Vec::new();
+        for (m, _) in &asked {
+            rates.extend(ask(on_main, stop, m, |i| Some(i.file_rate()))?.filter(|r| FILE_RATES.contains(r)));
+        }
+        // What most of them are at.
+        let many = |r: u32| rates.iter().filter(|x| **x == r).count();
+        let rate = rates.iter().copied().max_by_key(|r| (many(*r), *r)).map_or(rate, |r| r as f32);
         let mut spans = Vec::new();
         for (m, _) in &asked {
             // (A track without items is no failure: it has nothing to say.)
@@ -689,7 +705,11 @@ impl Kit {
 
     /// Works the places out and puts every sure mic there. Says how it went.
     fn finish(&self, takes: &[Take], whole_song: bool) -> &'static str {
-        let places = work_out(takes);
+        // (The two do not need each other.)
+        let (places, toms) = std::thread::scope(|s| {
+            let toms = whole_song.then(|| s.spawn(|| find_strikes(takes)));
+            (work_out(takes), toms.and_then(|t| t.join().unwrap_or_else(|e| std::panic::resume_unwind(e))))
+        });
         let Some(first) = takes.iter().find_map(|t| t.member.upgrade()) else { return "" };
         if places.iter().all(Option::is_none) {
             return if whole_song { "The reference's track has nothing on it" } else { "The reference was not heard: does it play, at the same sample rate?" };
@@ -715,36 +735,18 @@ impl Kit {
             open += usize::from(!m.mic().found.is_some_and(|f| f.sure));
         }
         self.keep_excerpts(takes, &places);
-        if whole_song {
-            self.cut_toms(takes);
+        if let Some(toms) = &toms {
+            self.cut_toms(toms);
         }
         if open == 0 { "Every mic is in its place" } else if whole_song { "Not every mic is sure: the amber ones are for you to take or leave" } else { "Not every mic is sure: play a part where each drum is struck often" }
     }
 
-    /// Tells every tom's own hits from the rest of the kit's, over the whole song. (Only where the
-    /// song was read: what was merely heard ends somewhere, and so would the tom.)
-    fn cut_toms(&self, takes: &[Take]) {
-        let (Some((from, n)), Some(rate)) = (overlap(takes), rate(takes)) else { return };
-        let mut drums: Vec<&str> = Vec::new();
-        let mut heard = Vec::new();
-        for t in takes.iter().filter(|t| t.is != Is::Leave && !t.rec.is_empty() && t.rec.rate == rate) {
-            // ("Other" is no one drum: it helps to tell, like an overhead.)
-            let drum = if let (true, Is::Close(d)) = (t.is.is_drum(), &t.is) {
-                Some(drums.iter().position(|x| x == d).unwrap_or_else(|| { drums.push(d); drums.len() - 1 }))
-            } else {
-                None
-            };
-            heard.push((t, t.rec.read(from, n), drum));
-        }
-        if !heard.iter().any(|(t, ..)| t.is.is_tom()) {
-            return;
-        }
-        let mics: Vec<strikes::Mic<'_>> = heard.iter().map(|(_, x, drum)| strikes::Mic { audio: x, drum: *drum }).collect();
-        let found = strikes::listen(&mics, drums.len(), rate, &|| false);
-        for (t, x, drum) in &heard {
+    /// Every tom gets its own hits.
+    fn cut_toms(&self, toms: &Toms<'_>) {
+        for (t, x, drum) in &toms.heard {
             let (Some(m), Some(drum), true) = (t.member.upgrade(), drum, t.is.is_tom()) else { continue };
-            m.set_picture(Arc::new(Picture::new(x, from, rate)));
-            m.set(|mic| mic.cut.found(&found, x, *drum, from, rate));
+            m.set_picture(Arc::new(Picture::new(x, toms.from, toms.rate)));
+            m.set(|mic| mic.cut.found(&toms.found, x, *drum, toms.from, toms.rate));
         }
         self.changed();
     }
@@ -771,6 +773,37 @@ impl Kit {
         }
         self.changed();
     }
+}
+
+/// Which drum each hit of the song was, for the toms' cuts: with every mic's audio and drum.
+struct Toms<'a> {
+    heard: Vec<(&'a Take, Cow<'a, [f32]>, Option<usize>)>,
+    found: strikes::Heard,
+    from: i64,
+    rate: f32,
+}
+
+/// Tells every tom's own hits from the rest of the kit's, over the whole song. (Only where the
+/// song was read: what was merely heard ends somewhere, and so would the tom.) `None`: no toms.
+fn find_strikes(takes: &[Take]) -> Option<Toms<'_>> {
+    let (Some((from, n)), Some(rate)) = (overlap(takes), rate(takes)) else { return None };
+    let mut drums: Vec<&str> = Vec::new();
+    let mut heard = Vec::new();
+    for t in takes.iter().filter(|t| t.is != Is::Leave && !t.rec.is_empty() && t.rec.rate == rate) {
+        // ("Other" is no one drum: it helps to tell, like an overhead.)
+        let drum = if let (true, Is::Close(d)) = (t.is.is_drum(), &t.is) {
+            Some(drums.iter().position(|x| x == d).unwrap_or_else(|| { drums.push(d); drums.len() - 1 }))
+        } else {
+            None
+        };
+        heard.push((t, t.rec.read(from, n), drum));
+    }
+    if !heard.iter().any(|(t, ..)| t.is.is_tom()) {
+        return None;
+    }
+    let mics: Vec<strikes::Mic<'_>> = heard.iter().map(|(_, x, drum)| strikes::Mic { audio: x, drum: *drum }).collect();
+    let found = strikes::listen(&mics, drums.len(), rate, &|| false);
+    Some(Toms { heard, found, from, rate })
 }
 
 struct Take {
