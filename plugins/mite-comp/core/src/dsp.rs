@@ -75,6 +75,8 @@ pub struct CompEngine {
     /// The latency switch: fades out, applies the new lookahead or oversampling, fades back in.
     dip: LinearSmoother,
     lookahead_ms: f32,
+    /// The lookahead asked for, once the knob rests.
+    look: mite_dsp::smooth::Settled,
     oversampling: usize,
     /// What is heard: Listen, a soloed stage, L/R or M/S. A change waits for the dip too.
     heard: (bool, Option<usize>, bool),
@@ -105,6 +107,7 @@ impl CompEngine {
             pan: LinearSmoother::new(0.0),
             dip: LinearSmoother::new_s_curve(1.0),
             lookahead_ms: s.lookahead_ms,
+            look: mite_dsp::smooth::Settled::new(s.lookahead_ms),
             oversampling: s.oversampling,
             heard: heard(s),
             quiet: 0,
@@ -144,6 +147,7 @@ impl CompEngine {
         for sm in [&mut self.mix, &mut self.gain, &mut self.pan] {
             sm.set_ramp(sample_rate, GLIDE_MS);
         }
+        self.look.prepare(sample_rate);
         self.lookahead_ms = s.lookahead_ms;
         self.oversampling = s.oversampling;
         if let Some(a) = &mut self.auto {
@@ -155,6 +159,7 @@ impl CompEngine {
 
     /// Clears the state and snaps every glide to `s` and `out`.
     pub fn reset(&mut self, s: &CompSettings, out: &Output) {
+        self.look.reset(s.lookahead_ms);
         self.lookahead_ms = s.lookahead_ms;
         self.oversampling = s.oversampling;
         self.heard = heard(s);
@@ -205,6 +210,8 @@ impl CompEngine {
             let key = key.filter(|k| !k.is_empty() && k.iter().all(|c| c.len() >= len)).map(|k| [&k[0][..len], &k[k.len().min(2) - 1][..len]]);
             a.follow([&channels[0][..len], &channels[n_ch - 1][..len]], key, s);
         }
+        // The lookahead counts once its knob rests: every change is a dip.
+        let s = &CompSettings { lookahead_ms: self.look.follow(s.lookahead_ms, len), ..*s };
         // Listen replaces the output with the detector signal: no mix, delta or bypass then.
         let (mix, delta, bypass) = if self.heard.0 { (1.0, false, false) } else { (out.mix, out.delta, out.bypass) };
         self.mix.set_target(mix);
@@ -436,6 +443,8 @@ mod tests {
         run(&mut e, &input, &s, &Output::default(), 480);
         assert_eq!(e.latency(), 0);
         s.lookahead_ms = 5.0;
+        run(&mut e, &input, &s, &Output::default(), 480);
+        assert_eq!(e.latency(), 0, "the knob may still be turning");
         run(&mut e, &input, &s, &Output::default(), 480);
         assert_eq!(e.latency(), 240);
     }

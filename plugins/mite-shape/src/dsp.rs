@@ -169,6 +169,8 @@ pub struct ShapeEngine {
     /// The latency switch: fades out, applies the new lookahead, fades back in.
     dip: LinearSmoother,
     lookahead_ms: f32,
+    /// The lookahead asked for, once the knob rests.
+    look: mite_dsp::smooth::Settled,
     /// Listen as heard now.
     listen: bool,
     /// The clip stage in force (a change waits for the dip, as it changes the latency), its
@@ -245,6 +247,7 @@ impl ShapeEngine {
             pan: LinearSmoother::new(0.0),
             dip: LinearSmoother::new_s_curve(1.0),
             lookahead_ms: s.lookahead_ms,
+            look: mite_dsp::smooth::Settled::new(s.lookahead_ms),
             listen: s.listen,
             clip_on: false,
             os: Oversampler::new(1),
@@ -313,12 +316,14 @@ impl ShapeEngine {
         for sm in [&mut self.mix, &mut self.gain, &mut self.pan, &mut self.ceiling, &mut self.softness] {
             sm.set_ramp(sample_rate, GLIDE_MS);
         }
+        self.look.prepare(sample_rate);
         self.shaper.prepare(sample_rate, &self.active(s));
         self.reset(s, out);
     }
 
     /// Clears the state and snaps every glide to `s` and `out`.
     pub fn reset(&mut self, s: &ShapeSettings, out: &Output) {
+        self.look.reset(s.lookahead_ms);
         self.lookahead_ms = s.lookahead_ms;
         self.listen = s.listen;
         self.clip_on = out.clip;
@@ -482,6 +487,8 @@ impl ShapeEngine {
         if let Some(a) = &mut self.auto_link {
             a.follow([&channels[0][..len], &channels[n_ch - 1][..len]], None, s);
         }
+        // The lookahead counts once its knob rests: every change is a dip.
+        let s = &ShapeSettings { lookahead_ms: self.look.follow(s.lookahead_ms, len), ..*s };
         // Listen hears the detector as it is.
         self.auto.set_target(if self.listen { 1.0 } else { self.auto_target(out) });
         if let Some([input, _]) = spectra {
@@ -919,6 +926,8 @@ mod tests {
         run(&mut e, &input, &s, &Output::default(), 480);
         assert_eq!(e.latency(), 0);
         s.lookahead_ms = 5.0;
+        run(&mut e, &input, &s, &Output::default(), 480);
+        assert_eq!(e.latency(), 0, "the knob may still be turning");
         run(&mut e, &input, &s, &Output::default(), 480);
         assert_eq!(e.latency(), 240);
     }

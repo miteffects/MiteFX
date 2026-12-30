@@ -110,9 +110,64 @@ impl LinearSmoother {
     }
 }
 
+/// How long a value stays put before [`Settled`] takes it, ms.
+pub const SETTLE_MS: f32 = 150.0;
+
+/// A control whose every change is a dip and a new latency (a lookahead): a new value counts once
+/// it has stayed put for [`SETTLE_MS`], so turning the knob is one dip when the hand stops, not a
+/// stutter (user, 2026-12-30: "on some lookaheads, i hear some weird artifacts while gliding").
+#[derive(Debug, Clone)]
+pub struct Settled {
+    value: f32,
+    wanted: f32,
+    /// Samples since `wanted` last changed; None before the first block, which counts at once.
+    age: Option<usize>,
+    hold: usize,
+}
+
+impl Settled {
+    pub const fn new(value: f32) -> Self {
+        Self { value, wanted: value, age: None, hold: 0 }
+    }
+
+    pub fn prepare(&mut self, sample_rate: f32) {
+        self.hold = (SETTLE_MS * 0.001 * sample_rate) as usize;
+    }
+
+    pub fn reset(&mut self, value: f32) {
+        (self.value, self.wanted, self.age) = (value, value, None);
+    }
+
+    /// The value in force for the next `len` samples, with the control at `wanted`.
+    pub fn follow(&mut self, wanted: f32, len: usize) -> f32 {
+        let first = self.age.is_none();
+        let age = if wanted == self.wanted { self.age.unwrap_or(0) } else { 0 };
+        self.wanted = wanted;
+        if first || age >= self.hold {
+            self.value = wanted;
+        }
+        self.age = Some(age.saturating_add(len));
+        self.value
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_turned_knob_counts_once_it_rests() {
+        let mut k = Settled::new(0.0);
+        k.prepare(48_000.0); // 7200 samples
+        k.reset(1.0);
+        assert_eq!(k.follow(2.0, 512), 2.0, "the first block after a reset");
+        for i in 0..100 {
+            assert_eq!(k.follow(2.1 + i as f32 * 0.1, 512), 2.0);
+        }
+        let waited = (0..100).take_while(|_| k.follow(12.0, 512) == 2.0).count();
+        assert!((14..=16).contains(&waited), "{waited} blocks");
+        assert_eq!(k.follow(12.0, 512), 12.0);
+    }
 
     fn smoother(ms: f32) -> LinearSmoother {
         let mut s = LinearSmoother::new(0.0);

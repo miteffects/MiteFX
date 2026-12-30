@@ -114,6 +114,8 @@ pub struct GateEngine {
     bypass: LinearSmoother,
     dip: LinearSmoother,
     lookahead_ms: f32,
+    /// The lookahead asked for, once the knob rests.
+    look: mite_dsp::smooth::Settled,
     /// Listen as heard now (a switch waits for the dip).
     listen: bool,
     slice_len: usize,
@@ -151,6 +153,7 @@ impl GateEngine {
             bypass: LinearSmoother::new(0.0),
             dip: LinearSmoother::new_s_curve(1.0),
             lookahead_ms: s.lookahead_ms,
+            look: mite_dsp::smooth::Settled::new(s.lookahead_ms),
             listen: s.listen,
             slice_len: 1,
             slice_pos: 0,
@@ -182,6 +185,7 @@ impl GateEngine {
         for sm in [&mut self.delta, &mut self.bypass, &mut self.dip] {
             sm.set_ramp(sample_rate, SWITCH_MS);
         }
+        self.look.prepare(sample_rate);
         for sm in [&mut self.mix, &mut self.gain] {
             sm.set_ramp(sample_rate, GLIDE_MS);
         }
@@ -189,6 +193,7 @@ impl GateEngine {
     }
 
     pub fn reset(&mut self, s: &GateSettings, out: &Output) {
+        self.look.reset(s.lookahead_ms);
         self.lookahead_ms = s.lookahead_ms;
         self.listen = s.listen;
         self.gate.reset(&self.active(s));
@@ -311,6 +316,8 @@ impl GateEngine {
         if n_ch == 0 {
             return;
         }
+        // The lookahead counts once its knob rests: every change is a dip.
+        let s = &GateSettings { lookahead_ms: self.look.follow(s.lookahead_ms, len), ..*s };
         // Listen replaces the output with the key: no mix, delta or bypass then.
         let (mix, delta, bypass) = if self.listen { (1.0, false, false) } else { (out.mix, out.delta, out.bypass) };
         self.mix.set_target(mix);

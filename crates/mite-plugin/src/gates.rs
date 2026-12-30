@@ -238,7 +238,7 @@ impl Gates {
         let rate = self.sample_rate;
         // A change may be heard only a latency later: the windows wait for it.
         let late = self.offline_instance(rate).latency() as usize;
-        let n = (0.9 * rate) as usize + late;
+        let n = (1.0 * rate) as usize + late;
         let jump = (0.4 * rate) as usize + 37;
         let window = (0.1 * rate) as usize;
         let block = 256;
@@ -288,12 +288,39 @@ impl Gates {
             // Both channels: a pan or balance silences one of them.
             let d2 = |range: std::ops::Range<usize>| out.iter().flat_map(|o| range.clone().map(move |i| (o[i] - 2.0 * o[i - 1] + o[i - 2]).abs())).fold(0.0f32, f32::max);
             let before = d2(start - window..start);
-            let during = d2(start..start + window + late);
+            // A lookahead steps once it has settled.
+            let settle = (f64::from(mite_dsp::smooth::SETTLE_MS) * 0.001 * rate) as usize;
+            let during = d2(start..start + window + settle + late);
             let after = d2(n - window..n);
             let floor = before.max(after).max(1e-6);
             20.0 * f64::from(during / floor).log10()
         };
         Step { param: param.name.clone(), up_db: measure(param.min, param.max), down_db: measure(param.max, param.min) }
+    }
+
+    /// Drags `params` end to end over a second, all at once, under a steady tone, then lets go: how
+    /// often the latency changed (each time the sound dips and the host lines its tracks up again).
+    pub fn latency_changes_in_a_drag(&self, params: &[ParamInfo]) -> usize {
+        let (rate, block) = (self.sample_rate, 256);
+        let mut p = self.offline_instance(rate);
+        let blocks = |seconds: f64| (seconds * rate) as usize / block;
+        let (rest, drag, after) = (blocks(0.2), blocks(1.0), blocks(0.5));
+        let input = test_signal(rate, (rest + drag + after) * block);
+        let (mut last, mut changes) = (None, 0);
+        for k in 0..rest + drag + after {
+            let t = (k as f64 - rest as f64) / drag as f64;
+            let at = |i: &ParamInfo| ParamChange { offset: 0, id: i.id, value: i.min + (i.max - i.min) * t.clamp(0.0, 1.0) };
+            let set: Vec<ParamChange> = if k == 0 || (0.0..=1.0).contains(&t) { params.iter().map(at).collect() } else { Vec::new() };
+            let mut b = vec![input[0][k * block..(k + 1) * block].to_vec(), input[1][k * block..(k + 1) * block].to_vec()];
+            p.process(&mut b, &set);
+            // The first value set may itself be a change.
+            if k >= rest {
+                let now = p.latency();
+                changes += usize::from(last.is_some_and(|l| l != now));
+                last = Some(now);
+            }
+        }
+        changes
     }
 
     /// Each parameter whose text a host cannot rely on, and why: a value that reads back as
@@ -608,6 +635,19 @@ macro_rules! robustness_tests {
         fn every_value_a_host_shows_can_be_typed_back() {
             let bad = gates().parameter_text();
             assert!(bad.is_empty(), "{} parameters:\n{}", bad.len(), bad.join("\n"));
+        }
+
+        /// Turning a knob that moves the latency (Lookahead) switched it at every step: the sound
+        /// stuttered (user, 2026-12-30). It waits for the hand to stop: one dip.
+        #[test]
+        fn dragging_a_knob_moves_the_latency_once() {
+            let g = gates();
+            let params = g.continuous(&[]);
+            if g.latency_changes_in_a_drag(&params) > 1 {
+                // Which one: each by itself.
+                let bad: Vec<String> = params.chunks(1).map(|p| (&p[0].name, g.latency_changes_in_a_drag(p))).filter(|(_, n)| *n > 1).map(|(p, n)| format!("{p}: {n} times")).collect();
+                panic!("only together, or: {}", bad.join(", "));
+            }
         }
 
         #[test]

@@ -285,6 +285,8 @@ impl Default for LoudnessTap {
 }
 
 pub struct LimitEngine {
+    /// The lookahead asked for, once the knob rests.
+    look: mite_dsp::smooth::Settled,
     sample_rate: f32,
     /// One limiter per factor (each sized for its rate), so a factor change never allocates.
     limiters: Vec<Limiter>,
@@ -344,6 +346,7 @@ pub struct LimitEngine {
 impl LimitEngine {
     pub fn new(sample_rate: f32, s: &LimitSettings) -> Self {
         let mut e = Self {
+            look: mite_dsp::smooth::Settled::new(s.lookahead_ms),
             sample_rate,
             limiters: Vec::new(),
             guard: Limiter::new(sample_rate, 2, 4),
@@ -412,6 +415,7 @@ impl LimitEngine {
         for sm in [&mut self.gain, &mut self.ceiling, &mut self.clip_level, &mut self.protect_amount] {
             sm.set_ramp(sample_rate, GLIDE_MS);
         }
+        self.look.prepare(sample_rate);
         self.preview.set_ramp(sample_rate, PREVIEW_MS);
         self.unity.set_ramp(sample_rate, UNITY_MS);
         self.reset(s);
@@ -419,6 +423,7 @@ impl LimitEngine {
 
     /// Clears the state and snaps every glide to `s`.
     pub fn reset(&mut self, s: &LimitSettings) {
+        self.look.reset(s.lookahead_ms);
         self.active = *s;
         self.configure();
         self.dry.reset();
@@ -487,6 +492,8 @@ impl LimitEngine {
         }
         let stereo = n_ch == 2;
         let len = channels.iter().map(|c| c.len()).min().unwrap_or(0);
+        // The lookahead counts once its knob rests: every change is a dip.
+        let s = &LimitSettings { lookahead_ms: self.look.follow(s.lookahead_ms, len), ..*s };
         self.gain.set_target(db_to_gain(s.gain_db));
         self.ceiling.set_target(db_to_gain(s.ceiling_db));
         self.delta.set_target(if s.delta { 1.0 } else { 0.0 });

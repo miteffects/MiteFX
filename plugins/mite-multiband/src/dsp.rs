@@ -58,6 +58,8 @@ pub struct MbEngine {
     switch: Switch,
     dip: LinearSmoother,
     sample_rate: f32,
+    /// The lookahead asked for, once the knob rests.
+    look: mite_dsp::smooth::Settled,
     /// Auto gain measured on the sound itself; without it, the law from the settings.
     auto: Option<AutoLink<MbSettings>>,
 }
@@ -78,6 +80,7 @@ impl MbEngine {
             switch: Switch::Steady,
             dip: LinearSmoother::new_s_curve(1.0),
             sample_rate,
+            look: mite_dsp::smooth::Settled::new(s.lookahead_ms),
             auto: None,
         };
         e.prepare(sample_rate, s);
@@ -100,6 +103,7 @@ impl MbEngine {
         if let Some(a) = &mut self.auto {
             a.prepare(sample_rate);
         }
+        self.look.prepare(sample_rate);
         self.mb = Multiband::new(sample_rate);
         self.linear = s.linear_phase;
         self.split.prepare(sample_rate, CHUNK, &s.crossovers, self.linear);
@@ -113,6 +117,7 @@ impl MbEngine {
     }
 
     pub fn reset(&mut self, s: &MbSettings) {
+        self.look.reset(s.lookahead_ms);
         let s = &self.active(s);
         self.mb.reset(s);
         // As a fresh start plays: in the mode set, on the crossovers set (where their kernels are
@@ -247,7 +252,8 @@ impl MbEngine {
             let key = key.filter(|k| !k.is_empty() && k.iter().all(|c| c.len() >= len)).map(|k| [&k[0][..len], &k[k.len().min(2) - 1][..len]]);
             a.follow([&channels[0][..len], &channels[n_ch - 1][..len]], key, s);
         }
-        let s = &self.active(s);
+        // The lookahead counts once its knob rests: every change is a dip.
+        let s = &MbSettings { lookahead_ms: self.look.follow(s.lookahead_ms, len), ..self.active(s) };
         let mut start = 0;
         while start < len {
             let n = self.follow_phase(s, (len - start).min(self.slice_len - self.slice_pos).min(CHUNK));

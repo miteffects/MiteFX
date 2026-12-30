@@ -21,7 +21,7 @@
 pub const MAX_LOOKAHEAD_MS: f32 = 10.0;
 /// A new lookahead time is put in once it has stayed put this long, ms: turning the dial changes
 /// the latency, and each change is a dip, so it waits for the hand to stop (one dip, not a stutter).
-const LOOK_SETTLE_MS: f32 = 150.0;
+const LOOK_SETTLE_MS: f32 = crate::smooth::SETTLE_MS;
 const RMS_MS: f32 = 2.0;
 const ATTACK_MS: f32 = 0.5;
 const KNEE_DB: f32 = 4.0;
