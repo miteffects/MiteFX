@@ -201,6 +201,15 @@ impl<T: Copy> RequestWriter<T> {
 }
 
 impl<T: Copy> RequestReader<T> {
+    /// Tells whether a newer request waits (what is being worked out now is out of date).
+    pub fn watch(&self) -> impl Fn() -> bool + 'static
+    where
+        T: 'static,
+    {
+        let shared = self.line.shared.clone();
+        move || shared.state.load(Ordering::Acquire) & FRESH != 0
+    }
+
     /// Worker: designs for the latest request, if one came, with `serve` (which hands the result
     /// over), then marks it delivered.
     pub fn serve(&mut self, serve: impl FnOnce(&T)) {

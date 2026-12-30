@@ -215,9 +215,19 @@ impl SatEngine {
         }
     }
 
-    /// `s` with the measured auto gain in force.
+    /// `s` with the measured auto gain in force. A drive moved by hand is played once its makeup
+    /// is there, some tens of ms later: a big move came out up to 9 dB off before it.
     fn active(&self, s: &SatSettings) -> SatSettings {
-        SatSettings { auto_offset_db: self.auto_link.as_ref().map_or([0.0; BANDS], AutoLink::offsets_db), ..*s }
+        let mut s = *s;
+        if let Some(a) = &self.auto_link {
+            s.auto_offset_db = a.offsets_db();
+            if let Some((was, now)) = a.heard().filter(|_| s.auto_gain) {
+                for (b, d) in s.bands.iter_mut().enumerate() {
+                    d.drive_db += was.bands[b].drive_db - now.bands[b].drive_db;
+                }
+            }
+        }
+        s
     }
 
     /// Allocates and starts the kernel designer; call off the audio thread.

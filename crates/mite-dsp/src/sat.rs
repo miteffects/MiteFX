@@ -1981,8 +1981,8 @@ impl Saturator {
                 self.glide,
             );
             ease(&mut e.bias, f64::from(t.bias.clamp(-1.0, 1.0)), self.glide);
-            // Up to tens of dB at once: slower than a knob.
-            ease(&mut e.offset_db, f64::from(s.auto_offset_db[b]), 0.4 * self.glide);
+            // With the drive it is for: they arrive together.
+            ease(&mut e.offset_db, f64::from(s.auto_offset_db[b]), self.glide);
             ease(
                 &mut e.tone_db,
                 f64::from(t.tone_db.clamp(-TONE_MAX_DB, TONE_MAX_DB)),

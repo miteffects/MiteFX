@@ -11,13 +11,21 @@
 //! What the audio thread applies is a correction on top of the plugin's law from the settings
 //! alone ([`Measured::law_db`]): with no sample yet it is 0, the law by itself, and while the
 //! worker is busy the law still follows the knob. A processor with bands has a makeup for each.
+//!
+//! Where measuring takes long (bands, distortion: 65 to 280 ms), the law stood alone meanwhile and
+//! a sudden move played up to 2 dB off, then dropped (user, 2026-12-30: "changes volume and then
+//! suddenly drops"). So a short excerpt of the sample answers first, with what it was off at the last
+//! settings added; a measurement is given up as soon as newer settings wait; and Sat plays a drive
+//! moved by hand together with its makeup ([`AutoLink::heard`]).
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use mite_core::{request_line, AtomicF32, RequestReader, RequestWriter};
+use mite_core::{request_line, triple_buffer, AtomicF32, RequestReader, RequestWriter, TripleReader, TripleWriter};
 use crate::loudness::KWeighting;
 
 /// The sound is kept and judged in pieces this long, ms.
@@ -39,10 +47,27 @@ const SAMPLE_RATE: f32 = 22_050.0;
 const EMPHASIS: f32 = 0.9;
 /// The most makeups a processor has (one per band).
 pub const PARTS: usize = 6;
+/// The excerpt that answers first, pieces, and how many of them only settle the processor (as in
+/// [`Sample::lost_db`]).
+const EXCERPT: usize = 7;
+const SETTLE: usize = 3;
 /// A pause this long between moves of a control starts a new one, with a fresh sample.
 const NEW_MOVE: Duration = Duration::from_millis(1000);
+/// A move by hand waits at most this long for its makeup ([`AutoLink::heard`]), s; moves this long
+/// after the last touch are automation's.
+const HOLD_MAX: f32 = 0.25;
+const HAND: f32 = 1.0;
 /// Left, right, and the key's two.
 const CHANNELS: usize = 4;
+
+thread_local! {
+    /// On a worker, while it may give up: whether newer settings wait.
+    static NEWER: RefCell<Option<Box<dyn Fn() -> bool>>> = const { RefCell::new(None) };
+}
+
+fn out_of_date() -> bool {
+    NEWER.with_borrow(|n| n.as_ref().is_some_and(|newer| newer()))
+}
 
 /// A processor's settings, as auto gain needs them.
 pub trait Measured: Copy + PartialEq + Send + 'static {
@@ -218,11 +243,32 @@ impl Sample {
         Some(Self { rate, main: all, key, text: text.to_owned() })
     }
 
+    /// The stretch of [`EXCERPT`] pieces whose loudness is nearest the whole's; None if the sample
+    /// is not much longer than that.
+    fn excerpt(&self) -> Option<Self> {
+        let power = self.loudness(&self.main, 0);
+        if power.len() < 2 * EXCERPT {
+            return None;
+        }
+        let mean = power.iter().sum::<f64>() / power.len() as f64;
+        let loud: Vec<f64> = power.iter().copied().filter(|p| *p > mean * 0.1).collect();
+        let level = loud.iter().sum::<f64>() / loud.len().max(1) as f64;
+        let off = |k: usize| {
+            let judged = &power[k + SETTLE..k + EXCERPT];
+            (judged.iter().sum::<f64>() / judged.len() as f64 / level.max(1e-20)).max(1e-20).ln().abs()
+        };
+        let at = (0..=power.len() - EXCERPT).min_by(|a, b| off(*a).total_cmp(&off(*b)))?;
+        let piece = (0.1 * self.rate) as usize;
+        let cut = |x: &Vec<Vec<f32>>| x.iter().map(|c| c[at * piece..(at + EXCERPT) * piece].to_vec()).collect();
+        Some(Self { rate: self.rate, main: cut(&self.main), key: cut(&self.key), text: String::new() })
+    }
+
     /// The sound through `run` in blocks of 512 (its channels and the key's two), as it comes out.
     pub fn play(&self, mut run: impl FnMut(&mut [&mut [f32]], Option<[&[f32]; 2]>)) -> Vec<Vec<f32>> {
         let mut out = self.main.clone();
         let mut at = 0;
-        while at < out[0].len() {
+        // Out of date: what is left is not played, and the caller throws the answer away.
+        while at < out[0].len() && !out_of_date() {
             let end = (at + 512).min(out[0].len());
             let key: Option<[&[f32]; 2]> = (!self.key.is_empty()).then(|| [&self.key[0][at..end], &self.key[self.key.len() - 1][at..end]]);
             let mut parts = out.iter_mut().map(|c| &mut c[at..end]);
@@ -242,7 +288,7 @@ impl Sample {
         // The envelopes start from rest: the first moments are not judged. Then BS.1770's gates,
         // on the input: blocks above −70, and within 10 dB of their mean.
         let n = i.len().min(o.len());
-        let loud: Vec<usize> = (3..n).filter(|&k| i[k] > 1e-7).collect();
+        let loud: Vec<usize> = (SETTLE..n).filter(|&k| i[k] > 1e-7).collect();
         if loud.is_empty() {
             return None;
         }
@@ -445,6 +491,16 @@ pub struct AutoLink<S: Measured> {
     recorder: Recorder,
     requests: RequestWriter<S>,
     asked: Option<S>,
+    /// The settings the corrections in force are for, as the worker answers them.
+    answers: TripleReader<S>,
+    answered: Option<S>,
+    offline: bool,
+    touches: u32,
+    /// Samples since a control was touched, and since the last answer while one is due; whether
+    /// the wait for it was given up.
+    untouched: usize,
+    waited: usize,
+    late: bool,
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
 }
@@ -453,12 +509,14 @@ impl<S: Measured> AutoLink<S> {
     /// Allocates and starts the worker. `s`: any settings, until the first block brings its own.
     pub fn new(shared: Arc<AutoGain>, rate: f32, s: &S) -> Self {
         let (requests, reader) = request_line(*s);
+        let (answer, answers) = triple_buffer(*s);
         let stop = Arc::new(AtomicBool::new(false));
         let worker = {
             let (shared, stop) = (shared.clone(), stop.clone());
-            std::thread::Builder::new().name("mite-auto-gain".into()).spawn(move || work(&shared, reader, &stop)).ok()
+            std::thread::Builder::new().name("mite-auto-gain".into()).spawn(move || work(&shared, reader, answer, &stop)).ok()
         };
-        let mut link = Self { shared, recorder: Recorder::new(Arc::new(Ring::new(rate))), requests, asked: None, stop, worker };
+        let touches = shared.touches();
+        let mut link = Self { shared, recorder: Recorder::new(Arc::new(Ring::new(rate))), requests, asked: None, answers, answered: None, offline: false, touches, untouched: usize::MAX / 2, waited: 0, late: false, stop, worker };
         link.prepare(rate);
         link
     }
@@ -473,6 +531,7 @@ impl<S: Measured> AutoLink<S> {
 
     /// Offline, a change of settings waits for its makeup (a render is the same every time).
     pub fn set_offline(&mut self, offline: bool) {
+        self.offline = offline;
         self.requests.set_offline(offline && self.worker.is_some());
     }
 
@@ -484,6 +543,29 @@ impl<S: Measured> AutoLink<S> {
             self.asked = Some(q);
             self.requests.write(q);
         }
+        let len = input[0].len();
+        self.untouched = self.untouched.saturating_add(len);
+        let touches = self.shared.touches();
+        if touches != self.touches {
+            (self.touches, self.untouched) = (touches, 0);
+        }
+        self.waited += len;
+        if let Some(a) = self.answers.read() {
+            (self.answered, self.waited) = (Some(a), 0);
+        }
+        if self.answered == self.asked {
+            (self.waited, self.late) = (0, false);
+        }
+        self.late |= self.waited as f32 > HOLD_MAX * self.recorder.ring.rate;
+    }
+
+    /// While a move by hand waits for its makeup (some tens of ms): the settings the makeup in
+    /// force is for, and those asked about. A processor that plays the first until the second are
+    /// answered never sounds with a makeup that is not its own. None: play what is set.
+    pub fn heard(&self) -> Option<(S, S)> {
+        let by_hand = (self.untouched as f32) < HAND * self.recorder.ring.rate;
+        let (was, now) = (self.answered?, self.asked?);
+        (by_hand && !self.late && !self.offline && was != now).then_some((was, now))
     }
 
     pub fn offset_db(&self) -> f32 {
@@ -504,16 +586,69 @@ impl<S: Measured> Drop for AutoLink<S> {
     }
 }
 
-fn work<S: Measured>(shared: &AutoGain, mut requests: RequestReader<S>, stop: &AtomicBool) {
+/// The excerpt's answers: at once, near enough until the whole sample's.
+#[derive(Default)]
+struct Quick {
+    /// The sample it is from, and the excerpt.
+    of: Option<(Arc<Sample>, Option<Sample>)>,
+    /// What the excerpt said last, and what the whole sample said beyond it, dB.
+    said: [f32; PARTS],
+    off: [f32; PARTS],
+}
+
+impl Quick {
+    /// `now`: the corrections in force, kept where the excerpt says nothing. None without one.
+    fn offsets_db<S: Measured>(&mut self, s: &S, sample: &Arc<Sample>, now: [f32; PARTS]) -> Option<[f32; PARTS]> {
+        if !self.of.as_ref().is_some_and(|(of, _)| Arc::ptr_eq(of, sample)) {
+            *self = Self { of: Some((sample.clone(), sample.excerpt())), ..Self::default() };
+        }
+        let excerpt = self.of.as_ref()?.1.as_ref()?;
+        let (exact, law) = (s.makeup_db(excerpt), s.law_db());
+        self.said = std::array::from_fn(|k| exact[k].map_or(now[k] - self.off[k], |db| db - law[k]));
+        Some(std::array::from_fn(|k| self.said[k] + self.off[k]))
+    }
+
+    /// `exact`: the whole sample's answer to the settings just asked about.
+    fn learn(&mut self, exact: [f32; PARTS]) {
+        self.off = std::array::from_fn(|k| exact[k] - self.said[k]);
+    }
+}
+
+fn work<S: Measured>(shared: &AutoGain, mut requests: RequestReader<S>, mut answered: TripleWriter<S>, stop: &AtomicBool) {
     let mut settings: Option<S> = None;
     let (mut touches, mut loads) = (shared.touches.load(Ordering::Acquire), shared.loads.load(Ordering::Acquire));
     let mut moved: Option<Instant> = None;
-    let answer = |s: &S, loads: u32| {
-        let sample = lock(&shared.sample).clone();
-        let db = sample.map_or([0.0; PARTS], |x| s.offsets_db(&x));
+    let mut quick = Quick::default();
+    let watch: Rc<dyn Fn() -> bool> = Rc::new(requests.watch());
+    let mut answer = |s: &S, loads: u32| {
+        let Some(sample) = lock(&shared.sample).clone() else {
+            if shared.loads.load(Ordering::Acquire) == loads {
+                shared.set_offsets([0.0; PARTS]);
+            }
+            answered.write(*s);
+            return;
+        };
         // Not over a state loaded meanwhile (its own correction is already there).
-        if shared.loads.load(Ordering::Acquire) == loads {
-            shared.set_offsets(db);
+        let set = |db| {
+            if shared.loads.load(Ordering::Acquire) == loads {
+                shared.set_offsets(db);
+            }
+        };
+        let first = if S::FULL_RANGE { quick.offsets_db(s, &sample, shared.offsets_db()) } else { None };
+        if let Some(db) = first {
+            set(db);
+            answered.write(*s);
+            let watch = watch.clone();
+            NEWER.set(Some(Box::new(move || watch())));
+        }
+        let db = s.offsets_db(&sample);
+        // Asked before the closure goes: a measurement given up is nobody's answer.
+        let late = out_of_date();
+        NEWER.set(None);
+        if !late {
+            set(db);
+            answered.write(*s);
+            quick.learn(db);
         }
     };
     while !stop.load(Ordering::Relaxed) {
@@ -596,6 +731,67 @@ mod tests {
         assert!(sound >= PIECES_MIN);
         assert!(play(vec![0.0; 480_000]) <= sound + GAP_PIECES);
         assert!(play(noise(480_000, 1e-3)) <= sound + 2 * GAP_PIECES, "a noisy gap");
+    }
+
+    /// A plain gain that is slow to measure, whose law knows nothing.
+    #[derive(Clone, Copy, PartialEq)]
+    struct Slow(f32);
+    impl Measured for Slow {
+        const FULL_RANGE: bool = true;
+        fn question(&self) -> Self { *self }
+        fn law_db(&self) -> [f32; PARTS] { [0.0; PARTS] }
+        fn makeup_db(&self, sound: &Sample) -> [Option<f32>; PARTS] {
+            let g = crate::db_to_gain(self.0);
+            let out = sound.play(|x, _| {
+                std::thread::sleep(Duration::from_millis(2));
+                x.iter_mut().for_each(|c| c.iter_mut().for_each(|v| *v *= g));
+            });
+            whole(sound.lost_db(&sound.main, &out, 0))
+        }
+    }
+
+    /// The whole sample takes 700 ms here; the answer is there long before, and moves that keep
+    /// coming (a drag) are followed instead of queueing.
+    #[test]
+    fn a_sudden_move_is_answered_before_the_whole_sample_is_measured() {
+        let x = noise(192_000, 0.5);
+        let shared = Arc::new(AutoGain::default());
+        let mut link = AutoLink::new(shared.clone(), 48_000.0, &Slow(0.0));
+        x.chunks(512).for_each(|c| link.follow([c, c], None, &Slow(0.0)));
+        let silence = [0.0; 64];
+        let wait = |link: &mut AutoLink<Slow>, s: Slow| {
+            let t = Instant::now();
+            while (link.offset_db() + s.0).abs() > 0.3 && t.elapsed() < Duration::from_secs(5) {
+                link.follow([&silence, &silence], None, &s);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let ms = t.elapsed().as_millis();
+            // The answer is marked just after its correction is in force: the next block sees it.
+            std::thread::sleep(Duration::from_millis(5));
+            link.follow([&silence, &silence], None, &s);
+            ms
+        };
+        shared.touch();
+        for db in [12.0, -6.0, 9.0, 3.0] {
+            let ms = wait(&mut link, Slow(db));
+            assert!(ms < 500, "{db} dB answered after {ms} ms");
+        }
+        assert!(link.heard().is_none(), "a settled move is played");
+        // The next move is held until its answer, one by automation (no touch lately) is not.
+        shared.touch();
+        link.follow([&silence, &silence], None, &Slow(-3.0));
+        assert!(link.heard() == Some((Slow(3.0), Slow(-3.0))));
+        wait(&mut link, Slow(-3.0));
+        link.follow([&silence, &silence], None, &Slow(-3.0));
+        assert!(link.heard().is_none());
+        (0..800).for_each(|_| link.follow([&silence, &silence], None, &Slow(-3.0)));
+        link.follow([&silence, &silence], None, &Slow(4.0));
+        assert!(link.heard().is_none(), "automation is played at once");
+        // Offline a change waits for the whole sample's answer, not the excerpt's.
+        link.set_offline(true);
+        let t = Instant::now();
+        link.follow([&silence, &silence], None, &Slow(5.0));
+        assert!(t.elapsed().as_millis() > 600 && (link.offset_db() + 5.0).abs() < 0.01, "{:?} {}", t.elapsed(), link.offset_db());
     }
 
     #[test]
