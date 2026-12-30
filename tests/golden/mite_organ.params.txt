@@ -7,7 +7,20 @@ upper_2 |  | 0 | 8 | 0 | Linear
 upper_1_35 |  | 0 | 8 | 0 | Linear
 upper_1_13 |  | 0 | 8 | 0 | Linear
 upper_1 |  | 0 | 8 | 0 | Linear
+lower_16 |  | 0 | 8 | 8 | Linear
+lower_5_13 |  | 0 | 8 | 3 | Linear
+lower_8 |  | 0 | 8 | 8 | Linear
+lower_4 |  | 0 | 8 | 0 | Linear
+lower_2_23 |  | 0 | 8 | 0 | Linear
+lower_2 |  | 0 | 8 | 0 | Linear
+lower_1_35 |  | 0 | 8 | 0 | Linear
+lower_1_13 |  | 0 | 8 | 0 | Linear
+lower_1 |  | 0 | 8 | 0 | Linear
+pedal_16 |  | 0 | 8 | 6 | Linear
+pedal_8 |  | 0 | 8 | 4 | Linear
 vibrato | choice | Off, V1, V2, V3, C1, C2, C3 | 0
+vibrato_upper | bool | true
+vibrato_lower | bool | true
 percussion | bool | false
 perc_harmonic | choice | 2nd, 3rd | 1
 perc_soft | bool | false

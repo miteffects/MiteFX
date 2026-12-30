@@ -4,6 +4,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use mite_organ::editor::{memory_host, OrganView, Pill, ACCENT};
+use mite_dsp::organ::Part;
 use mite_organ::params::*;
 use mite_organ::OrganShared;
 use mite_ui::kurbo::Point;
@@ -77,7 +78,7 @@ fn the_pointer_plays_the_manual_and_never_leaves_a_key_down() {
     let (mut view, host, shared) = setup();
     let held = || shared.pointer_key.load(Ordering::Relaxed);
     let low = |n: usize| {
-        let r = OrganView::key(n);
+        let r = OrganView::key(Part::Upper, n);
         Point::new(r.center().x, r.y1 - 3.0)
     };
     let press = UiEvent::PointerDown { pos: low(60), button: MouseButton::Left, mods: MODS };
@@ -94,4 +95,59 @@ fn the_pointer_plays_the_manual_and_never_leaves_a_key_down() {
     view.event(&press, &host);
     drop(view);
     assert_eq!(held(), 0);
+}
+
+fn click(view: &mut OrganView, host: &MemoryParamHost, at: Point) {
+    drag(view, host, at, at, MODS);
+}
+
+#[test]
+fn every_keyboard_and_every_drawbar_is_its_own() {
+    let (mut view, host, shared) = setup();
+    for (k, part) in Part::ALL.into_iter().enumerate() {
+        let r = OrganView::key(part, 48);
+        view.event(&UiEvent::PointerDown { pos: Point::new(r.center().x, r.y1 - 2.0), button: MouseButton::Left, mods: MODS }, &host);
+        assert_eq!(shared.pointer_key.load(Ordering::Relaxed), 128 * k as u32 + 48);
+        view.event(&UiEvent::PointerUp { pos: r.center(), button: MouseButton::Left, mods: MODS }, &host);
+    }
+    for (i, bar) in BARS.iter().enumerate() {
+        let from = OrganView::handle(i, bar.default);
+        assert!((0..BARS.len()).all(|j| j == i || from.intersect(OrganView::handle(j, bar.default)).area() <= 0.0));
+        drag(&mut view, &host, from.center(), OrganView::handle(i, 2.0).center(), MODS);
+        assert_eq!(plain(&host, bar.id), 2.0, "{}", bar.id);
+    }
+}
+
+#[test]
+fn a_drawbar_a_controller_moved_is_taken_from_where_it_stands() {
+    let (mut view, host, shared) = setup();
+    shared.bars[12].store(5.0);
+    view.tick(&host);
+    drag(&mut view, &host, OrganView::handle(12, 5.0).center(), OrganView::handle(12, 6.0).center(), MODS);
+    assert_eq!(plain(&host, BARS[12].id), 6.0);
+    // Pulled to where its parameter already stands: handed back instead.
+    shared.bars[13].store(5.0);
+    shared.released.store(0, Ordering::Relaxed);
+    view.tick(&host);
+    view.event(&UiEvent::DoubleClick { pos: OrganView::handle(13, 5.0).center(), mods: MODS }, &host);
+    assert_eq!(shared.released.load(Ordering::Relaxed), 1 << 13);
+    assert_eq!(plain(&host, BARS[13].id), 0.0);
+}
+
+#[test]
+fn a_preset_key_pulls_nine_drawbars_and_one_undo_puts_them_back() {
+    let (mut view, host, shared) = setup();
+    let lower = |host: &MemoryParamHost| (9..18).map(|i| plain(host, BARS[i].id) as u8).collect::<Vec<_>>();
+    let before = lower(&host);
+    let at = OrganView::key(Part::Lower, 33);
+    click(&mut view, &host, Point::new(at.center().x, at.y1 - 2.0));
+    assert_eq!(lower(&host), [4, 2, 7, 8, 6, 6, 2, 4, 4]);
+    assert_eq!(shared.pointer_key.load(Ordering::Relaxed), 0);
+    view.event(&UiEvent::KeyDown { key: Key::Character('z'), mods: Modifiers { ctrl: true, ..MODS } }, &host);
+    assert_eq!(lower(&host), before);
+    // B hands the manual's drawbars back, and only its.
+    shared.released.store(0, Ordering::Relaxed);
+    let b = OrganView::key(Part::Lower, 35);
+    click(&mut view, &host, Point::new(b.center().x, b.y1 - 2.0));
+    assert_eq!(shared.released.load(Ordering::Relaxed), 0x1ff << 9);
 }

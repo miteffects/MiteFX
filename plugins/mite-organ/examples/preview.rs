@@ -35,8 +35,8 @@ fn main() -> Result<(), String> {
             if now < 512.0 / 48_000.0 {
                 next = 0;
             }
-            while let Some(&(_, n, on)) = notes.get(next).filter(|e| e.0 <= now) {
-                if on { engine.note_on(n, 0.8) } else { engine.note_off(n) }
+            while let Some(&(_, part, n, on)) = notes.get(next).filter(|e| e.0 <= now) {
+                if on { engine.note_on(part, n, 0.8) } else { engine.note_off(part, n) }
                 next += 1;
             }
             let (mut l, mut r) = (vec![0.0f32; 512], vec![0.0f32; 512]);

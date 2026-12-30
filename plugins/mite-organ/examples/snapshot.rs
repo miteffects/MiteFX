@@ -7,6 +7,7 @@
 
 use std::sync::Arc;
 
+use mite_dsp::organ::Part;
 use mite_organ::dsp::OrganEngine;
 use mite_organ::editor::{memory_host, output, settings, speaker, OrganView, ACCENT};
 use mite_organ::params::BARS;
@@ -26,18 +27,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => ThemeKind::Dark,
     };
     let host = memory_host();
+    let mut engine = OrganEngine::new(48_000.0);
     let variant = std::env::var("SNAPSHOT_VARIANT").unwrap_or_default();
     if variant == "full" {
         for (bar, v) in BARS.iter().zip([8.0, 6.0, 8.0, 8.0, 5.0, 4.0, 3.0, 4.5, 6.0]) {
             host.set_plain(bar.id, v);
         }
+        engine.note_on(Part::Lower, 33, 0.8);
         host.set_plain("vibrato", 6.0);
         host.set_plain("percussion", 1.0);
     }
     let shared = Arc::new(OrganShared::new());
-    let mut engine = OrganEngine::new(48_000.0);
     if variant != "idle" {
-        [43u8, 59, 65, 69, 74].into_iter().for_each(|n| engine.note_on(n, 0.8));
+        [69u8, 74, 77].into_iter().for_each(|n| engine.note_on(Part::Upper, n, 0.8));
+        [53u8, 59, 64].into_iter().for_each(|n| engine.note_on(Part::Lower, n, 0.8));
+        engine.note_on(Part::Pedals, 43, 0.8);
     }
     let (mut l, mut r) = (vec![0.0f32; 9600], vec![0.0f32; 9600]);
     engine.process(&mut [&mut l, &mut r], 0..9600, &settings(&host), &speaker(&host), &output(&host), &shared);

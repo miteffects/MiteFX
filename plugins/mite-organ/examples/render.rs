@@ -26,13 +26,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let n = (8.5 * 48_000.0) as usize;
     let (mut l, mut r) = (vec![0.0f32; n], vec![0.0f32; n]);
     let mut at = 0;
-    for (t, note, on) in tune::tune() {
+    for (t, part, note, on) in tune::tune() {
         let to = (t * 48_000.0) as usize;
         if fast && at > n / 2 {
             cabinet.speaker = Speaker::Fast;
         }
         engine.process(&mut [&mut l, &mut r], at..to, &s, &cabinet, &Output::default(), &shared);
-        if on { engine.note_on(note, 0.8) } else { engine.note_off(note) }
+        if on { engine.note_on(part, note, 0.8) } else { engine.note_off(part, note) }
         at = to;
     }
     engine.process(&mut [&mut l, &mut r], at..n, &s, &cabinet, &Output::default(), &shared);

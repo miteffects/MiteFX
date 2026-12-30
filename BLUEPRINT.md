@@ -118,7 +118,7 @@ MiteFX/
 | Pitch detection (McLeod pitch method, sub-cent), notes and cents against a reference | `mite_dsp::pitch` (`PitchDetector`, `note_of`, `note_hz`; Tuner, 2026-11-04) |
 | Doubling: per-note timing, detune, level and tone from an onset detector, switched before each note arrives; chorus; placement | `mite_dsp::doubler` (`Doubler`; Double, 2026-11-04) |
 | Modulation matrix: two LFOs (seven shapes, sync locked to the song, phase), an envelope follower, eight slots each moving a target by a share of its knob's travel, in 32-sample control steps counted from the start (block-size invariant), sources smoothed 2 ms | `mite_dsp::modmatrix` (`Matrix::steps`, `lfo_at`); parameters `mite_core::modmatrix` (`manifest_lines`, `modulate`, `MatrixTap`); host glue and per-block plumbing `mite_plugin::matrix` (`MatrixParams`, `MatrixRunner`); the panel `mite_ui::widgets::matrix` (`MatrixPanel`, `knob_modulation`, `Knob::draw_modulation`). Delay, Sat, Mod; 2026-11-05 |
-| Tonewheel organ: 91 wheels on the real gears, nine drawbars with foldback, contacts that click, leakage, percussion, the scanner's vibrato and chorus; ticks on its own clock (block-size invariant) | `mite_dsp::organ` (`Organ`, `wheel_hz`, `wheel_of`; Organ, 2026-12-29) |
+| Tonewheel organ: 91 wheels on the real gears, two manuals of nine drawbars with foldback, pedals, contacts that click, leakage, percussion, the scanner's vibrato and chorus; ticks on its own clock (block-size invariant) | `mite_dsp::organ` (`Organ`, `Part`, `wheel_hz`, `wheel_of`; Organ, 2026-12-29) |
 | An instrument's gates: keys held throughout every check | `mite_plugin::gate_tests!(…, keys = [48, 60])`; notes at any offset in a test: `ClapInstance::play` (2026-12-29) |
 | Modulation: one smooth LFO (six shapes, sync locked to the song), chorus, ensemble, flanger (through zero), phaser (2–24 stages), vibrato, rotary speaker (horn and drum with their own inertia), micro pitch shift (correlation-matched splices), their responses for drawing; the doubler's sinc reads | `mite_dsp::modulation` (`Mod`, `shape_at`, `flanger_response`, `phaser_response`, `rotor_time_s`; Mod, 2026-11-05) |
 | Spectral noise reduction: learned or tracked noise floor (minimum statistics), a gate per bin with knee, smoothing across frequency, attack/release, the profile as a density per Hz at log points (portable across rates) | `mite_dsp::denoise` (`Denoiser`; DeNoise, 2026-11-09; Gate's spectral mode can build on it) |
@@ -903,8 +903,15 @@ the speed). Matched against twelve recorded notes of a real organ: distortion, b
 attack's top, which had been up to 49 dB short because our contacts closed over 1.5 ms (at the
 default Click) instead of at once. 5 samples of latency (the oversampler).
 
-Next: the same speaker as an option in Mod, slice 3 (lower manual, pedals, drawbars on MIDI
-controllers). Held back from the release until the user is happy with it.
+**Slice 3 built 2026-12-30, unheard: the console.** A lower manual and 25 pedals on the same wheels
+(MIDI channels 2 and 3), each manual through the scanner or past it, the pedals' own circuit from
+the service manual, the factory's preset keys (notes 24–35 of a manual's channel), and the drawbars on
+CC 12–20, 21–29, 33 and 35. A controller or preset key overrides a drawbar until its parameter moves
+(`OrganEngine::drawn`; the audio thread cannot write parameters), and the editor shows where it
+stands. The organ takes 4.7 % of a core with 11 keys on three keyboards. The test host's notes have
+a channel now (`testing::Note`, gate `keys` + 128 a channel).
+
+Next: the same speaker as an option in Mod. Held back from the release until the user is happy with it.
 
 ---
 

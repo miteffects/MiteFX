@@ -38,14 +38,15 @@ pub struct ClapInstance {
     steady: i64,
     /// Keys held from the first block on ([`ClapInstance::hold_keys`]), and whether they still
     /// have to go down.
-    held: Vec<u8>,
+    held: Vec<u16>,
     strike: bool,
 }
 
-/// A key going down or up `offset` samples into a block (channel 1).
+/// A key going down or up `offset` samples into a block, on MIDI channel `channel` (0…15).
 #[derive(Debug, Clone, Copy)]
 pub struct Note {
     pub offset: u32,
+    pub channel: u8,
     pub key: u8,
     pub on: bool,
 }
@@ -116,8 +117,9 @@ impl ClapInstance {
     }
 
     /// For an instrument: these keys go down in the first block after an activation or a reset and
-    /// stay down (a host that resets a plugin plays its notes again).
-    pub fn hold_keys(&mut self, keys: &[u8]) {
+    /// stay down (a host that resets a plugin plays its notes again). A key is its MIDI note, plus
+    /// 128 for each channel past the first.
+    pub fn hold_keys(&mut self, keys: &[u16]) {
         self.held = keys.to_vec();
         self.strike = true;
     }
@@ -257,7 +259,7 @@ impl ClapInstance {
         let inputs: Vec<clap_audio_buffer> = in_ptrs.iter_mut().map(buffer).collect();
         let mut outputs: Vec<clap_audio_buffer> = out_ptrs.iter_mut().map(buffer).collect();
         let header = |size: usize, time: u32, type_: u16| clap_event_header { size: size as u32, time, space_id: CLAP_CORE_EVENT_SPACE_ID, type_, flags: 0 };
-        let struck: Vec<Note> = if std::mem::take(&mut self.strike) { self.held.iter().map(|&key| Note { offset: 0, key, on: true }).collect() } else { Vec::new() };
+        let struck: Vec<Note> = if std::mem::take(&mut self.strike) { self.held.iter().map(|&key| Note { offset: 0, channel: (key / 128) as u8, key: (key % 128) as u8, on: true }).collect() } else { Vec::new() };
         let mut events: Vec<(u32, InputEvent)> = changes
             .iter()
             .map(|c| {
@@ -267,7 +269,7 @@ impl ClapInstance {
             .collect();
         events.extend(struck.iter().chain(notes).map(|n| {
             let header = header(std::mem::size_of::<clap_event_note>(), n.offset, if n.on { CLAP_EVENT_NOTE_ON } else { CLAP_EVENT_NOTE_OFF });
-            (n.offset, InputEvent { note: clap_event_note { header, note_id: -1, port_index: 0, channel: 0, key: i16::from(n.key), velocity: 0.8 } })
+            (n.offset, InputEvent { note: clap_event_note { header, note_id: -1, port_index: 0, channel: i16::from(n.channel), key: i16::from(n.key), velocity: 0.8 } })
         }));
         // Stable: at one offset the parameters come first, as they were given.
         events.sort_by_key(|e| e.0);

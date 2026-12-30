@@ -23,12 +23,12 @@ fn a_note_sounds_where_it_is_stamped_and_stops() {
     let mut p = ClapInstance::new(&mite_organ::clap_entry, MiteOrgan::CLAP_ID);
     p.activate(48_000.0, 4096);
     let mut b = vec![vec![0.5f32; 4096]; 2];
-    p.play(&mut b, &[], &[Note { offset: 2000, key: 60, on: true }]);
+    p.play(&mut b, &[], &[Note { offset: 2000, channel: 0, key: 60, on: true }]);
     assert!(peak(&b[0][..2000]) < SILENT, "sound before the note");
     // The first contacts close within a few ms.
     assert!(peak(&b[0][2000..2480]) > 0.01);
     assert_ne!(b[0], b[1], "the speaker has two sides");
-    p.play(&mut b, &[], &[Note { offset: 100, key: 60, on: false }]);
+    p.play(&mut b, &[], &[Note { offset: 100, channel: 0, key: 60, on: false }]);
     assert!(peak(&b[0][..100]) > 0.01);
     // Then only the speaker rings down: its box and the tubes' coupling, some 1 dB a ms.
     let mut tail = b[0][1500..].to_vec();
@@ -46,6 +46,19 @@ fn notes_off_the_manual_are_silent() {
     let mut p = ClapInstance::new(&mite_organ::clap_entry, MiteOrgan::CLAP_ID);
     p.activate(48_000.0, 4096);
     let mut b = vec![vec![0.0f32; 4096]; 2];
-    p.play(&mut b, &[], &[Note { offset: 0, key: 35, on: true }, Note { offset: 0, key: 97, on: true }]);
+    p.play(&mut b, &[], &[Note { offset: 0, channel: 0, key: 35, on: true }, Note { offset: 0, channel: 0, key: 97, on: true }]);
     assert!(peak(&b[0]) < SILENT);
+}
+
+#[test]
+fn channels_two_and_three_are_the_lower_manual_and_the_pedals() {
+    let mut p = ClapInstance::new(&mite_organ::clap_entry, MiteOrgan::CLAP_ID);
+    let mut b = vec![vec![0.0f32; 4096]; 2];
+    // A pedal reaches C4; the manuals go on above it.
+    for (channel, key, sounds) in [(1, 72, true), (2, 36, true), (2, 72, false), (3, 72, true)] {
+        p.activate(48_000.0, 4096);
+        p.play(&mut b, &[], &[Note { offset: 0, channel, key, on: true }]);
+        assert_eq!(peak(&b[0]) > 0.01, sounds, "channel {channel}, key {key}");
+        p.deactivate();
+    }
 }

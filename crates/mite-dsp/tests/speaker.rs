@@ -1,7 +1,7 @@
 //! The organ's amplifier and rotating speaker, against the measured horn and recordings of a real
 //! organ through a real one (docs/design/organ-brief.md).
 
-use mite_dsp::organ::{wheel_hz, Organ, OrganSettings};
+use mite_dsp::organ::{wheel_hz, Organ, OrganSettings, Part};
 use mite_dsp::speaker::*;
 
 const FS: f32 = 48_000.0;
@@ -34,7 +34,7 @@ fn db(x: f64) -> f64 {
 fn note(key: u8, seconds: f32) -> Vec<f32> {
     let mut o = Organ::new(FS);
     let s = OrganSettings { leakage: 0.0, ..OrganSettings::default() };
-    o.note_on(key, 0.8);
+    o.note_on(Part::Upper, key, 0.8);
     let mut x = vec![0.0; (seconds * FS) as usize];
     o.process(&mut x, &s);
     x

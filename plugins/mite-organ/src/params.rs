@@ -2,14 +2,17 @@
 //!
 //! IDs are frozen once released (`tests/golden/mite_organ.params.txt`).
 
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use mite_core::presets::CurrentPreset;
 use mite_core::snapshots::Snapshots;
 use mite_core::{BoolSpec, ChoiceSpec, ParamDisplay, ParamScale, ParamSpec};
-use mite_dsp::organ::{OrganSettings, DRAWBARS, VIBRATOS};
+use mite_dsp::organ::{OrganSettings, VIBRATOS};
 use mite_dsp::speaker::{Speaker, SpeakerSettings};
 use mite_plugin::{bool_param, choice_param, float_param};
 use nih_plug::prelude::*;
 
+use crate::console::{drawbars, ALL_BARS};
 use crate::dsp::Output;
 
 /// The state format version (`mite_plugin::state`).
@@ -23,20 +26,34 @@ const fn percent(id: &'static str, name: &'static str, default: f32) -> ParamSpe
     ParamSpec { id, name, unit: "%", min: 0.0, max: 100.0, default, scale: ParamScale::Linear, smoothing_ms: 20.0, decimals: 0, wheel_step: 2.0, wheel_step_fine: 0.5, display: ParamDisplay::Number }
 }
 
-/// The upper manual's drawbars, 16′ to 1′.
-pub const BARS: [ParamSpec; DRAWBARS] = [
-    bar("upper_16", "Drawbar 16'", 8.0),
-    bar("upper_5_13", "Drawbar 5 1/3'", 8.0),
-    bar("upper_8", "Drawbar 8'", 8.0),
-    bar("upper_4", "Drawbar 4'", 0.0),
-    bar("upper_2_23", "Drawbar 2 2/3'", 0.0),
-    bar("upper_2", "Drawbar 2'", 0.0),
-    bar("upper_1_35", "Drawbar 1 3/5'", 0.0),
-    bar("upper_1_13", "Drawbar 1 1/3'", 0.0),
-    bar("upper_1", "Drawbar 1'", 0.0),
+/// Every drawbar (`console::bars`): the upper manual's, 16′ to 1′, the lower's, the pedals'.
+pub const BARS: [ParamSpec; ALL_BARS] = [
+    bar("upper_16", "Upper 16'", 8.0),
+    bar("upper_5_13", "Upper 5 1/3'", 8.0),
+    bar("upper_8", "Upper 8'", 8.0),
+    bar("upper_4", "Upper 4'", 0.0),
+    bar("upper_2_23", "Upper 2 2/3'", 0.0),
+    bar("upper_2", "Upper 2'", 0.0),
+    bar("upper_1_35", "Upper 1 3/5'", 0.0),
+    bar("upper_1_13", "Upper 1 1/3'", 0.0),
+    bar("upper_1", "Upper 1'", 0.0),
+    bar("lower_16", "Lower 16'", 8.0),
+    bar("lower_5_13", "Lower 5 1/3'", 3.0),
+    bar("lower_8", "Lower 8'", 8.0),
+    bar("lower_4", "Lower 4'", 0.0),
+    bar("lower_2_23", "Lower 2 2/3'", 0.0),
+    bar("lower_2", "Lower 2'", 0.0),
+    bar("lower_1_35", "Lower 1 3/5'", 0.0),
+    bar("lower_1_13", "Lower 1 1/3'", 0.0),
+    bar("lower_1", "Lower 1'", 0.0),
+    bar("pedal_16", "Pedal 16'", 6.0),
+    bar("pedal_8", "Pedal 8'", 4.0),
 ];
 
 pub const VIBRATO: ChoiceSpec = ChoiceSpec { id: "vibrato", name: "Vibrato", choices: &["Off", "V1", "V2", "V3", "C1", "C2", "C3"], default: 0 };
+/// Which manuals the scanner takes (the pedals go with the lower).
+pub const VIBRATO_UPPER: BoolSpec = BoolSpec { id: "vibrato_upper", name: "Vibrato Upper", default: true };
+pub const VIBRATO_LOWER: BoolSpec = BoolSpec { id: "vibrato_lower", name: "Vibrato Lower", default: true };
 pub const PERCUSSION: BoolSpec = BoolSpec { id: "percussion", name: "Percussion", default: false };
 pub const HARMONIC: ChoiceSpec = ChoiceSpec { id: "perc_harmonic", name: "Percussion Harmonic", choices: &["2nd", "3rd"], default: 1 };
 pub const SOFT: BoolSpec = BoolSpec { id: "perc_soft", name: "Percussion Soft", default: false };
@@ -56,7 +73,7 @@ const DIALS: [ParamSpec; 5] = [DRIVE, CLICK, LEAKAGE, SWELL, OUT_GAIN];
 
 pub fn manifest() -> String {
     let mut lines: Vec<String> = BARS.iter().map(ParamSpec::manifest_line).collect();
-    lines.extend([VIBRATO.manifest_line(), PERCUSSION.manifest_line(), HARMONIC.manifest_line(), SOFT.manifest_line(), FAST.manifest_line(), SPEAKER.manifest_line()]);
+    lines.extend([VIBRATO.manifest_line(), VIBRATO_UPPER.manifest_line(), VIBRATO_LOWER.manifest_line(), PERCUSSION.manifest_line(), HARMONIC.manifest_line(), SOFT.manifest_line(), FAST.manifest_line(), SPEAKER.manifest_line()]);
     lines.extend(DIALS.iter().map(ParamSpec::manifest_line));
     lines.join("\n") + "\n"
 }
@@ -80,8 +97,10 @@ pub fn spec_for(id: &str) -> Option<ParamSpec> {
 }
 
 pub struct OrganParams {
-    pub bars: [FloatParam; DRAWBARS],
+    pub bars: [FloatParam; ALL_BARS],
     pub vibrato: IntParam,
+    pub vibrato_upper: BoolParam,
+    pub vibrato_lower: BoolParam,
     pub percussion: BoolParam,
     pub harmonic: IntParam,
     pub soft: BoolParam,
@@ -94,6 +113,8 @@ pub struct OrganParams {
     pub out_gain: FloatParam,
     pub snapshots: std::sync::Arc<Snapshots>,
     pub preset: std::sync::Arc<CurrentPreset>,
+    /// Drawbars to take back from the controllers and preset keys (`OrganShared::released`).
+    pub released: std::sync::Arc<AtomicU32>,
 }
 
 impl Default for OrganParams {
@@ -101,6 +122,8 @@ impl Default for OrganParams {
         Self {
             bars: std::array::from_fn(|i| float_param(&BARS[i])),
             vibrato: choice_param(&VIBRATO, VIBRATO.name.to_owned()),
+            vibrato_upper: bool_param(&VIBRATO_UPPER, VIBRATO_UPPER.name.to_owned()),
+            vibrato_lower: bool_param(&VIBRATO_LOWER, VIBRATO_LOWER.name.to_owned()),
             percussion: bool_param(&PERCUSSION, PERCUSSION.name.to_owned()),
             harmonic: choice_param(&HARMONIC, HARMONIC.name.to_owned()),
             soft: bool_param(&SOFT, SOFT.name.to_owned()),
@@ -113,14 +136,16 @@ impl Default for OrganParams {
             out_gain: float_param(&OUT_GAIN),
             snapshots: std::sync::Arc::new(Snapshots::new()),
             preset: std::sync::Arc::new(CurrentPreset::default()),
+            released: std::sync::Arc::default(),
         }
     }
 }
 
 /// The engine's settings from plain values by id.
 pub fn organ_settings(p: impl Fn(&str) -> f32) -> OrganSettings {
-    OrganSettings {
-        drawbars: std::array::from_fn(|i| p(BARS[i].id)),
+    let mut s = OrganSettings {
+        vibrato_upper: p(VIBRATO_UPPER.id) >= 0.5,
+        vibrato_lower: p(VIBRATO_LOWER.id) >= 0.5,
         vibrato: (p(VIBRATO.id).round().max(0.0) as usize).min(VIBRATOS - 1),
         percussion: p(PERCUSSION.id) >= 0.5,
         perc_third: p(HARMONIC.id) >= 0.5,
@@ -128,7 +153,10 @@ pub fn organ_settings(p: impl Fn(&str) -> f32) -> OrganSettings {
         perc_fast: p(FAST.id) >= 0.5,
         click: p(CLICK.id) / 100.0,
         leakage: p(LEAKAGE.id) / 100.0,
-    }
+        ..OrganSettings::default()
+    };
+    drawbars(&mut s).zip(&BARS).for_each(|(v, spec)| *v = p(spec.id));
+    s
 }
 
 /// The speaker's settings from plain values by id.
@@ -142,8 +170,9 @@ impl OrganParams {
     }
 
     pub fn settings(&self) -> OrganSettings {
-        OrganSettings {
-            drawbars: std::array::from_fn(|i| self.bars[i].value()),
+        let mut s = OrganSettings {
+            vibrato_upper: self.vibrato_upper.value(),
+            vibrato_lower: self.vibrato_lower.value(),
             vibrato: (self.vibrato.value().max(0) as usize).min(VIBRATOS - 1),
             percussion: self.percussion.value(),
             perc_third: self.harmonic.value() >= 1,
@@ -151,7 +180,10 @@ impl OrganParams {
             perc_fast: self.fast.value(),
             click: self.click.value() / 100.0,
             leakage: self.leakage.value() / 100.0,
-        }
+            ..OrganSettings::default()
+        };
+        drawbars(&mut s).zip(&self.bars).for_each(|(v, bar)| *v = bar.value());
+        s
     }
 
     pub fn output(&self) -> Output {
@@ -169,6 +201,8 @@ unsafe impl Params for OrganParams {
 
     fn deserialize_fields(&self, serialized: &std::collections::BTreeMap<String, String>) {
         mite_plugin::state::load_session_fields(serialized, &self.snapshots, &self.preset);
+        // A session brings its own drawbars, whatever a controller had set.
+        self.released.store(u32::MAX, Ordering::Relaxed);
     }
 
     fn param_map(&self) -> Vec<(String, ParamPtr, String)> {
@@ -176,6 +210,8 @@ unsafe impl Params for OrganParams {
         let mut map: Vec<_> = BARS.iter().zip(&self.bars).map(|(s, b)| p(s.id, b.as_ptr(), "Drawbars")).collect();
         map.extend([
             p(VIBRATO.id, self.vibrato.as_ptr(), ""),
+            p(VIBRATO_UPPER.id, self.vibrato_upper.as_ptr(), ""),
+            p(VIBRATO_LOWER.id, self.vibrato_lower.as_ptr(), ""),
             p(PERCUSSION.id, self.percussion.as_ptr(), "Percussion"),
             p(HARMONIC.id, self.harmonic.as_ptr(), "Percussion"),
             p(SOFT.id, self.soft.as_ptr(), "Percussion"),

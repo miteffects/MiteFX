@@ -80,7 +80,7 @@ fn each_drawbar_sounds_its_own_pitch() {
     // Middle C: 16′ C3 … 1′ C7.
     for (bar, semitones) in [-12, 7, 0, 12, 19, 24, 28, 31, 36].into_iter().enumerate() {
         let mut o = Organ::new(FS);
-        o.note_on(60, 0.8);
+        o.note_on(Part::Upper, 60, 0.8);
         let s = bars(&[(bar, 8.0)]);
         play(&mut o, &s, 0.1);
         let x = play(&mut o, &s, 0.5);
@@ -94,7 +94,7 @@ fn each_drawbar_sounds_its_own_pitch() {
 fn a_drawbar_step_is_three_decibels() {
     let level = |v: f32| {
         let mut o = Organ::new(FS);
-        o.note_on(60, 0.8);
+        o.note_on(Part::Upper, 60, 0.8);
         play(&mut o, &bars(&[(2, v)]), 0.1);
         db(rms(&play(&mut o, &bars(&[(2, v)]), 0.5)))
     };
@@ -110,9 +110,9 @@ fn a_released_key_goes_silent_and_silence_is_silent() {
     let mut o = Organ::new(FS);
     let s = OrganSettings { vibrato: 6, percussion: true, leakage: 1.0, ..OrganSettings::default() };
     assert!(play(&mut o, &s, 0.1).iter().all(|v| v.abs() < 1e-9));
-    o.note_on(48, 0.5);
+    o.note_on(Part::Upper, 48, 0.5);
     assert!(rms(&play(&mut o, &s, 0.3)) > 0.01);
-    o.note_off(48);
+    o.note_off(Part::Upper, 48);
     // The vibrato line rings on for a moment.
     play(&mut o, &s, 0.05);
     let ring = play(&mut o, &s, 0.1).iter().fold(0.0f32, |m, v| m.max(v.abs()));
@@ -126,7 +126,7 @@ fn a_released_key_goes_silent_and_silence_is_silent() {
 fn percussion_strikes_once_until_every_key_is_up() {
     let s = OrganSettings { percussion: true, perc_third: true, ..pure() };
     let mut o = Organ::new(FS);
-    o.note_on(60, 1.0);
+    o.note_on(Part::Upper, 60, 1.0);
     let first = play(&mut o, &s, 0.06);
     let third = wheel_hz(60 + 19 - 24);
     assert!(db(tone(&first, third) / (rms(&first) * 2f64.sqrt())) > -1.0, "not the 3rd harmonic");
@@ -135,13 +135,13 @@ fn percussion_strikes_once_until_every_key_is_up() {
     let late = db(rms(&play(&mut o, &s, 0.05)) / rms(&first));
     assert!((-66.0..-52.0).contains(&late), "{late:.1} dB after a second");
     // Legato: no new strike.
-    o.note_on(64, 1.0);
+    o.note_on(Part::Upper, 64, 1.0);
     assert!(db(rms(&play(&mut o, &s, 0.06)) / rms(&first)) < -45.0);
     // All up, then a key: struck again.
-    o.note_off(60);
-    o.note_off(64);
+    o.note_off(Part::Upper, 60);
+    o.note_off(Part::Upper, 64);
     play(&mut o, &s, 0.2);
-    o.note_on(60, 1.0);
+    o.note_on(Part::Upper, 60, 1.0);
     let again = db(rms(&play(&mut o, &s, 0.06)) / rms(&first));
     assert!(again.abs() < 1.0, "{again:.1} dB");
 }
@@ -152,7 +152,7 @@ fn percussion_silences_the_1_foot_drawbar() {
     let one = wheel_hz(60 + 36 - 24);
     let level = |s: &OrganSettings| {
         let mut o = Organ::new(FS);
-        o.note_on(60, 1.0);
+        o.note_on(Part::Upper, 60, 1.0);
         play(&mut o, s, 0.1);
         tone(&play(&mut o, s, 0.3), one)
     };
@@ -166,7 +166,7 @@ fn deviation(vibrato: usize) -> (f64, f64) {
     let mut s = bars(&[(2, 8.0)]);
     s.vibrato = vibrato;
     let mut o = Organ::new(FS);
-    o.note_on(72, 1.0);
+    o.note_on(Part::Upper, 72, 1.0);
     play(&mut o, &s, 0.1);
     let x = play(&mut o, &s, 1.0);
     let hz = wheel_hz(72 - 24);
@@ -236,7 +236,7 @@ fn click_is_the_contacts_and_goes_from_none_to_plenty() {
             .map(|k| {
                 let mut o = Organ::new(FS);
                 play(&mut o, &s, 0.0137 * k as f32);
-                o.note_on(60, 0.8);
+                o.note_on(Part::Upper, 60, 0.8);
                 let x = play(&mut o, &s, 0.2);
                 db(peak(&highpass(&x, 1500.0)[..1440]) / peak(&x[4800..]))
             })
@@ -254,7 +254,7 @@ fn leakage_brings_in_the_neighbours() {
     let level = |leakage: f32| {
         let s = OrganSettings { leakage, ..bars(&[(2, 8.0)]) };
         let mut o = Organ::new(FS);
-        o.note_on(60, 1.0);
+        o.note_on(Part::Upper, 60, 1.0);
         play(&mut o, &s, 0.1);
         let x = play(&mut o, &s, 0.5);
         db(tone(&x, wheel_hz(36 + 24)) / tone(&x, wheel_hz(36)))
@@ -275,7 +275,7 @@ fn the_output_does_not_depend_on_the_blocks() {
         let mut at = 0;
         while at < out.len() {
             for &(_, n, on) in notes.iter().filter(|e| e.0 == at) {
-                if on { o.note_on(n, 0.6) } else { o.note_off(n) }
+                if on { o.note_on(Part::Upper, n, 0.6) } else { o.note_off(Part::Upper, n) }
             }
             let next = notes.iter().map(|e| e.0).filter(|&t| t > at).min().unwrap_or(usize::MAX);
             let end = (at + block).min(next).min(out.len());
@@ -295,7 +295,7 @@ fn a_reset_plays_like_a_fresh_organ() {
     let s = OrganSettings { vibrato: 3, percussion: true, ..OrganSettings::default() };
     let mut o = Organ::new(FS);
     let run = |o: &mut Organ| {
-        o.note_on(55, 0.7);
+        o.note_on(Part::Upper, 55, 0.7);
         play(o, &s, 0.3)
     };
     let first = run(&mut o);
@@ -309,7 +309,7 @@ fn every_key_at_every_rate_stays_finite_and_the_line_keeps_its_length() {
         let mut o = Organ::new(fs);
         let s = OrganSettings { drawbars: [8.0; 9], vibrato: 3, percussion: true, leakage: 1.0, click: 1.0, ..OrganSettings::default() };
         for n in 0..=127 {
-            o.note_on(n, 1.0);
+            o.note_on(Part::Upper, n, 1.0);
         }
         let start = std::time::Instant::now();
         let x = play(&mut o, &s, 0.5);
@@ -324,7 +324,7 @@ fn a_chord_costs_little() {
     let mut o = Organ::new(FS);
     let s = OrganSettings { drawbars: [8.0; 9], vibrato: 6, percussion: true, ..OrganSettings::default() };
     for n in [48, 55, 60, 64, 67, 70, 72, 76] {
-        o.note_on(n, 0.8);
+        o.note_on(Part::Upper, n, 0.8);
     }
     let start = std::time::Instant::now();
     let x = play(&mut o, &s, 4.0);
@@ -350,7 +350,7 @@ const READINGS: [(u8, usize, f64); 79] = [
 /// The amplitude of one contact's wheel with nothing else sounding.
 fn contact(key: u8, bar: usize) -> f64 {
     let mut o = Organ::new(FS);
-    o.note_on(FIRST_NOTE + key, 1.0);
+    o.note_on(Part::Upper, FIRST_NOTE + key, 1.0);
     let s = bars(&[(bar, 8.0)]);
     play(&mut o, &s, 0.1);
     tone(&play(&mut o, &s, 0.2), wheel_hz(wheel_of(key.into(), bar)))
@@ -373,8 +373,8 @@ fn contacts_on_one_wheel_rob_each_other() {
     let hz = wheel_hz(wheel_of(high.into(), 2));
     let s = bars(&[(2, 8.0), (3, 8.0)]);
     let mut o = Organ::new(FS);
-    o.note_on(FIRST_NOTE + low, 1.0);
-    o.note_on(FIRST_NOTE + high, 1.0);
+    o.note_on(Part::Upper, FIRST_NOTE + low, 1.0);
+    o.note_on(Part::Upper, FIRST_NOTE + high, 1.0);
     play(&mut o, &s, 0.1);
     let both = tone(&play(&mut o, &s, 0.2), hz);
     let sum = contact(low, 3) + contact(high, 2);
@@ -390,7 +390,7 @@ fn percussion_falls_as_its_capacitor_empties() {
         let hz = wheel_hz(wheel_of(24, 4));
         let mut o = Organ::new(FS);
         play(&mut o, &s, 0.05);
-        o.note_on(60, 1.0);
+        o.note_on(Part::Upper, 60, 1.0);
         play(&mut o, &s, 0.012);
         let x = play(&mut o, &s, 4.0);
         let level = |at: f32| tone(&x[(at * FS) as usize..][..960], hz);
@@ -402,4 +402,120 @@ fn percussion_falls_as_its_capacitor_empties() {
     assert!((times[0].1 - 0.70).abs() < 0.06 && (times[1].1 - 0.17).abs() < 0.04, "{times:?}");
     // Half as loud again (3.5 dB), less what it has already lost in the first 20 ms.
     assert!(times[1].0 - times[0].0 > 0.5 && times[1].0 - times[0].0 < 3.5, "{times:?}");
+}
+
+fn part_level(part: Part, note: u8, s: &OrganSettings) -> f64 {
+    let mut o = Organ::new(FS);
+    o.note_on(part, note, 1.0);
+    play(&mut o, s, 0.2);
+    rms(&play(&mut o, s, 0.5))
+}
+
+#[test]
+fn the_manuals_are_wired_alike_and_each_has_its_own_drawbars() {
+    let mut s = bars(&[(2, 8.0)]);
+    s.lower = [0.0; DRAWBARS];
+    let upper = part_level(Part::Upper, 60, &s);
+    assert!(part_level(Part::Lower, 60, &s) < 1e-9, "the lower manual hears the upper's drawbars");
+    (s.drawbars, s.lower) = (s.lower, s.drawbars);
+    assert!((db(part_level(Part::Lower, 60, &s) / upper)).abs() < 0.01);
+    assert!(part_level(Part::Upper, 60, &s) < 1e-9);
+}
+
+#[test]
+fn percussion_is_the_upper_manuals_alone() {
+    let mut s = OrganSettings { percussion: true, lower: [0.0; DRAWBARS], ..pure() };
+    s.lower[8] = 8.0;
+    // The lower one's 1′ goes on sounding, its other drawbars do not step back, and a key held
+    // there does not keep the upper from striking.
+    let with = part_level(Part::Lower, 60, &s);
+    let without = part_level(Part::Lower, 60, &OrganSettings { percussion: false, ..s });
+    assert!(with > 0.001 && db(with / without).abs() < 0.01);
+    s.lower = [0.0; DRAWBARS];
+    let strike = |held: bool| {
+        let mut o = Organ::new(FS);
+        if held {
+            o.note_on(Part::Lower, 48, 1.0);
+        }
+        play(&mut o, &s, 1.0);
+        o.note_on(Part::Upper, 72, 1.0);
+        rms(&play(&mut o, &s, 0.1))
+    };
+    assert!(db(strike(true) / strike(false)).abs() < 0.3);
+}
+
+#[test]
+fn a_wheel_is_shared_by_both_manuals() {
+    let mut s = bars(&[(2, 8.0)]);
+    s.lower = s.drawbars;
+    let mut o = Organ::new(FS);
+    o.note_on(Part::Upper, 60, 1.0);
+    o.note_on(Part::Lower, 60, 1.0);
+    play(&mut o, &s, 0.1);
+    let more = db(rms(&play(&mut o, &s, 0.5)) / part_level(Part::Upper, 60, &s));
+    println!("the same key on both manuals: {more:.2} dB over one");
+    // Less than 6 dB: every contact loads its wheel twice.
+    assert!(more > 1.5 && more < 6.0, "{more}");
+}
+
+#[test]
+fn each_manual_goes_through_the_scanner_or_past_it() {
+    let hz = wheel_hz(wheel_of(36, 2));
+    // How far the level at the pitch itself falls: vibrato spreads it into sidebands.
+    let left = |part: Part, upper: bool, lower: bool| {
+        let mut s = OrganSettings { vibrato: 3, vibrato_upper: upper, vibrato_lower: lower, ..bars(&[(2, 8.0)]) };
+        s.lower = s.drawbars;
+        s.pedals = [0.0, 8.0];
+        let mut o = Organ::new(FS);
+        o.note_on(part, if part == Part::Pedals { 60 } else { 72 }, 1.0);
+        play(&mut o, &s, 0.2);
+        tone(&play(&mut o, &s, 1.0), hz)
+    };
+    for part in Part::ALL {
+        let (wet, dry) = (left(part, true, true), left(part, false, false));
+        assert!(db(wet / dry) < -1.0, "{part:?}: {:.2} dB", db(wet / dry));
+        let own = left(part, part == Part::Upper, part != Part::Upper);
+        let other = left(part, part != Part::Upper, part == Part::Upper);
+        assert!(db(own / wet).abs() < 0.01 && db(other / dry).abs() < 0.01, "{part:?} follows the wrong tablet");
+    }
+}
+
+#[test]
+fn the_pedals_two_drawbars_are_low_and_high() {
+    let s = |p| OrganSettings { pedals: p, ..pure() };
+    for note in [36u8, 48, 60] {
+        let at = |p, harmonic: usize| {
+            let mut o = Organ::new(FS);
+            o.note_on(Part::Pedals, note, 1.0);
+            play(&mut o, &s(p), 0.2);
+            db(tone(&play(&mut o, &s(p), 1.0), wheel_hz(usize::from(note) - 36 + harmonic)))
+        };
+        let low: Vec<f64> = [0, 12, 19, 24, 31, 36].map(|h| at([8.0, 0.0], h)).to_vec();
+        let high: Vec<f64> = [0, 12, 19, 24, 31, 36].map(|h| at([0.0, 8.0], h)).to_vec();
+        println!("pedal {note}: 16′ {low:.1?}, 8′ {high:.1?} dB at harmonics 1 2 3 4 6 8");
+        assert!(low[0] > low[1] && low[0] > low[4] + 9.0, "the 16′ is its fundamental first");
+        // The 8′ has no fundamental at all but what leaks (nothing here).
+        assert!(high[0] < high[1] - 60.0 && high[4] > low[4] + 12.0);
+    }
+    // Nothing past either end, and no holes in the board: it falls slowly towards the top.
+    let levels: Vec<f64> = (36..=60).map(|n| db(part_level(Part::Pedals, n, &s([8.0, 8.0])))).collect();
+    println!("both out, per pedal: {levels:.1?} dB rms; a manual's 888 at C3 {:.1}", db(part_level(Part::Upper, 48, &OrganSettings { leakage: 0.0, ..OrganSettings::default() })));
+    let (lo, hi) = levels.iter().fold((0.0f64, -200.0f64), |(l, h), v| (l.min(*v), h.max(*v)));
+    assert!(hi - lo < 7.0, "{lo:.1}…{hi:.1}");
+    assert!(part_level(Part::Pedals, 61, &s([8.0, 8.0])) < 1e-9 && part_level(Part::Pedals, 35, &s([8.0, 8.0])) < 1e-9);
+}
+
+#[test]
+fn the_whole_console_at_once_stays_cheap() {
+    let mut o = Organ::new(FS);
+    let s = OrganSettings { drawbars: [8.0; 9], lower: [8.0; 9], pedals: [8.0; 2], vibrato: 6, vibrato_lower: false, percussion: true, ..OrganSettings::default() };
+    for n in [60, 64, 67, 70, 72] {
+        o.note_on(Part::Upper, n, 0.8);
+        o.note_on(Part::Lower, n - 12, 0.8);
+    }
+    o.note_on(Part::Pedals, 36, 0.8);
+    let start = std::time::Instant::now();
+    let x = play(&mut o, &s, 4.0);
+    println!("11 keys on three keyboards: peak {:.1} dBFS, {:.2} % of a core", db(x.iter().fold(0.0f32, |m, v| m.max(v.abs())).into()), start.elapsed().as_secs_f64() / 4.0 * 100.0);
+    assert!(x.iter().all(|v| v.is_finite()));
 }

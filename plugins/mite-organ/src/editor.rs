@@ -1,16 +1,17 @@
 //! The Mite Organ editor (docs/design/organ-brief.md §2), in 1280×760 design units.
 //!
 //! Across the top the 91 wheels, each as bright and tall as it sounds, and under them at the same
-//! scale the manual, so every key stands under the wheel of its own pitch (it can be played with
-//! the pointer). Below, left, the nine drawbars, pulled down for more as on the organ; right, the
-//! vibrato, the percussion, and the dials for click, leakage and swell.
+//! scale the two manuals and the pedals, so every key stands under the wheel of its own pitch (they
+//! can be played with the pointer), with each manual's twelve preset keys at its left. Below, left,
+//! the drawbars, pulled down for more as on the organ: the upper manual's, the pedals', the
+//! lower's; right, the vibrato, the percussion, the speaker and the dials.
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Instant;
 
 use mite_core::ParamSpec;
-use mite_dsp::organ::{wheel_hz, OrganSettings, DRAWBARS, FIRST_NOTE, FIRST_WHEEL_NOTE, LAST_NOTE, WHEELS};
+use mite_dsp::organ::{wheel_hz, OrganSettings, Part, DRAWBARS, FIRST_NOTE, FIRST_WHEEL_NOTE, WHEELS};
 use mite_dsp::speaker::SpeakerSettings;
 use mite_dsp::pitch::note_of;
 use mite_ui::kurbo::{Affine, Cap, Line, Point, Rect, RoundedRect, Stroke};
@@ -22,6 +23,7 @@ use mite_ui::widgets::gauge::Readout;
 use mite_ui::widgets::{Footer, FooterDial, Help, Knob, KnobKind};
 use mite_ui::{write_if_changed, Align, DrawCx, MouseButton, ParamHost, RecordingHost, TextStyle, UiEvent, View};
 
+use crate::console::{bars, preset_of, registration, ALL_BARS, FIRST_PRESET};
 use crate::dsp::Output;
 use crate::params::*;
 use crate::presets::{preset_ids, FACTORY, PLUGIN};
@@ -38,9 +40,15 @@ const FOOTER_TOP: f64 = HELP_TOP + 28.0;
 /// Where the meter's column begins.
 const MAIN_X1: f64 = 1180.0;
 
-const WHEELS_AT: Rect = Rect::new(0.0, HEADER, MAIN_X1, HEADER + 178.0);
-const MANUAL: Rect = Rect::new(0.0, WHEELS_AT.y1, MAIN_X1, WHEELS_AT.y1 + 82.0);
-/// The wheels' and the manual's one scale: a semitone each.
+const WHEELS_AT: Rect = Rect::new(0.0, HEADER, MAIN_X1, HEADER + 112.0);
+/// The upper manual, the lower, the pedals (`Part`).
+const KEYBOARDS: [Rect; 3] = [
+    Rect::new(0.0, WHEELS_AT.y1, MAIN_X1, WHEELS_AT.y1 + 62.0),
+    Rect::new(0.0, WHEELS_AT.y1 + 62.0, MAIN_X1, WHEELS_AT.y1 + 124.0),
+    Rect::new(0.0, WHEELS_AT.y1 + 124.0, MAIN_X1, WHEELS_AT.y1 + 168.0),
+];
+const PARTS: [&str; 3] = ["UPPER", "LOWER", "PEDALS"];
+/// The wheels' and the keyboards' one scale: a semitone each.
 const SCALE_X0: f64 = 24.0;
 const SEMITONE: f64 = (MAIN_X1 - 2.0 * SCALE_X0) / WHEELS as f64;
 /// The loudest level a wheel shows (dB over the median key's full 8′: the low keys' 2⅔′ comes
@@ -48,24 +56,26 @@ const SEMITONE: f64 = (MAIN_X1 - 2.0 * SCALE_X0) / WHEELS as f64;
 const WHEEL_TOP: f32 = 10.0;
 const WHEEL_RANGE: f32 = 48.0;
 
-const LOWER: f64 = MANUAL.y1 + 12.0;
-const BAR_PANEL: Rect = Rect::new(12.0, LOWER, 660.0, HELP_TOP - 8.0);
-const BAR_X0: f64 = BAR_PANEL.x0 + 21.0;
-const BAR_STEP: f64 = 69.0;
-const BAR_W: f64 = 54.0;
+const LOWER: f64 = KEYBOARDS[2].y1 + 10.0;
+const BAR_PANEL: Rect = Rect::new(12.0, LOWER, 760.0, HELP_TOP - 8.0);
+const BAR_STEP: f64 = 35.0;
+const BAR_W: f64 = 31.0;
+/// Where each keyboard's drawbars begin: the pedals' stand between the manuals', as on the console.
+const BAR_X0: [f64; 3] = [BAR_PANEL.x0 + 12.0, BAR_PANEL.x0 + 12.0 + 11.0 * BAR_STEP + 26.0, BAR_PANEL.x0 + 12.0 + 9.0 * BAR_STEP + 13.0];
 /// The housing's edge the shafts come out of, and what one number is worth.
 const SLOT: f64 = BAR_PANEL.y0 + 26.0;
-const NOTCH: f64 = 30.0;
+const NOTCH: f64 = 30.5;
 const HANDLE_H: f64 = 40.0;
 
 const GROUPS: [(&str, &str, Rect); 4] = [
-    ("VIBRATO", "the scanner: V sweeps the pitch, C mixes that with the dry sound into a chorus", Rect::new(672.0, LOWER, 1168.0, LOWER + 70.0)),
-    ("PERCUSSION", "a decaying harmonic on the first key of a phrase; it strikes again once every key is up", Rect::new(672.0, LOWER + 78.0, 1168.0, LOWER + 148.0)),
-    ("ROTATING SPEAKER", "a turning horn and drum in a box, two microphones beside it", Rect::new(672.0, LOWER + 156.0, 1168.0, LOWER + 226.0)),
-    ("TONE", "the tubes, the organ's wear, and the player's foot", Rect::new(672.0, LOWER + 234.0, 1168.0, HELP_TOP - 8.0)),
+    ("VIBRATO", "the scanner: V sweeps the pitch, C mixes that with the dry sound into a chorus", Rect::new(772.0, LOWER, 1168.0, LOWER + 65.0)),
+    ("PERCUSSION", "a decaying harmonic on the upper manual's first key of a phrase; it strikes again once every key there is up", Rect::new(772.0, LOWER + 73.0, 1168.0, LOWER + 138.0)),
+    ("ROTATING SPEAKER", "a turning horn and drum in a box, two microphones beside it", Rect::new(772.0, LOWER + 146.0, 1168.0, LOWER + 211.0)),
+    ("TONE", "the tubes, the organ's wear, and the player's foot", Rect::new(772.0, LOWER + 219.0, 1168.0, HELP_TOP - 8.0)),
 ];
 const DIAL_D: f64 = 52.0;
-const PILL_H: f64 = 28.0;
+const PILL_H: f64 = 26.0;
+const TABLET: (f64, f64) = (58.0, 18.0);
 
 const WELL_X: f64 = 1218.0;
 const METER_TOP: f64 = HEADER + 20.0;
@@ -73,8 +83,9 @@ const METER_BOTTOM: f64 = HEADER + 578.0;
 const METER_RANGE: f64 = 60.0;
 const SILENT: f32 = -150.0;
 
-/// What the drawbars are engraved with (the font has no primes or thirds), and what each is.
-const FEET: [&str; DRAWBARS] = ["16'", "5 1/3'", "8'", "4'", "2 2/3'", "2'", "1 3/5'", "1 1/3'", "1'"];
+/// What the drawbars are engraved with, in one line or two (the font has no primes or thirds), and
+/// what each is.
+const FEET: [(&str, &str); DRAWBARS] = [("16'", ""), ("5", "1/3'"), ("8'", ""), ("4'", ""), ("2", "2/3'"), ("2'", ""), ("1", "3/5'"), ("1", "1/3'"), ("1'", "")];
 const FEET_ARE: [&str; DRAWBARS] = [
     "an octave under the key",
     "a fifth over the key",
@@ -84,7 +95,7 @@ const FEET_ARE: [&str; DRAWBARS] = [
     "two octaves over the key",
     "two octaves and a third over the key",
     "two octaves and a fifth over the key",
-    "three octaves over the key; silent while percussion is on, as its contacts trigger it",
+    "three octaves over the key",
 ];
 const NOTES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 
@@ -92,6 +103,7 @@ const NOTES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A",
 const IVORY: Color = Color::from_rgba8(0xD8, 0xDA, 0xDD, 0xFF);
 const EBONY: Color = Color::from_rgba8(0x1B, 0x1E, 0x24, 0xFF);
 const WALNUT: Color = Color::from_rgba8(0x7C, 0x4A, 0x20, 0xFF);
+const MAPLE: Color = Color::from_rgba8(0xB9, 0x92, 0x62, 0xFF);
 
 fn is_black(note: usize) -> bool {
     matches!(note % 12, 1 | 3 | 6 | 8 | 10)
@@ -106,21 +118,52 @@ fn note_name(n: usize) -> String {
     format!("{}{}", NOTES[n % 12], n as i32 / 12 - 1)
 }
 
-/// A key as drawn: the white ones reach to the middle of the black ones beside them.
-fn key_rect(n: usize) -> Rect {
-    let (first, last) = (usize::from(FIRST_NOTE), usize::from(LAST_NOTE));
-    let half = SEMITONE / 2.0;
-    if is_black(n) {
-        return Rect::new(note_x(n), MANUAL.y0 + 4.0, note_x(n + 1), MANUAL.y0 + 50.0);
-    }
-    let left = if n > first && is_black(n - 1) { half } else { 0.0 };
-    let right = if n < last && is_black(n + 1) { half } else { 0.0 };
-    Rect::new(note_x(n) - left, MANUAL.y0 + 4.0, note_x(n + 1) + right, MANUAL.y1 - 4.0)
+/// The notes of `part` as drawn: its keys, after its preset keys.
+fn notes_of(part: Part) -> std::ops::Range<usize> {
+    let first = usize::from(if part == Part::Pedals { FIRST_NOTE } else { FIRST_PRESET });
+    first..usize::from(FIRST_NOTE) + part.keys()
 }
 
-fn key_at(p: Point) -> Option<usize> {
-    let notes = usize::from(FIRST_NOTE)..=usize::from(LAST_NOTE);
-    notes.clone().filter(|n| is_black(*n)).chain(notes.filter(|n| !is_black(*n))).find(|&n| key_rect(n).contains(p))
+/// A key as drawn: the white ones reach to the middle of the black ones beside them. The preset
+/// keys stand a little apart.
+fn key_rect(part: Part, n: usize) -> Rect {
+    let (r, notes, half) = (KEYBOARDS[part as usize], notes_of(part), SEMITONE / 2.0);
+    let preset = usize::from(FIRST_NOTE) > n;
+    let end = if preset { usize::from(FIRST_NOTE) } else { notes.end };
+    let shift = if preset { -4.0 } else { 0.0 };
+    if is_black(n) {
+        return Rect::new(note_x(n) + shift, r.y0 + 3.0, note_x(n + 1) + shift, r.y0 + 3.0 + 0.6 * (r.height() - 6.0));
+    }
+    let left = if n > notes.start && is_black(n - 1) { half } else { 0.0 };
+    let right = if n + 1 < end && is_black(n + 1) { half } else { 0.0 };
+    Rect::new(note_x(n) - left + shift, r.y0 + 3.0, note_x(n + 1) + right + shift, r.y1 - 3.0)
+}
+
+fn key_at(p: Point) -> Option<(Part, usize)> {
+    let part = Part::ALL.into_iter().find(|k| KEYBOARDS[*k as usize].contains(p))?;
+    let notes = notes_of(part);
+    notes.clone().filter(|n| is_black(*n)).chain(notes.filter(|n| !is_black(*n))).find(|&n| key_rect(part, n).contains(p)).map(|n| (part, n))
+}
+
+fn bar_part(i: usize) -> Part {
+    Part::ALL.into_iter().find(|p| bars(*p).contains(&i)).unwrap_or(Part::Pedals)
+}
+
+/// What drawbar `i` is of its manual's nine (the pedals' two are its 16′ and 8′).
+fn footage(i: usize) -> usize {
+    let k = i - bars(bar_part(i)).start;
+    if bar_part(i) == Part::Pedals { 2 * k } else { k }
+}
+
+fn feet(i: usize) -> String {
+    let (a, b) = FEET[footage(i)];
+    if b.is_empty() { a.to_owned() } else { format!("{a} {b}") }
+}
+
+/// A registration as organists write it: 00 5320 000.
+fn written(r: &[f32; DRAWBARS]) -> String {
+    let d = |k: std::ops::Range<usize>| r[k].iter().map(|v| format!("{v:.0}")).collect::<String>();
+    format!("{} {} {}", d(0..2), d(2..6), d(6..9))
 }
 
 /// A stand-in host holding every Mite Organ parameter at its default (tests, preview, tools).
@@ -177,6 +220,8 @@ pub fn output(host: &dyn ParamHost) -> Output {
 pub enum Pill {
     /// Off, V1–V3, C1–C3.
     Vibrato(usize),
+    /// The scanner takes the upper manual (0), the lower and the pedals (1).
+    Scanned(usize),
     Percussion,
     /// 0: 2nd, 1: 3rd.
     Harmonic(usize),
@@ -186,7 +231,9 @@ pub enum Pill {
     Speaker(usize),
 }
 
-const PILLS: [(Pill, &str); 16] = [
+const PILLS: [(Pill, &str); 18] = [
+    (Pill::Scanned(0), "UPPER"),
+    (Pill::Scanned(1), "LOWER"),
     (Pill::Vibrato(0), "OFF"),
     (Pill::Vibrato(1), "V1"),
     (Pill::Vibrato(2), "V2"),
@@ -209,7 +256,9 @@ const PILLS: [(Pill, &str); 16] = [
 enum Hot {
     Bar(usize),
     Pill(Pill),
-    Key(usize),
+    Key(Part, usize),
+    /// A preset key, 0 (C) to 11 (B).
+    Preset(Part, usize),
 }
 
 enum Drag {
@@ -218,12 +267,14 @@ enum Drag {
     Keys(Finger),
 }
 
-/// The pointer on the manual. However it goes (the button, the window), the key comes up.
+/// The pointer on the keys. However it goes (the button, the window), the key comes up.
 struct Finger(Arc<OrganShared>);
 
 impl Finger {
-    fn on(&self, note: Option<usize>) {
-        self.0.pointer_key.store(note.unwrap_or(0) as u32, Ordering::Relaxed);
+    fn on(&self, key: Option<(Part, usize)>) {
+        // Sliding over a preset key presses nothing.
+        let key = key.filter(|(part, n)| preset_of(*part, *n as u8).is_none());
+        self.0.pointer_key.store(key.map_or(0, |(part, n)| part as u32 * 128 + n as u32), Ordering::Relaxed);
     }
 }
 
@@ -243,7 +294,9 @@ pub struct OrganView {
     drag: Option<Drag>,
     /// What is drawn: each wheel (0…1 of its range), the keys down, the meter (dBFS).
     wheels: [f32; WHEELS],
-    keys: u64,
+    keys: [u64; 3],
+    /// Where a controller or a preset key put each drawbar.
+    moved: [Option<f32>; ALL_BARS],
     pedal: f32,
     level: f32,
     readout: Readout,
@@ -258,7 +311,7 @@ impl OrganView {
         let knobs = dials
             .into_iter()
             .enumerate()
-            .map(|(i, (spec, label))| Knob::new(spec, label, KnobKind::Unipolar, Point::new(tone.x0 + tone.width() * (i as f64 + 0.5) / 4.0, tone.center().y - 4.0), DIAL_D))
+            .map(|(i, (spec, label))| Knob::new(spec, label, KnobKind::Unipolar, Point::new(tone.x0 + tone.width() * (i as f64 + 0.5) / 4.0, tone.center().y + 1.0), DIAL_D))
             .collect();
         Self {
             session: Session::new(SessionConfig { plugin: PLUGIN, factory: FACTORY, sound_ids: preset_ids(), snapshot_ids: preset_ids() }, shared.snapshots.clone(), shared.preset.clone()),
@@ -268,7 +321,8 @@ impl OrganView {
             hot: None,
             drag: None,
             wheels: [0.0; WHEELS],
-            keys: 0,
+            keys: [0; 3],
+            moved: [None; ALL_BARS],
             pedal: 1.0,
             level: SILENT,
             readout: Readout::new(SILENT, -90.0),
@@ -285,40 +339,82 @@ impl OrganView {
 
     /// The handle of drawbar `i`, `v` notches out.
     pub fn handle(i: usize, v: f32) -> Rect {
-        let x = BAR_X0 + i as f64 * BAR_STEP;
+        let part = bar_part(i);
+        let x = BAR_X0[part as usize] + (i - bars(part).start) as f64 * BAR_STEP;
         let y = SLOT + f64::from(v) * NOTCH;
         Rect::new(x, y, x + BAR_W, y + HANDLE_H)
     }
 
+    /// Where drawbar `i` stands: where a controller put it, or its parameter.
+    fn drawn(&self, host: &dyn ParamHost, i: usize) -> f32 {
+        self.moved[i].unwrap_or_else(|| plain(host, BARS[i].id)).clamp(0.0, 8.0)
+    }
+
+    /// Pulls drawbar `i` to `v`, whoever had it. (The engine sees a parameter that moves; one that
+    /// stands there already has to be handed back.)
+    fn pull(&mut self, host: &dyn ParamHost, i: usize, v: f32) {
+        let to = host.normalize(BARS[i].id, v);
+        if to == host.normalized(BARS[i].id) {
+            self.shared.released.fetch_or(1 << i, Ordering::Relaxed);
+        } else if matches!(self.drag, Some(Drag::Bar(..))) {
+            host.set_normalized(BARS[i].id, to);
+        } else {
+            write_if_changed(host, BARS[i].id, to);
+        }
+        self.moved[i] = None;
+    }
+
     /// Where drawbar `i` can be taken: its whole length.
-    fn bar_hit(host: &dyn ParamHost, i: usize) -> Rect {
-        let h = Self::handle(i, plain(host, BARS[i].id));
+    fn bar_hit(&self, host: &dyn ParamHost, i: usize) -> Rect {
+        let h = Self::handle(i, self.drawn(host, i));
         Rect::new(h.x0, SLOT, h.x1, h.y1)
     }
 
-    pub fn key(note: usize) -> Rect {
-        key_rect(note)
+    pub fn key(part: Part, note: usize) -> Rect {
+        key_rect(part, note)
+    }
+
+    /// Whether the drawbars of `part` stand as its preset key `key` sets them.
+    fn is_set(&self, host: &dyn ParamHost, part: Part, key: usize) -> bool {
+        registration(part, key).is_some_and(|r| bars(part).zip(r).all(|(i, v)| (self.drawn(host, i) - v).abs() < 0.01))
+    }
+
+    fn preset(&mut self, host: &dyn ParamHost, part: Part, key: usize) {
+        match registration(part, key) {
+            Some(r) => bars(part).zip(r).for_each(|(i, v)| self.pull(host, i, v)),
+            None => {
+                self.shared.released.fetch_or(bars(part).fold(0, |m, i| m | 1 << i), Ordering::Relaxed);
+                bars(part).for_each(|i| self.moved[i] = None);
+            }
+        }
     }
 
     pub fn pill(pill: Pill) -> Rect {
-        let at = |group: usize, i: usize, w: f64, gap: f64| {
-            let g = GROUPS[group].2;
-            let x = g.x0 + 14.0 + i as f64 * (w + gap);
-            Rect::new(x, g.y0 + 32.0, x + w, g.y0 + 32.0 + PILL_H)
+        let at = |group: usize, i: usize, of: usize| {
+            let (g, gap) = (GROUPS[group].2, 6.0);
+            let w = (g.width() - 24.0 - gap * (of - 1) as f64) / of as f64;
+            let x = g.x0 + 12.0 + i as f64 * (w + gap);
+            Rect::new(x, g.y0 + 31.0, x + w, g.y0 + 31.0 + PILL_H)
         };
         match pill {
-            Pill::Vibrato(i) => at(0, i, 60.0, 8.0),
-            Pill::Percussion => at(1, 0, 87.0, 8.0),
-            Pill::Harmonic(i) => at(1, 1 + i, 87.0, 8.0),
-            Pill::Soft => at(1, 3, 87.0, 8.0),
-            Pill::Fast => at(1, 4, 87.0, 8.0),
-            Pill::Speaker(i) => at(2, i, 111.0, 8.0),
+            Pill::Vibrato(i) => at(0, i, 7),
+            Pill::Scanned(i) => {
+                let g = GROUPS[0].2;
+                let x = g.x1 - 12.0 - (2 - i) as f64 * TABLET.0 - (1 - i) as f64 * 6.0;
+                Rect::new(x, g.y0 + 7.0, x + TABLET.0, g.y0 + 7.0 + TABLET.1)
+            }
+            Pill::Percussion => at(1, 0, 5),
+            Pill::Harmonic(i) => at(1, 1 + i, 5),
+            Pill::Soft => at(1, 3, 5),
+            Pill::Fast => at(1, 4, 5),
+            Pill::Speaker(i) => at(2, i, 4),
         }
     }
 
     fn is_on(host: &dyn ParamHost, pill: Pill) -> bool {
         match pill {
             Pill::Vibrato(i) => plain(host, VIBRATO.id).round() as usize == i,
+            Pill::Scanned(i) => plain(host, [VIBRATO_UPPER, VIBRATO_LOWER][i].id) >= 0.5,
             Pill::Percussion => plain(host, PERCUSSION.id) >= 0.5,
             Pill::Harmonic(i) => plain(host, HARMONIC.id).round() as usize == i,
             Pill::Soft => plain(host, SOFT.id) >= 0.5,
@@ -332,6 +428,7 @@ impl OrganView {
             Pill::Vibrato(i) => (VIBRATO.id, i as f32),
             Pill::Harmonic(i) => (HARMONIC.id, i as f32),
             Pill::Speaker(i) => (SPEAKER.id, i as f32),
+            Pill::Scanned(i) => ([VIBRATO_UPPER, VIBRATO_LOWER][i].id, f32::from(u8::from(!Self::is_on(host, pill)))),
             Pill::Percussion => (PERCUSSION.id, f32::from(u8::from(!Self::is_on(host, pill)))),
             Pill::Soft => (SOFT.id, f32::from(u8::from(!Self::is_on(host, pill)))),
             Pill::Fast => (FAST.id, f32::from(u8::from(!Self::is_on(host, pill)))),
@@ -339,10 +436,10 @@ impl OrganView {
         write_if_changed(host, id, host.normalize(id, v));
     }
 
-    fn play(&mut self, note: usize) {
+    fn play(&mut self, part: Part, note: usize) {
         self.drag = None;
         let finger = Finger(self.shared.clone());
-        finger.on(Some(note));
+        finger.on(Some((part, note)));
         self.drag = Some(Drag::Keys(finger));
     }
 
@@ -360,7 +457,7 @@ impl OrganView {
     fn draw_wheels(&self, cx: &mut DrawCx<'_>) {
         let theme = cx.theme;
         cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.well, None, &WHEELS_AT);
-        let (top, floor) = (WHEELS_AT.y0 + 26.0, WHEELS_AT.y1 - 6.0);
+        let (top, floor) = (WHEELS_AT.y0 + 24.0, WHEELS_AT.y1 - 5.0);
         for (w, &v) in self.wheels.iter().enumerate() {
             let n = FIRST_WHEEL_NOTE + w;
             let x = note_x(n);
@@ -381,54 +478,75 @@ impl OrganView {
         }
     }
 
-    fn draw_manual(&self, cx: &mut DrawCx<'_>) {
+    fn draw_keys(&self, cx: &mut DrawCx<'_>) {
         let theme = cx.theme;
-        cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.window, None, &MANUAL);
-        for black in [false, true] {
-            for n in (usize::from(FIRST_NOTE)..=usize::from(LAST_NOTE)).filter(|n| is_black(*n) == black) {
-                let r = key_rect(n);
-                let r = if black { RoundedRect::new(r.x0 + 0.5, r.y0, r.x1 - 0.5, r.y1, 2.0) } else { RoundedRect::new(r.x0 + 0.6, r.y0, r.x1 - 0.6, r.y1, 3.0) };
-                let down = self.keys >> (n - usize::from(FIRST_NOTE)) & 1 == 1;
-                let ink = if down {
-                    theme.accent
-                } else if black {
-                    EBONY
-                } else {
-                    IVORY
-                };
-                cx.scene.fill(Fill::NonZero, Affine::IDENTITY, ink, None, &r);
-                if self.hot == Some(Hot::Key(n)) && !down {
-                    cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.accent.multiply_alpha(0.35), None, &r);
-                }
-                if black {
-                    cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, theme.window, None, &r);
+        for part in Part::ALL {
+            let board = KEYBOARDS[part as usize];
+            cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.window, None, &board);
+            for black in [false, true] {
+                for n in notes_of(part).filter(|n| is_black(*n) == black) {
+                    let r = key_rect(part, n);
+                    let r = if black { RoundedRect::new(r.x0 + 0.5, r.y0, r.x1 - 0.5, r.y1, 2.0) } else { RoundedRect::new(r.x0 + 0.6, r.y0, r.x1 - 0.6, r.y1, 3.0) };
+                    let preset = preset_of(part, n as u8);
+                    let lit = match preset {
+                        Some(k) => self.is_set(cx.host, part, k),
+                        None => self.keys[part as usize] >> (n - usize::from(FIRST_NOTE)) & 1 == 1,
+                    };
+                    // The preset keys are the playing keys with their colours swapped.
+                    let ink = match (lit, black != preset.is_some()) {
+                        (true, _) => theme.accent,
+                        (_, true) => EBONY,
+                        _ if part == Part::Pedals => MAPLE,
+                        _ => IVORY,
+                    };
+                    cx.scene.fill(Fill::NonZero, Affine::IDENTITY, ink, None, &r);
+                    let hot = match preset {
+                        Some(k) => Hot::Preset(part, k),
+                        None => Hot::Key(part, n),
+                    };
+                    if self.hot == Some(hot) && !lit {
+                        cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.accent.multiply_alpha(0.35), None, &r);
+                    }
+                    if black || preset.is_some() {
+                        cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, if preset.is_some() { theme.control_border } else { theme.window }, None, &r);
+                    }
                 }
             }
+            let x = note_x(notes_of(Part::Upper).end) + 14.0;
+            cx.text.draw(cx.scene, PARTS[part as usize], x, board.center().y - 13.0, TextStyle::LABEL.sized(9.0), theme.text_mid, Align::Left);
+            cx.text.draw(cx.scene, &format!("MIDI CHANNEL {}", part as usize + 1), x, board.center().y + 2.0, TextStyle::LABEL.sized(9.0), theme.text_lo, Align::Left);
         }
     }
 
     fn draw_bars(&self, cx: &mut DrawCx<'_>) {
         let theme = cx.theme;
         panel(cx.scene, RoundedRect::from_rect(BAR_PANEL, 10.0), theme.well, theme.well_border);
-        cx.text.draw(cx.scene, "DRAWBARS", BAR_PANEL.x0 + 12.0, BAR_PANEL.y0 + 8.0, TextStyle::LABEL.sized(9.0), theme.text_mid, Align::Left);
+        for (name, x) in PARTS.iter().zip(BAR_X0) {
+            cx.text.draw(cx.scene, name, x, BAR_PANEL.y0 + 8.0, TextStyle::LABEL.sized(9.0), theme.text_mid, Align::Left);
+        }
         // A line across at every number, so a registration reads as a shape.
         for k in 0..=8 {
             let y = SLOT + f64::from(k) * NOTCH + HANDLE_H;
-            cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, theme.grid_minor, None, &Line::new((BAR_PANEL.x0 + 10.0, y), (BAR_PANEL.x1 - 10.0, y)));
+            for part in Part::ALL {
+                let x = BAR_X0[part as usize];
+                let end = x + bars(part).len() as f64 * BAR_STEP - (BAR_STEP - BAR_W);
+                cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, theme.grid_minor, None, &Line::new((x, y), (end, y)));
+            }
         }
         let muted = Self::is_on(cx.host, Pill::Percussion);
-        for i in 0..DRAWBARS {
-            let v = plain(cx.host, BARS[i].id).clamp(0.0, 8.0);
+        for i in 0..ALL_BARS {
+            let v = self.drawn(cx.host, i);
             let h = Self::handle(i, v);
             let hot = self.hot == Some(Hot::Bar(i)) || matches!(self.drag, Some(Drag::Bar(b, ..)) if b == i);
             let alpha = if muted && i == DRAWBARS - 1 { 0.35 } else { 1.0 };
-            let (ink, text) = match i {
+            let (ink, text) = match footage(i) {
+                _ if bar_part(i) == Part::Pedals => (WALNUT, IVORY),
                 0 | 1 => (WALNUT, IVORY),
                 2 | 3 | 5 | 8 => (IVORY, EBONY),
                 _ => (EBONY, IVORY),
             };
             // The shaft, engraved: the number at the housing's edge is how far it is out.
-            let shaft = Rect::new(h.x0 + 13.0, SLOT, h.x1 - 13.0, h.y0 + 4.0);
+            let shaft = Rect::new(h.x0 + 6.0, SLOT, h.x1 - 6.0, h.y0 + 4.0);
             cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.control, None, &shaft);
             cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, theme.control_border, None, &shaft);
             for k in 1..=8u8 {
@@ -438,7 +556,7 @@ impl OrganView {
                     cx.text.draw(cx.scene, &k.to_string(), h.center().x, y + 8.0, TextStyle { tabular: true, ..TextStyle::BODY.sized(if now { 14.0 } else { 11.0 }).weighted(700.0) }, if now { theme.text_hi } else { theme.text_lo }.multiply_alpha(alpha), Align::Center);
                 }
             }
-            let r = RoundedRect::from_rect(h, 7.0);
+            let r = RoundedRect::from_rect(h, 6.0);
             // A muted one is dimmed over the panel, not over its own shaft.
             cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.well, None, &r);
             cx.scene.fill(Fill::NonZero, Affine::IDENTITY, ink.multiply_alpha(alpha), None, &r);
@@ -447,7 +565,14 @@ impl OrganView {
             } else {
                 cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, theme.control_border, None, &r);
             }
-            cx.text.draw(cx.scene, FEET[i], h.center().x, h.center().y - 7.5, TextStyle::BODY.sized(13.0).weighted(700.0), text.multiply_alpha(alpha), Align::Center);
+            let (whole, part) = FEET[footage(i)];
+            let style = TextStyle::BODY.sized(12.0).weighted(700.0);
+            if part.is_empty() {
+                cx.text.draw(cx.scene, whole, h.center().x, h.center().y - 7.0, style, text.multiply_alpha(alpha), Align::Center);
+            } else {
+                cx.text.draw(cx.scene, whole, h.center().x, h.center().y - 14.0, style, text.multiply_alpha(alpha), Align::Center);
+                cx.text.draw(cx.scene, part, h.center().x, h.center().y + 1.0, TextStyle::BODY.sized(10.5).weighted(700.0), text.multiply_alpha(alpha), Align::Center);
+            }
         }
     }
 
@@ -458,11 +583,17 @@ impl OrganView {
             cx.text.draw(cx.scene, name, rect.x0 + 12.0, rect.y0 + 9.0, TextStyle::LABEL.sized(9.0), theme.text_mid, Align::Left);
         }
         let percussion = Self::is_on(cx.host, Pill::Percussion);
+        let vibrato = !Self::is_on(cx.host, Pill::Vibrato(0));
         for (pill, text) in PILLS {
             let on = Self::is_on(cx.host, pill);
-            let live = percussion || matches!(pill, Pill::Vibrato(_) | Pill::Percussion | Pill::Speaker(_));
+            let live = match pill {
+                Pill::Vibrato(_) | Pill::Percussion | Pill::Speaker(_) => true,
+                Pill::Scanned(_) => vibrato,
+                _ => percussion,
+            };
             let hot = self.hot == Some(Hot::Pill(pill));
-            let r = RoundedRect::from_rect(Self::pill(pill), PILL_H / 2.0);
+            let r = Self::pill(pill);
+            let r = RoundedRect::from_rect(r, r.height() / 2.0);
             let ink = theme.accent;
             cx.scene.fill(Fill::NonZero, Affine::IDENTITY, if on { ink.multiply_alpha(if live { 0.2 } else { 0.08 }) } else { theme.display }, None, &r);
             if on && live {
@@ -494,26 +625,45 @@ impl OrganView {
 
     // ---- help -------------------------------------------------------------------------------
 
-    fn bar_help(host: &dyn ParamHost, i: usize) -> Help {
+    fn bar_help(&self, host: &dyn ParamHost, i: usize) -> Help {
+        let part = bar_part(i);
+        let what = match (part, footage(i)) {
+            (Part::Pedals, 0) => "the low half of the pedals: the note an octave down and its third harmonic",
+            (Part::Pedals, _) => "the high half of the pedals: the note itself and what lies over it",
+            (_, k) => FEET_ARE[k],
+        };
+        let silent = if i == DRAWBARS - 1 { "; silent while percussion is on, as its contacts trigger it" } else { "" };
+        let who = if self.moved[i].is_some() { " A controller or a preset key has it now." } else { "" };
         Help::default()
-            .text(format!("Drawbar {} · ", FEET[i]))
-            .slot(BARS[i].format(plain(host, BARS[i].id)), "8.0")
-            .text(format!(" — {}. Pull it down for more, 3 dB a number; Shift stops between them; double-click puts it back.", FEET_ARE[i]))
+            .text(format!("{} drawbar {} · ", ["Upper", "Lower", "Pedal"][part as usize], feet(i)))
+            .slot(BARS[i].format(self.drawn(host, i)), "8.0")
+            .text(format!(" — {what}{silent}. Pull it down for more, 3 dB a number; Shift stops between them; double-click puts it back.{who}"))
     }
 
     fn help_text(&self, host: &dyn ParamHost) -> Help {
         if let Some(Drag::Bar(i, ..)) = self.drag {
-            return Self::bar_help(host, i);
+            return self.bar_help(host, i);
         }
         match self.hot {
-            Some(Hot::Bar(i)) => return Self::bar_help(host, i),
-            Some(Hot::Key(n)) => return Help::default().text(format!("{} (MIDI {n}) — click to play it, drag to slide over the keys", note_name(n))),
+            Some(Hot::Bar(i)) => return self.bar_help(host, i),
+            Some(Hot::Preset(part, k)) => {
+                let what = match registration(part, k) {
+                    None => "back to this manual's own drawbars, after a preset key or a controller moved them".to_owned(),
+                    Some(_) if k == 0 => "cancel: every drawbar in, the manual is silent".to_owned(),
+                    Some(r) => format!("sets the drawbars to {}, as the factory wired it", written(&r)),
+                };
+                let n = usize::from(FIRST_PRESET) + k;
+                return Help::default().text(format!("Preset key {} (MIDI {n}) — {what}", NOTES[k]));
+            }
+            Some(Hot::Key(_, n)) => return Help::default().text(format!("{} (MIDI {n}) — click to play it, drag to slide over the keys", note_name(n))),
             Some(Hot::Pill(p)) => {
                 return Help::default().text(match p {
                     Pill::Vibrato(0) => "Off — the wheels go past the scanner".to_owned(),
                     Pill::Vibrato(i @ 1..=3) => format!("Vibrato {i} — the pitch sways 6.9 times a second{}", ["", ", a little", ", more", ", the most"][i]),
                     Pill::Vibrato(i) => format!("Chorus {} — vibrato {} mixed with the dry sound: it shimmers", i - 3, i - 3),
-                    Pill::Percussion => "Percussion — a decaying harmonic when a key goes down with no other held. It silences the 1' drawbar.".to_owned(),
+                    Pill::Scanned(0) => "Upper — the upper manual goes through the scanner; without it, past it, dry".to_owned(),
+                    Pill::Scanned(_) => "Lower — the lower manual and the pedals go through the scanner; without it, past it, dry".to_owned(),
+                    Pill::Percussion => "Percussion — a decaying harmonic when a key of the upper manual goes down with no other held. It silences its 1' drawbar.".to_owned(),
                     Pill::Harmonic(0) => "2nd harmonic — an octave over the key".to_owned(),
                     Pill::Harmonic(_) => "3rd harmonic — an octave and a fifth over the key".to_owned(),
                     Pill::Soft => "Soft — half the percussion; without it, it is louder and the drawbars step back 6 dB".to_owned(),
@@ -555,7 +705,7 @@ impl OrganView {
                 return Help::default().text(format!("Wheel {} of 91 · {} · {hz:.1} Hz, {cents:+.1} cents from equal temperament: its gears decide", w + 1, note_name(FIRST_WHEEL_NOTE + w)));
             }
         }
-        Help::default().text("Play it from a track or on the keys here. Every key connects nine wheels, one per drawbar; pull a drawbar down to hear more of its wheel.")
+        Help::default().text("Play it from a track (channel 1 the upper manual, 2 the lower, 3 the pedals) or on the keys here. Pull a drawbar down to hear more of its wheel.")
     }
 
     // ---- events -----------------------------------------------------------------------------
@@ -564,14 +714,14 @@ impl OrganView {
         self.drag.is_some() || self.knobs.iter().any(Knob::is_dragging) || self.footer.busy()
     }
 
-    fn hot_at(host: &dyn ParamHost, p: Point) -> Option<Hot> {
-        if let Some(n) = key_at(p) {
-            return Some(Hot::Key(n));
+    fn hot_at(&self, host: &dyn ParamHost, p: Point) -> Option<Hot> {
+        if let Some((part, n)) = key_at(p) {
+            return Some(preset_of(part, n as u8).map_or(Hot::Key(part, n), |k| Hot::Preset(part, k)));
         }
         if let Some((pill, _)) = PILLS.iter().find(|(pill, _)| Self::pill(*pill).contains(p)) {
             return Some(Hot::Pill(*pill));
         }
-        (0..DRAWBARS).find(|&i| Self::bar_hit(host, i).contains(p)).map(Hot::Bar)
+        (0..ALL_BARS).find(|&i| self.bar_hit(host, i).contains(p)).map(Hot::Bar)
     }
 
     fn end_drag(&mut self, host: &dyn ParamHost) -> bool {
@@ -603,12 +753,12 @@ impl OrganView {
         match *event {
             UiEvent::PointerMove { pos, mods } => {
                 self.pointer = Some(pos);
-                self.hot = Self::hot_at(host, pos);
+                self.hot = self.hot_at(host, pos);
                 match self.drag {
                     Some(Drag::Bar(i, from, out)) => {
                         let v = out + ((pos.y - from) / NOTCH) as f32;
                         let v = if mods.fine() { v } else { v.round() }.clamp(0.0, 8.0);
-                        host.set_normalized(BARS[i].id, host.normalize(BARS[i].id, v));
+                        self.pull(host, i, v);
                         self.hot = Some(Hot::Bar(i));
                     }
                     Some(Drag::Keys(ref finger)) => finger.on(key_at(pos)),
@@ -627,39 +777,44 @@ impl OrganView {
             }
             UiEvent::PointerDown { pos, button: MouseButton::Left, .. } => {
                 self.end_drag(host);
-                match Self::hot_at(host, pos) {
+                match self.hot_at(host, pos) {
                     Some(Hot::Bar(i)) => {
                         host.begin_gesture(BARS[i].id);
-                        self.drag = Some(Drag::Bar(i, pos.y, plain(host, BARS[i].id)));
+                        self.drag = Some(Drag::Bar(i, pos.y, self.drawn(host, i)));
                     }
                     Some(Hot::Pill(p)) => Self::press(host, p),
-                    Some(Hot::Key(n)) => self.play(n),
+                    Some(Hot::Key(part, n)) => self.play(part, n),
+                    Some(Hot::Preset(part, k)) => self.preset(host, part, k),
                     None => return false,
                 }
                 true
             }
             UiEvent::PointerUp { button: MouseButton::Left, .. } => self.end_drag(host),
-            UiEvent::DoubleClick { pos, .. } => match Self::hot_at(host, pos) {
+            UiEvent::DoubleClick { pos, .. } => match self.hot_at(host, pos) {
                 Some(Hot::Bar(i)) => {
                     self.end_drag(host);
-                    write_if_changed(host, BARS[i].id, host.default_normalized(BARS[i].id));
+                    self.pull(host, i, BARS[i].default);
                     true
                 }
                 // Two quick clicks are two notes, or two presses.
-                Some(Hot::Key(n)) => {
-                    self.play(n);
+                Some(Hot::Key(part, n)) => {
+                    self.play(part, n);
                     true
                 }
                 Some(Hot::Pill(p)) => {
                     Self::press(host, p);
                     true
                 }
+                Some(Hot::Preset(part, k)) => {
+                    self.preset(host, part, k);
+                    true
+                }
                 None => false,
             },
-            UiEvent::Wheel { pos, lines, mods } => match Self::hot_at(host, pos) {
+            UiEvent::Wheel { pos, lines, mods } => match self.hot_at(host, pos) {
                 Some(Hot::Bar(i)) => {
                     let spec = &BARS[i];
-                    write_if_changed(host, spec.id, host.normalize(spec.id, spec.wheel(plain(host, spec.id), lines, mods.fine())));
+                    self.pull(host, i, spec.wheel(self.drawn(host, i), lines, mods.fine()));
                     true
                 }
                 _ => false,
@@ -678,7 +833,7 @@ impl View for OrganView {
         self.draw_header(cx);
         cx.scene.fill(Fill::NonZero, Affine::IDENTITY, cx.theme.display, None, &Rect::new(0.0, HEADER, VIEW_W, HELP_TOP));
         self.draw_wheels(cx);
-        self.draw_manual(cx);
+        self.draw_keys(cx);
         self.draw_bars(cx);
         self.draw_groups(cx);
         for k in &self.knobs {
@@ -697,7 +852,11 @@ impl View for OrganView {
         let changed = self.handle_event(event, &recording);
         let busy = self.busy();
         self.session.end(host, recording.wrote(), busy);
-        self.session.take_replaced();
+        if self.session.take_replaced() {
+            // A preset or a snapshot brings its own drawbars, whatever a controller had set.
+            self.shared.released.store(u32::MAX, Ordering::Relaxed);
+            self.moved = [None; ALL_BARS];
+        }
         changed
     }
 
@@ -715,7 +874,15 @@ impl View for OrganView {
             moved |= next != *shown;
             *shown = next;
         }
-        let keys = self.shared.keys.load(Ordering::Relaxed);
+        let keys = [0, 1, 2].map(|p| self.shared.keys[p].load(Ordering::Relaxed));
+        for (i, bar) in self.shared.bars.iter().enumerate() {
+            let v = Some(bar.load()).filter(|v| !v.is_nan());
+            // Not one the pointer has just taken, until the engine knows.
+            if v != self.moved[i] && self.shared.released.load(Ordering::Relaxed) >> i & 1 == 0 {
+                moved = true;
+                self.moved[i] = v;
+            }
+        }
         let pedal = self.shared.pedal.load();
         moved |= keys != self.keys || pedal != self.pedal;
         (self.keys, self.pedal) = (keys, pedal);

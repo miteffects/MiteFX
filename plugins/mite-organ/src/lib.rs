@@ -1,5 +1,5 @@
 //! Mite Organ (docs/design/organ-brief.md): a tonewheel organ, computed (`mite_dsp::organ`): 91
-//! wheels, nine drawbars, key click, percussion, scanner vibrato and chorus, into a tube amplifier
+//! wheels under two manuals and pedals, their drawbars and preset keys, key click, percussion, scanner vibrato and chorus, into a tube amplifier
 //! and a rotating speaker. MiteFX's first instrument: notes in, no audio in.
 
 use std::num::NonZeroU32;
@@ -12,11 +12,13 @@ use mite_core::{AtomicF32, HistoryTap};
 use mite_dsp::organ::WHEELS;
 use nih_plug::prelude::*;
 
+pub mod console;
 pub mod dsp;
 pub mod editor;
 pub mod params;
 pub mod presets;
 
+use console::{part_of, ALL_BARS};
 use dsp::OrganEngine;
 use params::OrganParams;
 
@@ -24,13 +26,19 @@ use params::OrganParams;
 pub struct OrganShared {
     /// Each wheel's level (1: one drawbar full out).
     pub wheels: [AtomicF32; WHEELS],
-    /// The keys down, lowest in bit 0.
-    pub keys: AtomicU64,
+    /// The keys down on each keyboard (`Part`), lowest in bit 0.
+    pub keys: [AtomicU64; 3],
+    /// Where a controller or a preset key has put each drawbar; NaN: it stands where its
+    /// parameter says.
+    pub bars: [AtomicF32; ALL_BARS],
+    /// The drawbars (bit per bar) the editor or a loaded session takes back from them.
+    pub released: Arc<AtomicU32>,
     /// The expression pedal (CC 11), 0…1.
     pub pedal: AtomicF32,
     /// The output's peak per 5 ms, dBFS.
     pub level: HistoryTap<1>,
-    /// The MIDI note the pointer holds on the drawn manual (0: none). A note, not a setting.
+    /// The key the pointer holds on the drawn console: the MIDI note, plus 128 a `Part` (0: none).
+    /// A note, not a setting.
     pub pointer_key: AtomicU32,
     pub snapshots: Arc<Snapshots>,
     pub preset: Arc<CurrentPreset>,
@@ -38,13 +46,15 @@ pub struct OrganShared {
 
 impl OrganShared {
     pub fn new() -> Self {
-        Self::with_stores(Arc::new(Snapshots::new()), Arc::new(CurrentPreset::default()))
+        Self::with_stores(Arc::new(Snapshots::new()), Arc::new(CurrentPreset::default()), Arc::default())
     }
 
-    pub fn with_stores(snapshots: Arc<Snapshots>, preset: Arc<CurrentPreset>) -> Self {
+    pub fn with_stores(snapshots: Arc<Snapshots>, preset: Arc<CurrentPreset>, released: Arc<AtomicU32>) -> Self {
         Self {
             wheels: std::array::from_fn(|_| AtomicF32::new(0.0)),
-            keys: AtomicU64::new(0),
+            keys: std::array::from_fn(|_| AtomicU64::new(0)),
+            bars: std::array::from_fn(|_| AtomicF32::new(f32::NAN)),
+            released,
             pedal: AtomicF32::new(1.0),
             level: HistoryTap::new(400),
             pointer_key: AtomicU32::new(0),
@@ -70,7 +80,7 @@ impl Default for MiteOrgan {
     fn default() -> Self {
         let params = Arc::new(OrganParams::default());
         let engine = Box::new(OrganEngine::new(48_000.0));
-        let shared = Arc::new(OrganShared::with_stores(params.snapshots.clone(), params.preset.clone()));
+        let shared = Arc::new(OrganShared::with_stores(params.snapshots.clone(), params.preset.clone(), params.released.clone()));
         Self { params, engine, shared }
     }
 }
@@ -78,10 +88,10 @@ impl Default for MiteOrgan {
 impl MiteOrgan {
     fn play(&mut self, event: NoteEvent<()>) {
         match event {
-            NoteEvent::NoteOn { note, velocity, .. } => self.engine.note_on(note, velocity),
-            NoteEvent::NoteOff { note, .. } => self.engine.note_off(note),
-            NoteEvent::Choke { note, .. } => self.engine.choke(note),
-            NoteEvent::MidiCC { cc, value, .. } => self.engine.control_change(cc, value),
+            NoteEvent::NoteOn { note, velocity, channel, .. } => self.engine.note_on(part_of(channel), note, velocity),
+            NoteEvent::NoteOff { note, channel, .. } => self.engine.note_off(part_of(channel), note),
+            NoteEvent::Choke { note, channel, .. } => self.engine.choke(part_of(channel), note),
+            NoteEvent::MidiCC { cc, value, channel, .. } => self.engine.control_change(part_of(channel), cc, value),
             _ => {}
         }
     }
@@ -100,7 +110,7 @@ impl Plugin for MiteOrgan {
     ];
 
     const SAMPLE_ACCURATE_AUTOMATION: bool = true;
-    /// Notes, the expression and sustain pedals, and the wheel for the speaker's speed.
+    /// Notes, the expression and sustain pedals, the wheel for the speaker's speed, the drawbars.
     const MIDI_INPUT: MidiConfig = MidiConfig::MidiCCs;
 
     type SysExMessage = ();

@@ -22,7 +22,7 @@ pub struct Gates {
     /// Parameters the step test sets first (by name, CLAP units), unless it steps them.
     hold: Vec<(String, f64)>,
     /// Keys held throughout (an instrument has no input to hear).
-    keys: Vec<u8>,
+    keys: Vec<u16>,
     pub sample_rate: f64,
 }
 
@@ -97,8 +97,9 @@ impl Gates {
         self
     }
 
-    /// For an instrument: these MIDI keys are held from the first block of every run.
-    pub fn playing(mut self, keys: &[u8]) -> Self {
+    /// For an instrument: these MIDI keys (plus 128 for each channel past the first) are
+    /// held from the first block of every run.
+    pub fn playing(mut self, keys: &[u16]) -> Self {
         self.keys = keys.to_vec();
         self
     }

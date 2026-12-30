@@ -1,6 +1,6 @@
 //! A tonewheel organ (docs/design/organ-brief.md): 91 wheels that never stop turning, each a
 //! near-sine at the pitch its gears give it, wired through nine contacts under every key to nine
-//! drawbars. A key does not start a sound, it connects one: what it hears depends on where the
+//! drawbars: two manuals of 61 keys and 25 pedals. A key does not start a sound, it connects one: what it hears depends on where the
 //! wheels are, and the contacts close one after another, which is the key click.
 //!
 //! - **Wheels** ([`wheel_hz`]): 20 turns a second through the twelve gear pairs, 2–192 teeth.
@@ -8,14 +8,17 @@
 //! - **Contacts:** each closes at its own moment (faster keys closer together), with a ramp and a
 //!   bounce set by Click. Each is fed through a resistance wire of its own from a wheel with an
 //!   impedance of its own, as measured (`organ_data`): that is what makes the drawbars even over
-//!   the manual, and contacts on one wheel rob each other.
-//! - **Percussion:** the 2nd or 3rd harmonic of the keys held, on one capacitor for the whole
-//!   manual that drives a tube towards cut-off, and recharges only once every key is up.
+//!   the manual, and contacts on one wheel rob each other, whichever keyboard they belong to.
+//! - **Pedals:** eight contacts each on four busbars, which a panel of resistors shares out to two
+//!   drawbars.
+//! - **Percussion:** the 2nd or 3rd harmonic of the upper manual's keys, on one capacitor for all
+//!   of it that drives a tube towards cut-off, and recharges only once every key is up.
 //! - **Scanner:** the vibrato line's own circuit (18 coils and capacitors), whose taps a rotor
 //!   sweeps there and back 412 times a minute (V1–V3); lifting the line's ground end on a
-//!   resistor leaves the dry sound in (C1–C3).
+//!   resistor leaves the dry sound in (C1–C3). Each manual goes through it or past it; the pedals
+//!   go with the lower one.
 //!
-//! Which numbers are documented, measured or estimated: the brief, §2.
+//! Which numbers are documented, measured or estimated: the brief, §1.
 //!
 //! Everything runs on the engine's own clock in ticks of about 1/6000 s, so the output does not
 //! depend on the host's blocks. No latency.
@@ -29,6 +32,10 @@ pub const DRAWBARS: usize = 9;
 /// The manual's lowest key (MIDI C2) and highest (C7).
 pub const FIRST_NOTE: u8 = 36;
 pub const LAST_NOTE: u8 = FIRST_NOTE + KEYS as u8 - 1;
+pub const PEDALS: usize = 25;
+pub const PEDAL_BARS: usize = 2;
+/// Every key of the console: the upper manual's, the lower's, the pedals.
+const ALL_KEYS: usize = 2 * KEYS + PEDALS;
 /// The pitch of wheel 0, as a MIDI note (C1): wheel `w` sounds note `24 + w`.
 pub const FIRST_WHEEL_NOTE: usize = 24;
 
@@ -39,6 +46,20 @@ const OFFSETS: [usize; DRAWBARS] = [0, 19, 12, 24, 31, 36, 40, 43, 48];
 /// The drawbars percussion borrows its harmonic from (4′, 2⅔′), and the one it silences (1′).
 const PERC_BARS: [usize; 2] = [3, 4];
 const PERC_MUTES: usize = 8;
+
+/// A pedal's eight contacts, two to a busbar: where each lies above the 16′ (semitones). The
+/// fundamental and 3rd harmonic, the 2nd and 4th, the 6th and 8th, the 10th and 12th.
+const PEDAL_OFFSETS: [usize; 8] = [0, 19, 12, 24, 31, 36, 40, 43];
+/// What each busbar gives the 16′ drawbar and the 8′, and the resistance in its way (Ω): the
+/// panel's 10 and 5 Ω, 47 and 5 Ω, 470 and 20 Ω. The first goes to the 16′ alone, through a choke
+/// with 10 Ω to ground before it (we take the choke and its drawbar for as much again).
+const PEDAL_BUSES: [([f32; PEDAL_BARS], f32); 4] = [([0.5, 0.0], 5.0), ([5.0 / 15.0, 10.0 / 15.0], 3.33), ([5.0 / 52.0, 47.0 / 52.0], 4.52), ([20.0 / 490.0, 470.0 / 490.0], 19.2)];
+/// A pedal's resistance wire (Ω), where the choke begins to hold back, and what it makes of a
+/// contact's snap (ms); the pedals' level against the manuals'.
+const PEDAL_OHMS: f32 = 10.0;
+const CHOKE_HZ: f32 = 700.0;
+const CHOKE_MS: f32 = 0.45;
+const PEDAL_LEVEL: f32 = 0.7;
 
 /// The median key's 8′ drawbar full out (peak); the others lie around it as measured.
 const FULL_LEVEL: f32 = 0.04;
@@ -124,10 +145,54 @@ pub fn drawbar_gain(position: f32) -> f32 {
     if p >= 1.0 { 10f32.powf(-3.0 * (8.0 - p) / 20.0) } else { p * 10f32.powf(-21.0 / 20.0) }
 }
 
+/// The wheel contact `contact` (0…7) of pedal `pedal` (0…24) draws on.
+pub fn pedal_wheel(pedal: usize, contact: usize) -> usize {
+    pedal + PEDAL_OFFSETS[contact]
+}
+
+/// The console's three keyboards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    Upper,
+    Lower,
+    Pedals,
+}
+
+impl Part {
+    pub const ALL: [Self; 3] = [Self::Upper, Self::Lower, Self::Pedals];
+
+    /// How many keys it has, from [`FIRST_NOTE`] up.
+    pub fn keys(self) -> usize {
+        if self == Self::Pedals { PEDALS } else { KEYS }
+    }
+
+    /// Its first key among all of them.
+    fn first(self) -> usize {
+        self as usize * KEYS
+    }
+
+    fn of(key: usize) -> (Self, usize) {
+        let part = Self::ALL[(key / KEYS).min(2)];
+        (part, key - part.first())
+    }
+
+    /// The key MIDI note `note` plays, among all of them.
+    fn key(self, note: u8) -> Option<usize> {
+        let k = usize::from(note.checked_sub(FIRST_NOTE)?);
+        (k < self.keys()).then_some(self.first() + k)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OrganSettings {
-    /// 0…8 each, 16′ to 1′.
+    /// The upper manual's, 0…8 each, 16′ to 1′.
     pub drawbars: [f32; DRAWBARS],
+    /// The lower manual's, and the pedals' 16′ and 8′.
+    pub lower: [f32; DRAWBARS],
+    pub pedals: [f32; PEDAL_BARS],
+    /// Which manuals the scanner takes; the pedals go with the lower.
+    pub vibrato_upper: bool,
+    pub vibrato_lower: bool,
     /// 0 off, 1–3 V1–V3, 4–6 C1–C3.
     pub vibrato: usize,
     pub percussion: bool,
@@ -143,7 +208,7 @@ pub struct OrganSettings {
 
 impl Default for OrganSettings {
     fn default() -> Self {
-        Self { drawbars: [8.0, 8.0, 8.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], vibrato: 0, percussion: false, perc_third: true, perc_soft: false, perc_fast: true, click: 0.45, leakage: 0.25 }
+        Self { drawbars: [8.0, 8.0, 8.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], lower: [8.0, 3.0, 8.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], pedals: [6.0, 4.0], vibrato_upper: true, vibrato_lower: true, vibrato: 0, percussion: false, perc_third: true, perc_soft: false, perc_fast: true, click: 0.45, leakage: 0.25 }
     }
 }
 
@@ -169,6 +234,26 @@ struct KeyState {
     contacts: [Contact; DRAWBARS],
 }
 
+/// What a contact is wired to: its wheel, the resistance between them (Ω), and what each of its
+/// keyboard's drawbars takes of it (a manual's contact has a drawbar to itself).
+#[derive(Clone, Copy)]
+struct Wire {
+    wheel: usize,
+    ohms: f32,
+    shares: [f32; PEDAL_BARS],
+}
+
+fn wire(part: Part, key: usize, contact: usize) -> Wire {
+    if part != Part::Pedals {
+        return Wire { wheel: wheel_of(key, contact), ohms: f32::from(TAPER_OHMS[key][contact]), shares: [1.0, 0.0] };
+    }
+    let contact = contact.min(PEDAL_OFFSETS.len() - 1);
+    let wheel = pedal_wheel(key, contact);
+    let (shares, panel) = PEDAL_BUSES[contact / 2];
+    let choke = if contact < 2 { 1.0 / (1.0 + (wheel_hz(wheel) as f32 / CHOKE_HZ).powi(2)).sqrt() } else { 1.0 };
+    Wire { wheel, ohms: PEDAL_OHMS + panel, shares: shares.map(|s| s * choke * PEDAL_LEVEL) }
+}
+
 #[derive(Clone, Copy, Default)]
 struct Wheel {
     /// A turn's share per sample (2⁶⁴ is one period), and where it starts.
@@ -189,11 +274,16 @@ pub struct Organ {
     clock: u64,
     pos: usize,
     wheels: [Wheel; WHEELS],
-    keys: [KeyState; KEYS],
-    /// Each wheel's gain on the main bus and on percussion's: at the tick's start and its end.
+    keys: [KeyState; ALL_KEYS],
+    wires: [[Wire; DRAWBARS]; ALL_KEYS],
+    /// Each wheel's gain into the scanner and past it (percussion, and a manual without vibrato):
+    /// at the tick's start and its end.
     main: [[f32; WHEELS]; 2],
-    perc: [[f32; WHEELS]; 2],
-    bars: [f32; DRAWBARS],
+    past: [[f32; WHEELS]; 2],
+    bars: [[f32; DRAWBARS]; 2],
+    pedals: [f32; PEDAL_BARS],
+    /// How much of the upper and of the lower manual the scanner takes.
+    scanned: [f32; 2],
     leakage: f32,
     /// Percussion's level, its harmonic (0: 2nd, 1: 3rd), the drawbars' duck, the 1′ bar's gate.
     perc_level: f32,
@@ -206,7 +296,7 @@ pub struct Organ {
     /// The wheels a contact snapped on or off in this tick.
     snapped: [bool; WHEELS],
     main_out: [f32; MAX_TICK],
-    perc_out: [f32; MAX_TICK],
+    past_out: [f32; MAX_TICK],
     scanner: Scanner,
 }
 
@@ -254,7 +344,7 @@ impl Organ {
                 start: (f64::from(hash(w, 77)) * 2f64.powi(64)) as u64,
                 rot: (turn.sin() as f32, turn.cos() as f32),
                 level: OPEN[w],
-                third: if w < 48 { 0.012 * (1.0 - w as f32 / 48.0) } else { 0.0 },
+                third: if w < 12 { 0.12 } else if w < 48 { 0.012 * (1.0 - w as f32 / 48.0) } else { 0.0 },
             }
         });
         let mut o = Self {
@@ -263,10 +353,16 @@ impl Organ {
             clock: 0,
             pos: 0,
             wheels,
-            keys: [KeyState::default(); KEYS],
+            keys: [KeyState::default(); ALL_KEYS],
+            wires: std::array::from_fn(|n| {
+                let (part, key) = Part::of(n);
+                std::array::from_fn(|c| wire(part, key, c))
+            }),
             main: [[0.0; WHEELS]; 2],
-            perc: [[0.0; WHEELS]; 2],
-            bars: [0.0; DRAWBARS],
+            past: [[0.0; WHEELS]; 2],
+            bars: [[0.0; DRAWBARS]; 2],
+            pedals: [0.0; PEDAL_BARS],
+            scanned: [1.0; 2],
             leakage: 0.0,
             perc_level: 0.0,
             perc_mix: 0.0,
@@ -276,7 +372,7 @@ impl Organ {
             fresh: true,
             snapped: [false; WHEELS],
             main_out: [0.0; MAX_TICK],
-            perc_out: [0.0; MAX_TICK],
+            past_out: [0.0; MAX_TICK],
             scanner: Scanner::new(fs as f32),
         };
         o.reset();
@@ -291,9 +387,9 @@ impl Organ {
     pub fn reset(&mut self) {
         self.clock = 0;
         self.pos = 0;
-        self.keys = [KeyState::default(); KEYS];
+        self.keys = [KeyState::default(); ALL_KEYS];
         self.main = [[0.0; WHEELS]; 2];
-        self.perc = [[0.0; WHEELS]; 2];
+        self.past = [[0.0; WHEELS]; 2];
         self.charge = 1.0;
         // The settings are taken whole at the next tick, not glided to.
         self.fresh = true;
@@ -315,33 +411,28 @@ impl Organ {
         }
     }
 
-    /// Presses MIDI note `note` (outside the manual: nothing). `velocity` 0…1 is only how fast
+    /// Presses MIDI note `note` on `part` (past its ends: nothing). `velocity` 0…1 is only how fast
     /// the key goes down: an organ has no loud and soft.
-    pub fn note_on(&mut self, note: u8, velocity: f32) {
-        if (FIRST_NOTE..=LAST_NOTE).contains(&note) {
-            let key = usize::from(note - FIRST_NOTE);
-            if !self.keys[key].down {
-                self.spread(key, velocity, true);
-            }
+    pub fn note_on(&mut self, part: Part, note: u8, velocity: f32) {
+        if let Some(key) = part.key(note).filter(|k| !self.keys[*k].down) {
+            self.spread(key, velocity, true);
         }
     }
 
-    pub fn note_off(&mut self, note: u8) {
-        if (FIRST_NOTE..=LAST_NOTE).contains(&note) {
-            let key = usize::from(note - FIRST_NOTE);
-            if self.keys[key].down {
-                self.spread(key, 0.7, false);
-            }
+    pub fn note_off(&mut self, part: Part, note: u8) {
+        if let Some(key) = part.key(note).filter(|k| self.keys[*k].down) {
+            self.spread(key, 0.7, false);
         }
     }
 
-    pub fn is_down(&self, key: usize) -> bool {
-        self.keys.get(key).is_some_and(|k| k.down)
+    /// Whether key `key` (0…) of `part` is down.
+    pub fn is_down(&self, part: Part, key: usize) -> bool {
+        key < part.keys() && self.keys[part.first() + key].down
     }
 
     /// What each wheel puts out now (0…: one full drawbar is 1).
     pub fn wheel_level(&self, w: usize) -> f32 {
-        self.main[1][w] + self.perc[1][w]
+        self.main[1][w] + self.past[1][w]
     }
 
     /// Moves the contacts, the drawbars and percussion on by a tick and works out what each
@@ -350,8 +441,12 @@ impl Organ {
         let dt = self.tick as f32 / self.sample_rate;
         let k = if self.fresh { 1.0 } else { 1.0 - (-dt / 0.006).exp() };
         let click = s.click.clamp(0.0, 1.0);
-        for (b, p) in self.bars.iter_mut().zip(s.drawbars) {
+        let [upper, lower] = &mut self.bars;
+        for (b, p) in upper.iter_mut().zip(s.drawbars).chain(lower.iter_mut().zip(s.lower)).chain(self.pedals.iter_mut().zip(s.pedals)) {
             glide(b, drawbar_gain(p), k);
+        }
+        for (g, on) in self.scanned.iter_mut().zip([s.vibrato_upper, s.vibrato_lower]) {
+            glide(g, if on { 1.0 } else { 0.0 }, k);
         }
         glide(&mut self.leakage, 0.045 * s.leakage.clamp(0.0, 1.0), k);
         glide(&mut self.perc_level, if !s.percussion { 0.0 } else if s.perc_soft { PERC_LEVEL.1 } else { PERC_LEVEL.0 } * if s.perc_fast { PERC_FAST_GAIN } else { 1.0 }, k);
@@ -360,14 +455,19 @@ impl Organ {
         glide(&mut self.ninth, if s.percussion { 0.0 } else { 1.0 }, k);
         self.fresh = false;
 
-        let ramp = dt * 1000.0 / (RAMP_MS.0 * (RAMP_MS.1 / RAMP_MS.0).powf((click / SNAP_FROM).min(1.0)));
+        let ramp_ms = RAMP_MS.0 * (RAMP_MS.1 / RAMP_MS.0).powf((click / SNAP_FROM).min(1.0));
+        let ramps = [dt * 1000.0 / ramp_ms, dt * 1000.0 / ramp_ms.max(CHOKE_MS)];
         self.snapped = [false; WHEELS];
         let ms = dt * 1000.0;
         let mut sounding = false;
         for (n, key) in self.keys.iter_mut().enumerate() {
             if key.moving {
                 (key.moving, key.sounding) = (false, false);
-                for (bar, c) in key.contacts.iter_mut().enumerate() {
+                let pedal = n >= 2 * KEYS;
+                let contacts = if pedal { PEDAL_OFFSETS.len() } else { DRAWBARS };
+                for (bar, c) in key.contacts[..contacts].iter_mut().enumerate() {
+                    let choked = pedal && bar < 2;
+                    let ramp = ramps[usize::from(choked)];
                     if c.wait > 0 {
                         c.wait -= 1;
                         key.moving = true;
@@ -381,8 +481,8 @@ impl Organ {
                         let open = c.closed && bouncing(f32::from(c.age) * ms, own);
                         let was = c.gate;
                         c.gate = c.ramp * c.ramp * (3.0 - 2.0 * c.ramp) * if open { 1.0 - (1.6 * click).min(1.0) * (0.6 + 0.4 * own) } else { 1.0 };
-                        if click >= SNAP_FROM && (c.gate - was).abs() > 0.05 {
-                            self.snapped[wheel_of(n, bar)] = true;
+                        if click >= SNAP_FROM && !choked && (c.gate - was).abs() > 0.05 {
+                            self.snapped[self.wires[n][bar].wheel] = true;
                         }
                         c.age = c.age.saturating_add(1);
                         key.moving |= f32::from(c.age) * ms < 6.0 || c.ramp != if c.closed { 1.0 } else { 0.0 };
@@ -393,10 +493,10 @@ impl Organ {
             sounding |= key.sounding;
         }
 
-        // One capacitor for the whole manual: it empties while any key holds its 1′ contact closed,
+        // One capacitor for the whole upper manual: it empties while any key holds its 1′ contact closed,
         // and fills again only once they are all open (so a legato line has one percussion, its
         // first note's, and one struck again at once is weaker).
-        self.charge = if self.keys.iter().any(|k| k.contacts[PERC_MUTES].closed) {
+        self.charge = if self.keys[..KEYS].iter().any(|k| k.contacts[PERC_MUTES].closed) {
             let tau = if s.perc_fast { PERC_DECAY_S.1 } else { PERC_DECAY_S.0 };
             self.charge * (-dt / tau).exp()
         } else {
@@ -407,50 +507,67 @@ impl Organ {
         let envelope = (floor.powf(1.0 - self.charge) - floor) / (1.0 - floor);
 
         self.main[0] = self.main[1];
-        self.perc[0] = self.perc[1];
-        let (mut drawn, mut perc, mut load) = ([0.0f32; WHEELS], [0.0f32; WHEELS], [0.0f32; WHEELS]);
+        self.past[0] = self.past[1];
+        // What goes into the scanner and past it, percussion's, and what the contacts draw.
+        let (mut drawn, mut past, mut perc, mut load) = ([0.0f32; WHEELS], [0.0f32; WHEELS], [0.0f32; WHEELS], [0.0f32; WHEELS]);
         if sounding {
             for (n, key) in self.keys.iter().enumerate().filter(|(_, k)| k.sounding) {
-                for (bar, c) in key.contacts.iter().enumerate().filter(|(_, c)| c.gate > 0.0) {
-                    let w = wheel_of(n, bar);
-                    let ninth = if bar == PERC_MUTES { self.ninth } else { 1.0 };
-                    let through = c.gate / f32::from(TAPER_OHMS[n][bar]);
-                    drawn[w] += through * self.bars[bar] * ninth * self.duck;
+                let (part, _) = Part::of(n);
+                let scanned = self.scanned[usize::from(part != Part::Upper)];
+                for (bar, (c, wire)) in key.contacts.iter().zip(&self.wires[n]).enumerate().filter(|(_, (c, _))| c.gate > 0.0) {
+                    let w = wire.wheel;
+                    let through = c.gate / wire.ohms;
+                    let g = through
+                        * match part {
+                            Part::Upper => self.bars[0][bar] * if bar == PERC_MUTES { self.ninth } else { 1.0 } * self.duck,
+                            Part::Lower => self.bars[1][bar],
+                            Part::Pedals => self.pedals[0] * wire.shares[0] + self.pedals[1] * wire.shares[1],
+                        };
+                    drawn[w] += g * scanned;
+                    past[w] += g * (1.0 - scanned);
                     load[w] += through;
                 }
-                for (bar, mix) in PERC_BARS.into_iter().zip([1.0 - self.perc_mix, self.perc_mix]) {
-                    perc[wheel_of(n, bar)] += key.contacts[bar].gate / f32::from(TAPER_OHMS[n][bar]) * mix;
+                if part == Part::Upper {
+                    for (bar, mix) in PERC_BARS.into_iter().zip([1.0 - self.perc_mix, self.perc_mix]) {
+                        perc[self.wires[n][bar].wheel] += key.contacts[bar].gate / self.wires[n][bar].ohms * mix;
+                    }
                 }
             }
         }
-        let leak = self.leakage;
         let level = self.perc_level * envelope;
         for w in 0..WHEELS {
             // The voltage left at the wheel's terminal with all its contacts drawing on it.
             let terminal = self.wheels[w].level / (1.0 + SOURCE_OHMS[w] * load[w]);
             self.main[1][w] = drawn[w] * terminal;
-            self.perc[1][w] = perc[w] * terminal * level;
+            self.past[1][w] = past[w] * terminal;
+            perc[w] *= terminal * level;
         }
         // Four wheels turn in one compartment, two on each shaft: a pickup hears a little of the
         // one on its own shaft and of the two beside it, and its terminal of the next ones.
+        let leak = self.leakage;
         if leak > 0.0 && sounding {
-            let own = self.main[1];
-            for (w, g) in self.main[1].iter_mut().enumerate() {
-                let (shaft, beside) = compartment(w);
-                let at = |i: Option<usize>| i.and_then(|i| own.get(i)).copied().unwrap_or(0.0);
-                *g += leak * (at(shaft) + 0.6 * (at(beside[0]) + at(beside[1])) + 0.35 * (at(w.checked_sub(1)) + at(Some(w + 1))));
+            for bus in [&mut self.main[1], &mut self.past[1]] {
+                let own = *bus;
+                for (w, g) in bus.iter_mut().enumerate() {
+                    let (shaft, beside) = compartment(w);
+                    let at = |i: Option<usize>| i.and_then(|i| own.get(i)).copied().unwrap_or(0.0);
+                    *g += leak * (at(shaft) + 0.6 * (at(beside[0]) + at(beside[1])) + 0.35 * (at(w.checked_sub(1)) + at(Some(w + 1))));
+                }
             }
+        }
+        for (g, p) in self.past[1].iter_mut().zip(perc) {
+            *g += p;
         }
     }
 
-    /// Renders one tick into `main_out` and `perc_out`.
+    /// Renders one tick into `main_out` and `past_out`.
     fn render_tick(&mut self) {
         let n = self.tick;
         self.main_out[..n].fill(0.0);
-        self.perc_out[..n].fill(0.0);
+        self.past_out[..n].fill(0.0);
         let per = 1.0 / n as f32;
         for (w, wheel) in self.wheels.iter().enumerate() {
-            let (m0, m1, p0, p1) = (self.main[0][w], self.main[1][w], self.perc[0][w], self.perc[1][w]);
+            let (m0, m1, p0, p1) = (self.main[0][w], self.main[1][w], self.past[0][w], self.past[1][w]);
             if m0 == 0.0 && m1 == 0.0 && p0 == 0.0 && p1 == 0.0 {
                 continue;
             }
@@ -461,7 +578,7 @@ impl Organ {
             let scale = FULL_LEVEL;
             let (mut m, dm) = (m0 * scale, (m1 - m0) * scale * per);
             let (mut p, dp) = (p0 * scale, (p1 - p0) * scale * per);
-            let percussive = p0 != 0.0 || p1 != 0.0;
+            let passes = p0 != 0.0 || p1 != 0.0;
             // A contact that snaps does it between two samples.
             let (dm, dp) = if self.snapped[w] {
                 (m, p) = (m1 * scale, p1 * scale);
@@ -472,8 +589,8 @@ impl Organ {
             for i in 0..n {
                 let x = s + wheel.third * s * (3.0 - 4.0 * s * s);
                 self.main_out[i] += m * x;
-                if percussive {
-                    self.perc_out[i] += p * x;
+                if passes {
+                    self.past_out[i] += p * x;
                     p += dp;
                 }
                 m += dm;
@@ -493,8 +610,8 @@ impl Organ {
             let n = (out.len() - at).min(self.tick - self.pos);
             for (i, y) in out[at..at + n].iter_mut().enumerate() {
                 let i = self.pos + i;
-                // Percussion joins after the scanner: it has no vibrato.
-                *y = self.scanner.next(self.main_out[i], s.vibrato) + self.perc_out[i];
+                // Percussion joins after the scanner: it has no vibrato, nor has a manual switched past it.
+                *y = self.scanner.next(self.main_out[i], s.vibrato) + self.past_out[i];
             }
             at += n;
             self.pos += n;
