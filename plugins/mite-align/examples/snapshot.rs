@@ -58,6 +58,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut view = AlignView::new(rig.members[0].clone());
     view.tick(&host_params);
     let mods = Modifiers::default();
+    let theme = Theme::load(theme, ACCENT);
+    // (The footer's buttons are where they were last drawn.)
+    let _ = render_view(&mut view, &host_params, &theme, scale)?;
     if let Some([x, y]) = numbers("MITE_ALIGN_SNAP_CLICK").as_deref() {
         view.event(&UiEvent::PointerDown { pos: (*x, *y).into(), button: MouseButton::Left, mods }, &host_params);
         view.event(&UiEvent::PointerUp { pos: (*x, *y).into(), button: MouseButton::Left, mods }, &host_params);
@@ -65,7 +68,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some([x, y]) = numbers("MITE_ALIGN_SNAP_POINTER").as_deref() {
         view.event(&UiEvent::PointerMove { pos: (*x, *y).into(), mods }, &host_params);
     }
-    let theme = Theme::load(theme, ACCENT);
     let image = render_view(&mut view, &host_params, &theme, scale)?;
     let t = std::time::Instant::now();
     let again = 5;

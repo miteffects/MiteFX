@@ -136,8 +136,12 @@ impl Footer {
             let r = Rect::new(x, top + 11.0, x + TOGGLE, top + 11.0 + TOGGLE);
             let on = plain(cx.host, t.id) >= 0.5;
             let hot = self.pointer.is_some_and(|p| r.contains(p));
-            let ink = icon_button(cx.scene, theme, r, theme.panel_control, hot, on, theme.accent);
-            draw_toggle_glyph(cx.scene, t.glyph, r.center(), ink);
+            if t.glyph == ToggleGlyph::Bypass {
+                draw_power_button(cx.scene, theme, r, hot, !on);
+            } else {
+                let ink = icon_button(cx.scene, theme, r, theme.panel_control, hot, on, theme.accent);
+                draw_toggle_glyph(cx.scene, t.glyph, r.center(), ink);
+            }
             self.toggle_hits[i] = r;
         }
         for (k, d) in &self.dials {
@@ -190,7 +194,11 @@ impl Footer {
         let p = self.pointer?;
         if let Some(i) = self.toggle_hits.iter().position(|r| r.contains(p)) {
             let t = &self.toggles[i];
-            return Some(Help::default().text(t.words).text(if plain(host, t.id) >= 0.5 { " · on" } else { "" }));
+            return Some(Help::default().text(t.words).text(match (t.glyph, plain(host, t.id) >= 0.5) {
+                (ToggleGlyph::Bypass, true) => " · bypassed now",
+                (_, true) => " · on",
+                _ => "",
+            }));
         }
         let (k, d) = self.dials.iter().find(|(k, _)| k.bounds().contains(p))?;
         // The slot fits the widest value the dial can show.
@@ -202,6 +210,21 @@ impl Footer {
 
 fn plain(host: &dyn ParamHost, id: &str) -> f32 {
     host.plain(id, host.normalized(id))
+}
+
+/// The bypass button, a power button: lit while the plugin works; dark, amber and struck
+/// through while it is bypassed.
+pub fn draw_power_button(scene: &mut Scene, theme: &crate::Theme, r: Rect, hot: bool, working: bool) {
+    let ink = icon_button(scene, theme, r, theme.panel_control, hot || !working, working, if working { theme.accent } else { theme.warn });
+    let c = r.center();
+    draw_toggle_glyph(scene, ToggleGlyph::Bypass, c, if working { ink } else { theme.warn });
+    if !working {
+        let mut strike = BezPath::new();
+        strike.move_to((c.x - 8.0, c.y + 8.0));
+        strike.line_to((c.x + 8.0, c.y - 8.0));
+        scene.stroke(&Stroke::new(4.5), Affine::IDENTITY, theme.panel_control, None, &strike);
+        scene.stroke(&Stroke::new(1.5).with_caps(Cap::Round), Affine::IDENTITY, theme.warn, None, &strike);
+    }
 }
 
 /// A toggle's glyph centred on `c`.

@@ -107,7 +107,7 @@ MiteFX/
 | Header: ‹ preset ›, preset list with Save as…, undo/redo, A–D, their help | `mite_ui::session::Session` (the plugin gives `SessionConfig`: name, factory files, sound ids, snapshot ids) |
 | Recording the editor's own edits for undo | `mite_ui::RecordingHost`, `Session::begin`/`end`/`follow` |
 | Help strip, dropdown lists, icon buttons, glass panels, glow | `mite_ui::widgets::{Help, Dropdown}`, `mite_ui::paint::{icon_button, glass_panel, glow_stroke}` |
-| Footer: toggles, dials with name and value, latency, dropdown buttons | `mite_ui::widgets::Footer`, `widgets::footer::draw_dropdown_button` |
+| Footer: toggles (bypass is a power button: lit while the plugin works, amber and struck through while bypassed), dials with name and value, latency, dropdown buttons | `mite_ui::widgets::Footer`, `widgets::footer::draw_dropdown_button` |
 | Per-slice history telemetry (levels, GR) | `mite_core::HistoryTap` (Comp records one per 5 ms) |
 | Drawing that history: columns, grid, level lanes, GR from the top | `mite_ui::widgets::history` (`HistoryLane`; Comp and Limit, 2026-11-03) |
 | Loudness (BS.1770-4 / R128: M, S, I, LRA) and true peak | `mite_dsp::loudness` (Limit, 2026-11-03) |
