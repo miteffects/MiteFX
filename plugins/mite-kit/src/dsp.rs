@@ -9,12 +9,15 @@ use mite_dsp::align::ROTATION_HALF;
 use mite_dsp::conv::{Convolver, KernelSet};
 use mite_dsp::LinearSmoother;
 
+use crate::cut::SongGain;
 use crate::kit::{Member, Recording};
 
 /// A mic moves this far by hand, either way.
 pub const MAX_SHIFT_MS: f32 = 8.0;
 const FADE_MS: f32 = 20.0;
 const BYPASS_MS: f32 = 10.0;
+/// From one cut to another, as a dial turns.
+const RECUT_MS: f32 = 5.0;
 const CHUNK: usize = 64;
 
 /// The convolver's block: 128 samples at 44.1 and 48 kHz, as long in time above.
@@ -49,6 +52,12 @@ pub struct AlignEngine {
     waiting: Option<Box<KernelSet>>,
     /// Done with, and nowhere to put it yet.
     spent: Option<Box<KernelSet>>,
+    /// The tom's gain over the song, one done with, and the way from the last one's.
+    gain: Box<Option<SongGain>>,
+    spent_gain: Option<Box<Option<SongGain>>>,
+    last_gain: f32,
+    recut: LinearSmoother,
+    recut_from: f32,
     dry: [Vec<f32>; 2],
     dry_pos: usize,
     /// 1: aligned, 0: as recorded.
@@ -60,7 +69,7 @@ pub struct AlignEngine {
 
 impl AlignEngine {
     pub fn new(rate: f32, member: Arc<Member>) -> Self {
-        let mut e = Self { member, conv: Convolver::new(128, 1, 1), waiting: None, spent: None, dry: [Vec::new(), Vec::new()], dry_pos: 0, wet: LinearSmoother::new(1.0), fresh: true, offline: false, recording: None };
+        let mut e = Self { member, conv: Convolver::new(128, 1, 1), waiting: None, spent: None, gain: Box::new(None), spent_gain: None, last_gain: 1.0, recut: LinearSmoother::new(1.0), recut_from: 1.0, dry: [Vec::new(), Vec::new()], dry_pos: 0, wet: LinearSmoother::new(1.0), fresh: true, offline: false, recording: None };
         e.prepare(rate);
         e
     }
@@ -70,7 +79,11 @@ impl AlignEngine {
         self.conv = Convolver::new(block_len(rate), kernel_len(rate), (FADE_MS * 1e-3 * rate) as usize);
         self.waiting = None;
         self.spent = None;
-        self.conv.replace(self.member.prepare(rate));
+        let (kernel, gain) = self.member.prepare(rate);
+        self.conv.replace(kernel);
+        self.gain = gain;
+        self.spent_gain = None;
+        self.recut.set_ramp(rate, RECUT_MS);
         self.dry = [vec![0.0; latency(rate)], vec![0.0; latency(rate)]];
         self.wet.set_ramp(rate, BYPASS_MS);
         self.reset();
@@ -84,6 +97,7 @@ impl AlignEngine {
         self.conv.reset();
         self.dry.iter_mut().for_each(|d| d.fill(0.0));
         self.dry_pos = 0;
+        self.recut.reset(1.0);
         self.fresh = true;
     }
 
@@ -113,6 +127,37 @@ impl AlignEngine {
         if let Some(k) = self.waiting.take() {
             self.waiting = self.conv.offer(k).err();
         }
+    }
+
+    /// A new cut takes over; the old one goes back to be freed elsewhere.
+    fn gains(&mut self) {
+        if let Some(g) = self.spent_gain.take() {
+            self.spent_gain = self.member.gain.retire(g).err();
+        }
+        if self.spent_gain.is_none() {
+            if let Some(new) = self.member.gain.take() {
+                let old = std::mem::replace(&mut self.gain, new);
+                self.spent_gain = self.member.gain.retire(old).err();
+                self.recut_from = self.last_gain;
+                self.recut.reset(0.0);
+                self.recut.set_target(1.0);
+            }
+        }
+    }
+
+    /// The gain at song samples `from` on (`None`: the song does not play: nothing is cut).
+    fn fill_gain(&mut self, from: Option<i64>, out: &mut [f32]) {
+        match (&*self.gain, from) {
+            (Some(g), Some(from)) => g.fill(from, out),
+            _ => out.fill(1.0),
+        }
+        for g in out.iter_mut() {
+            let t = self.recut.next_value();
+            if t < 1.0 {
+                *g = self.recut_from + t * (*g - self.recut_from);
+            }
+        }
+        self.last_gain = out.last().copied().unwrap_or(1.0);
     }
 
     fn record(&mut self, channels: &[&mut [f32]], transport: Transport) {
@@ -149,6 +194,10 @@ impl AlignEngine {
         }
         self.record(channels, transport);
         self.kernels();
+        self.gains();
+        let song = transport.pos.filter(|_| transport.playing);
+        let seconds = song.map_or(f64::NAN, |p| p as f64 / f64::from(self.member.rate.load()));
+        self.member.playing_at.store(seconds.to_bits(), Ordering::Relaxed);
         // The kit's compare switch is for listening: a render is always aligned.
         let on = !bypass && (self.offline || !self.member.kit.as_recorded.load(Ordering::Relaxed));
         let target = if on { 1.0 } else { 0.0 };
@@ -165,6 +214,12 @@ impl AlignEngine {
             wet[0][..n].copy_from_slice(&left[start..start + n]);
             if let Some(r) = &right {
                 wet[1][..n].copy_from_slice(&r[start..start + n]);
+            }
+            // (Before the filter: the gain is on the track's own time.)
+            let mut gain = [1.0f32; CHUNK];
+            self.fill_gain(song.map(|p| p + start as i64), &mut gain[..n]);
+            for w in &mut wet {
+                w[..n].iter_mut().zip(&gain).for_each(|(w, g)| *w *= g);
             }
             let (a, b) = wet.split_at_mut(1);
             self.conv.process(&mut a[0][..n], &mut b[0][..n]);

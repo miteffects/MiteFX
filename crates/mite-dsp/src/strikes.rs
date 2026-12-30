@@ -88,8 +88,11 @@ pub struct Strike {
     pub level_db: f32,
     /// The drum's own part of its mic over everything else there, dB.
     pub own_db: f32,
-    /// Both together, dB: what decides.
+    /// Both together, dB.
     pub score_db: f32,
+    /// How far it is over the line, dB: over 0 it is kept. One number, so a dial that moves the
+    /// line lets hits go one by one, always the least likely first.
+    pub over_db: f32,
     pub kept: bool,
     pub sure: bool,
 }
@@ -437,14 +440,15 @@ pub fn listen(mics: &[Mic<'_>], drums: usize, fs: f32, stop: &(dyn Fn() -> bool 
         let mut found: Vec<Strike> = (0..at.len()).map(|e| {
             let (level_db, own_db) = (db(mine[e] / loud), db((mine[e] + 1e-7) / (rest[e] + 1e-7)));
             let clear = ((own_db - CLEAR_DB) * CLEAR_WEIGHT).clamp(CLEAR_RANGE_DB.0, CLEAR_RANGE_DB.1);
-            Strike { at: at_sample(e), drum: d, level_db, own_db, score_db: level_db + clear, kept: false, sure: true }
+            Strike { at: at_sample(e), drum: d, level_db, own_db, score_db: level_db + clear, over_db: 0.0, kept: false, sure: true }
         }).filter(|s| s.own_db > -UNSURE_DB && s.level_db > -30.0).collect();
         // One hit is the loudest event of a cluster.
         let copy = found.clone();
         found.retain(|s| !copy.iter().any(|o| o.at != s.at && o.at.abs_diff(s.at) < hz(ONE_HIT_S) && (o.own_db > 0.0) >= (s.own_db > 0.0) && o.level_db > s.level_db));
         let line = cut_level(&found.iter().filter(|s| s.own_db > 0.0).map(|s| s.score_db).collect::<Vec<_>>());
         for s in &mut found {
-            s.kept = s.own_db > 0.0 && s.score_db > line;
+            s.over_db = s.own_db.min(s.score_db - line);
+            s.kept = s.over_db > 0.0;
             // (Near a line, on either side.)
             let near = (s.score_db - line).abs() < UNSURE_DB && s.own_db > -UNSURE_DB || s.own_db.abs() < UNSURE_DB && s.score_db > line;
             s.sure = !near;
@@ -486,6 +490,23 @@ fn onset(x: &[f32], near: usize, fs: f32) -> usize {
     first + (b + 1).min(top) * block
 }
 
+/// How long one hit sounds, samples.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stretch {
+    pub at: usize,
+    /// It begins to fade, and is closed.
+    pub until: usize,
+    pub closed: usize,
+}
+
+/// Something landing at `at`, turned down to what rang before it: the gain, dB, every
+/// [`DIP_STEP_S`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Dip {
+    pub at: usize,
+    pub db: Vec<f32>,
+}
+
 /// The gain that leaves a track its own hits, on the song's own samples. Read without allocating.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Curve {
@@ -496,73 +517,112 @@ pub struct Curve {
 }
 
 impl Heard {
-    /// The gain for `x`, a mic on `drum`, with its hits at `hits` (samples, in order).
-    pub fn curve(&self, x: &[f32], drum: usize, hits: &[usize]) -> Curve {
+    /// How long `drum`, struck at `at`, sounds.
+    pub fn stretch(&self, drum: usize, at: usize) -> Stretch {
         let s = |v: f32| (v * self.fs) as usize;
         let decay = self.decay.get(drum).map_or(&[][..], Vec::as_slice);
-        let mut c = Curve::default();
-        for &at in hits {
-            let from = at.saturating_sub(s(EARLY_S));
-            let frame = |n: usize| n.saturating_sub(self.window / 2).div_ceil(self.hop.max(1));
-            let (a, most) = (frame(at), s(HOLD_MAX_S) / self.hop.max(1));
-            let part = &decay[a.min(decay.len())..(a + most).min(decay.len())];
-            let top = (0..part.len().min(s(0.06) / self.hop.max(1))).max_by(|i, k| part[*i].total_cmp(&part[*k])).unwrap_or(0);
-            let end = part.get(top).map(|t| t * 10f32.powf(-HOLD_DB / 10.0));
-            let held = end.map_or(s(0.2), |end| part[top..].iter().position(|p| *p <= end).map_or(most, |i| i + top) * self.hop);
-            let fade = (1.3 * held as f32).clamp(FADE_S.0 * self.fs, FADE_S.1 * self.fs) as usize;
-            let until = at + held;
-            match c.open.last_mut() {
-                // (Still open, or as good as.)
-                Some(l) if from <= l[3] => {
-                    // A hit in the fade of the last: it opens again from there, at once.
-                    l[2] = l[2].max(until);
-                    l[3] = l[3].max(until + fade);
-                }
-                _ => c.open.push([from, from + s(OPEN_S), until, until + fade]),
-            }
-        }
-        self.dips(x, hits, &mut c);
-        c
+        let hop = self.hop.max(1);
+        let first = at.saturating_sub(self.window / 2).div_ceil(hop);
+        let most = s(HOLD_MAX_S) / hop;
+        let part = &decay[first.min(decay.len())..(first + most).min(decay.len())];
+        let top = (0..part.len().min(s(0.06) / hop)).max_by(|i, k| part[*i].total_cmp(&part[*k])).unwrap_or(0);
+        let end = part.get(top).map(|t| t * 10f32.powf(-HOLD_DB / 10.0));
+        let held = end.map_or(s(0.2), |end| part[top..].iter().position(|p| *p <= end).map_or(most, |i| i + top) * hop);
+        let fade = (1.3 * held as f32).clamp(FADE_S.0 * self.fs, FADE_S.1 * self.fs) as usize;
+        Stretch { at, until: at + held, closed: at + held + fade }
     }
 
-    /// Other drums landing in the ring are turned down to it.
-    fn dips(&self, x: &[f32], hits: &[usize], c: &mut Curve) {
+    /// Everything that lands in `x` within `open` (from, to), turned down to what rang before it.
+    /// (The drum's own hits too, for when one is not wanted: [`Curve::new`] leaves the wanted.)
+    pub fn dips(&self, x: &[f32], open: &[(usize, usize)]) -> Vec<Dip> {
         let s = |v: f32| (v * self.fs) as usize;
         let rms = |from: usize, n: usize| x.get(from..(from + n).min(x.len())).filter(|p| !p.is_empty()).map_or(0.0, |p| (p.iter().map(|v| v * v).sum::<f32>() / p.len() as f32).sqrt());
         let step = s(DIP_STEP_S).max(1);
+        let mut out: Vec<Dip> = Vec::new();
         for &e in &self.events {
-            if !c.open.iter().any(|o| o[1] < e && e < o[3]) || hits.iter().any(|h| h.abs_diff(e) < s(0.035)) {
+            if !open.iter().any(|(from, to)| *from < e && e < *to) {
                 continue;
             }
             let at = onset(x, e, self.fs);
-            let next = hits.iter().copied().find(|h| *h > at).map_or(usize::MAX, |h| h.saturating_sub(s(EARLY_S)));
-            let last = c.dips.last().map_or(0, |d| d.0);
-            // (A hit's own first moments are never turned down.)
-            if at < last + step || hits.iter().any(|h| *h <= at && at < h + s(0.03)) || at + 2 * step > next {
-                continue;
-            }
             let ring = rms(at.saturating_sub(s(0.013)), s(0.011));
-            if ring <= 0.0 || rms(at, 2 * step).max(rms(at + step, 2 * step)) < DIP_FROM * ring {
+            if out.last().is_some_and(|d| at < d.at + s(0.02)) || ring <= 0.0 || rms(at, 2 * step).max(rms(at + step, 2 * step)) < DIP_FROM * ring {
                 continue;
             }
-            // Down before it sounds; then as it decays, back up.
-            let mut dip = vec![(at.saturating_sub(s(0.003)).max(last), 1.0)];
-            let mut n = at;
+            let mut db = Vec::new();
             let mut up = 0;
-            while n < (at + s(DIP_MAX_S)).min(next.saturating_sub(2 * step)) && up < 3 {
-                let now = rms(n.saturating_sub(step / 2), 2 * step).max(1e-9);
-                let g = (ring / now).clamp(DIP_MOST, 1.0);
+            for k in 0..s(DIP_MAX_S) / step {
+                let g = (ring / rms((at + k * step).saturating_sub(step / 2), 2 * step).max(1e-9)).clamp(DIP_MOST, 1.0);
                 up = if g > 0.9 { up + 1 } else { 0 };
-                dip.push((n, g));
-                n += step;
+                db.push(20.0 * g.log10());
+                if up == 3 {
+                    break;
+                }
             }
-            dip.push(((n + 2 * step).min(next.max(n + 1)), 1.0));
-            c.dips.extend(dip);
+            out.push(Dip { at, db });
         }
+        out
+    }
+
+    /// The gain for `x`, a mic on `drum`, with its hits at `hits` (samples, in order).
+    pub fn curve(&self, x: &[f32], drum: usize, hits: &[usize]) -> Curve {
+        let hits: Vec<Stretch> = hits.iter().map(|at| self.stretch(drum, *at)).collect();
+        let dips = self.dips(x, &hits.iter().map(|h| (h.at, h.closed)).collect::<Vec<_>>());
+        Curve::new(&hits, &dips, 1.0, self.fs)
     }
 }
 
 impl Curve {
+    /// `hits` (in order) sound; what else lands in them is turned down by `depth` times its dips.
+    pub fn new(hits: &[Stretch], dips: &[Dip], depth: f32, fs: f32) -> Self {
+        let s = |v: f32| (v * fs) as usize;
+        let mut c = Self::default();
+        for h in hits {
+            let from = h.at.saturating_sub(s(EARLY_S));
+            let (until, closed) = (h.until.max(from + s(OPEN_S)), h.closed.max(h.until + 1).max(from + s(OPEN_S) + 1));
+            match c.open.last_mut() {
+                // (Still open, or as good as.)
+                Some(l) if from <= l[3] => {
+                    l[2] = l[2].max(until);
+                    l[3] = l[3].max(closed).max(l[2] + 1);
+                }
+                _ => c.open.push([from, from + s(OPEN_S).max(1), until.max(from + s(OPEN_S).max(1)), closed.max(from + s(OPEN_S).max(1) + 1)]),
+            }
+        }
+        if depth <= 0.0 {
+            return c;
+        }
+        let step = s(DIP_STEP_S).max(1);
+        for d in dips {
+            // A wanted hit's own first moments are never turned down.
+            let k = hits.partition_point(|h| h.at <= d.at + s(0.012));
+            if k > 0 && d.at < hits[k - 1].at + s(0.03) || !c.open.iter().any(|o| o[0] <= d.at && d.at < o[3]) {
+                continue;
+            }
+            let next = hits.get(k).map_or(usize::MAX, |h| h.at.saturating_sub(s(EARLY_S)));
+            let from = d.at.saturating_sub(s(0.003));
+            if d.at + 2 * step > next {
+                continue;
+            }
+            // (One dip in another's way: it goes on from where that one is.)
+            let mut first = 1.0;
+            while c.dips.last().is_some_and(|p| p.0 >= from) {
+                first = c.dips.pop().map_or(1.0, |p| p.1).min(first);
+            }
+            let first = if c.dips.last().is_none_or(|p| p.1 >= 1.0) && first >= 1.0 { 1.0 } else { first };
+            c.dips.push((from, first));
+            let mut n = d.at;
+            for db in &d.db {
+                if n + 2 * step > next {
+                    break;
+                }
+                c.dips.push((n, 10f32.powf(db * depth / 20.0)));
+                n += step;
+            }
+            c.dips.push(((n + 2 * step).min(next).max(n), 1.0));
+        }
+        c
+    }
+
     /// The gain at song samples `from..from + out.len()`. Allocation-free.
     pub fn fill(&self, from: i64, out: &mut [f32]) {
         let first = usize::try_from(from).unwrap_or(0);

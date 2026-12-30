@@ -20,8 +20,10 @@ use mite_core::handover::Handover;
 use mite_core::{AtomicF32, Registry};
 use mite_dsp::align::{self, POINTS};
 use mite_dsp::conv::{KernelLayout, KernelSet};
+use mite_dsp::strikes;
 use serde::{Deserialize, Serialize};
 
+use crate::cut::{Cut, SongGain};
 use crate::dsp::{block_len, centre, kernel_len, MAX_SHIFT_MS};
 use crate::roles::{resolve, Is, Role};
 
@@ -56,11 +58,14 @@ pub struct Mic {
     /// The phase the shift leaves (`mite_dsp::align::point_hz`); empty: none.
     pub phase: Vec<f32>,
     pub found: Option<Found>,
+    /// A tom's own hits, and what is done with the rest.
+    #[serde(skip_serializing_if = "Cut::is_default")]
+    pub cut: Cut,
 }
 
 impl Default for Mic {
     fn default() -> Self {
-        Self { role: Role::Auto, shift_ms: 0.0, inverted: false, turned: true, phase: Vec::new(), found: None }
+        Self { role: Role::Auto, shift_ms: 0.0, inverted: false, turned: true, phase: Vec::new(), found: None, cut: Cut::default() }
     }
 }
 
@@ -75,6 +80,7 @@ impl Mic {
             f.shift_ms = shift(f.shift_ms);
             phase(&mut f.phase);
         }
+        self.cut = std::mem::take(&mut self.cut).checked();
         self
     }
 
@@ -252,6 +258,25 @@ pub struct Excerpt {
 pub const EXCERPT_PRE_MS: f32 = 60.0;
 pub const EXCERPT_POST_MS: f32 = 90.0;
 
+/// A tom's whole track, to draw: its loudest every [`PEAK_S`], from `from` s into the song.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Picture {
+    pub from: f64,
+    pub peaks: Vec<f32>,
+}
+
+pub const PEAK_S: f64 = 1e-3;
+
+impl Picture {
+    /// Of `x`, which starts `from` samples into the song.
+    pub fn new(x: &[f32], from: i64, rate: f32) -> Self {
+        // (A step is no whole number of samples at 44.1 kHz: each begins where it does.)
+        let at = |k: usize| ((k as f64 * PEAK_S * f64::from(rate)) as usize).min(x.len());
+        let n = (x.len() as f64 / (PEAK_S * f64::from(rate))) as usize;
+        Self { from: from as f64 / f64::from(rate), peaks: (0..n).map(|k| x[at(k)..at(k + 1)].iter().fold(0.0f32, |m, v| m.max(v.abs()))).collect() }
+    }
+}
+
 /// One instance, as the others and every editor see it. Its locks are never taken by the audio
 /// thread.
 pub struct Member {
@@ -259,10 +284,15 @@ pub struct Member {
     mic: Mutex<Mic>,
     name: Mutex<String>,
     excerpts: Mutex<Arc<Vec<Excerpt>>>,
+    picture: Mutex<Arc<Picture>>,
+    /// Where the song is, s (bits; NaN: it does not play).
+    pub playing_at: AtomicU64,
     pub rate: AtomicF32,
     /// To the audio thread: what the mic goes through, and what to record into.
     pub kernel: Handover<KernelSet>,
     pub recording: Handover<Arc<Recording>>,
+    /// And the gain over the song that leaves a tom its own hits (`None`: none).
+    pub gain: Handover<Option<SongGain>>,
     /// Its track's items and the way to the main thread, in a host that gives them.
     items: Mutex<Option<Arc<dyn Items>>>,
     on_main: Mutex<Option<OnMain>>,
@@ -272,7 +302,7 @@ pub struct Member {
 
 impl Member {
     pub fn new(kit: &'static Kit) -> Self {
-        Self { kit, mic: Mutex::default(), name: Mutex::default(), excerpts: Mutex::default(), rate: AtomicF32::new(48_000.0), kernel: Handover::new(), recording: Handover::new(), items: Mutex::default(), on_main: Mutex::default(), gone: AtomicBool::new(false) }
+        Self { kit, mic: Mutex::default(), name: Mutex::default(), excerpts: Mutex::default(), picture: Mutex::default(), playing_at: AtomicU64::new(f64::NAN.to_bits()), gain: Handover::new(), rate: AtomicF32::new(48_000.0), kernel: Handover::new(), recording: Handover::new(), items: Mutex::default(), on_main: Mutex::default(), gone: AtomicBool::new(false) }
     }
 
     pub fn mic(&self) -> Mic {
@@ -286,18 +316,26 @@ impl Member {
         change(&mut mic);
         if *mic != was {
             // (Sent under the lock: the last to change it is the last to send.)
-            self.kernel.send(mic.kernel_set(self.rate.load()));
+            let rate = self.rate.load();
+            if (mic.shift_ms, mic.inverted, mic.turned, &mic.phase) != (was.shift_ms, was.inverted, was.turned, &was.phase) {
+                self.kernel.send(mic.kernel_set(rate));
+            }
+            if mic.cut != was.cut {
+                self.gain.send(Box::new(mic.cut.gain(rate)));
+            }
             drop(mic);
             self.kit.changed();
         }
     }
 
-    /// The kernel for a new rate; what was on its way is out of date. Not on the audio thread.
-    pub fn prepare(&self, rate: f32) -> Box<KernelSet> {
+    /// The kernel and the gain for a new rate; what was on its way is out of date. Not on the
+    /// audio thread.
+    pub fn prepare(&self, rate: f32) -> (Box<KernelSet>, Box<Option<SongGain>>) {
         let mic = lock(&self.mic);
         self.rate.store(rate);
         drop(self.kernel.take());
-        mic.kernel_set(rate)
+        drop(self.gain.take());
+        (mic.kernel_set(rate), Box::new(mic.cut.gain(rate)))
     }
 
     pub fn name(&self) -> String {
@@ -336,6 +374,15 @@ impl Member {
 
     pub fn excerpts(&self) -> Arc<Vec<Excerpt>> {
         lock(&self.excerpts).clone()
+    }
+
+    pub fn set_picture(&self, picture: Arc<Picture>) {
+        *lock(&self.picture) = picture;
+        self.kit.changed();
+    }
+
+    pub fn picture(&self) -> Arc<Picture> {
+        lock(&self.picture).clone()
     }
 
     pub fn save(&self) -> String {
@@ -667,7 +714,37 @@ impl Kit {
             });
         }
         self.keep_excerpts(takes, &places);
+        if whole_song {
+            self.cut_toms(takes);
+        }
         if open == 0 { "Every mic is in its place" } else if whole_song { "Not every mic is sure: the amber ones are for you to take or leave" } else { "Not every mic is sure: play a part where each drum is struck often" }
+    }
+
+    /// Tells every tom's own hits from the rest of the kit's, over the whole song. (Only where the
+    /// song was read: what was merely heard ends somewhere, and so would the tom.)
+    fn cut_toms(&self, takes: &[Take]) {
+        let (Some((from, n)), Some(rate)) = (overlap(takes), rate(takes)) else { return };
+        let mut drums: Vec<&str> = Vec::new();
+        let mut heard = Vec::new();
+        for t in takes.iter().filter(|t| t.is != Is::Leave && !t.rec.is_empty() && t.rec.rate == rate) {
+            let drum = if let Is::Close(d) = &t.is {
+                Some(drums.iter().position(|x| x == d).unwrap_or_else(|| { drums.push(d); drums.len() - 1 }))
+            } else {
+                None
+            };
+            heard.push((t, t.rec.read(from, n), drum));
+        }
+        if !heard.iter().any(|(t, ..)| t.is.is_tom()) {
+            return;
+        }
+        let mics: Vec<strikes::Mic<'_>> = heard.iter().map(|(_, x, drum)| strikes::Mic { audio: x, drum: *drum }).collect();
+        let found = strikes::listen(&mics, drums.len(), rate, &|| false);
+        for (t, x, drum) in &heard {
+            let (Some(m), Some(drum), true) = (t.member.upgrade(), drum, t.is.is_tom()) else { continue };
+            m.set_picture(Arc::new(Picture::new(x, from, rate)));
+            m.set(|mic| mic.cut.found(&found, x, *drum, from, rate));
+        }
+        self.changed();
     }
 
     fn keep_excerpts(&self, takes: &[Take], places: &[Option<align::Placement>]) {

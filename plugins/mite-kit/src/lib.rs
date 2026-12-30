@@ -9,12 +9,14 @@ use std::sync::Arc;
 use mite_plugin::reaper::TrackItems;
 use nih_plug::prelude::*;
 
+pub mod cut;
 pub mod dsp;
 pub mod editor;
 pub mod kit;
 pub mod params;
 pub mod presets;
 pub mod roles;
+pub mod toms;
 
 use dsp::{AlignEngine, Transport};
 use kit::{Member, KIT};

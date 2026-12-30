@@ -2,12 +2,11 @@
 
 mod common;
 
-use common::{takes, Rig, FS, MICS};
+use common::{takes, Rig, FS, MICS, Track};
 use mite_kit::dsp::{latency, AlignEngine, Transport};
-use mite_kit::kit::{Items, Job, Kit, Member, OnMain, Stage};
+use mite_kit::kit::{Job, Kit, Member, OnMain, Stage};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
-use std::thread::ThreadId;
+use std::sync::Arc;
 use std::time::Duration;
 
 #[test]
@@ -125,41 +124,11 @@ fn a_mic_is_saved_and_a_broken_one_is_harmless() {
     }
 }
 
-/// A track of a project whose main thread is `main`: its sound from `at` on.
-struct Track {
-    main: ThreadId,
-    at: i64,
-    audio: Vec<f32>,
-}
-
-impl Items for Track {
-    fn on_main(&self) -> bool {
-        std::thread::current().id() == self.main
-    }
-    fn span(&self, _: u32) -> Option<(f64, f64)> {
-        assert!(self.on_main());
-        (!self.audio.is_empty()).then(|| (self.at as f64 / f64::from(FS), (self.at + self.audio.len() as i64) as f64 / f64::from(FS)))
-    }
-    fn read(&self, from: i64, rate: u32, n: usize, _: Duration) -> Option<Vec<f32>> {
-        assert!(self.on_main() && rate == FS as u32);
-        Some((0..n.min(50_000) as i64).map(|i| usize::try_from(from + i - self.at).ok().and_then(|k| self.audio.get(k)).copied().unwrap_or(0.0)).collect())
-    }
-    fn close(&self) {}
-}
-
-/// A kit in a project, and its main thread (`None`: one that never comes round).
+/// The made-up kit in a project, each mic trimmed differently: what counts is where it is in the
+/// song.
 fn project(answers: bool) -> Rig {
     let names: Vec<&str> = MICS.iter().map(|m| m.0).collect();
-    let rig = Rig::new(&names);
-    let (tx, rx) = mpsc::channel::<Job>();
-    let main = std::thread::spawn(move || rx.iter().for_each(|job| if answers { job() }));
-    let on_main: OnMain = Arc::new(move |job| tx.send(job).expect("the main thread"));
-    for (k, (m, audio)) in rig.members.iter().zip(takes(24.0)).enumerate() {
-        // (Each trimmed differently: what counts is where it is in the song.)
-        let cut = 4000 * k;
-        m.set_host(Some(Arc::new(Track { main: main.thread().id(), at: 96_000 + cut as i64, audio: audio[cut..].to_vec() })), Some(on_main.clone()));
-    }
-    rig
+    Rig::in_project(&names, takes(24.0), FS, 96_000, answers)
 }
 
 #[test]

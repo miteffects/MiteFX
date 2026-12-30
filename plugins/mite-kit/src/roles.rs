@@ -41,6 +41,11 @@ impl Is {
         }
     }
 
+    /// A tom's close mic: the ones that are cut to their own hits.
+    pub fn is_tom(&self) -> bool {
+        matches!(self, Self::Close(d) if d.starts_with("Tom") || d.starts_with("Floor"))
+    }
+
     pub fn label(&self) -> &str {
         match self {
             Self::Reference => "Reference",

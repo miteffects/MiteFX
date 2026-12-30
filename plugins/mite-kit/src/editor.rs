@@ -7,6 +7,7 @@
 //!   and its phase. An amber mark is a place that is not sure: a click takes it.
 //! - **ALIGN** listens to every mic while the song plays. **The switch** plays the whole kit as
 //!   recorded, at the level it comes (never matched). Ctrl+Z undoes.
+//! - **Timing | Toms:** the second page cuts the toms to their own hits ([`crate::toms`]).
 
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -27,6 +28,7 @@ use crate::dsp::{centre, latency, MAX_SHIFT_MS};
 use crate::kit::{Excerpt, Member, Mic, Stage, EXCERPT_PRE_MS};
 use crate::params::BYPASS;
 use crate::roles::{Is, ROLES, ROLE_NAMES};
+use crate::toms::Toms;
 
 pub const ACCENT: &str = "align";
 pub const WIDTH: f64 = 1100.0;
@@ -43,6 +45,7 @@ const ROLE_X: f64 = 142.0;
 const LANE_MAX: f64 = 64.0;
 const LANE_MIN: f64 = 34.0;
 const ALIGN: Rect = Rect::new(WIDTH - 126.0, 9.0, WIDTH - 16.0, 39.0);
+const PAGES: [Rect; 2] = [Rect::new(118.0, 9.0, 190.0, 39.0), Rect::new(196.0, 9.0, 268.0, 39.0)];
 const COMPARE: Rect = Rect::new(WIDTH - 262.0, 9.0, WIDTH - 136.0, 39.0);
 
 const ON_OFF: ParamSpec = ParamSpec { id: BYPASS.id, name: BYPASS.name, unit: "", min: 0.0, max: 1.0, default: 0.0, scale: ParamScale::Linear, smoothing_ms: 0.0, decimals: 0, wheel_step: 0.25, wheel_step_fine: 0.05, display: ParamDisplay::Number };
@@ -57,6 +60,7 @@ enum Hot {
     None,
     Align,
     Compare,
+    Page(usize),
     Role(usize),
     Lane(usize),
     Shift(usize),
@@ -112,13 +116,17 @@ pub struct AlignView {
     drag: Option<Drag>,
     menu: Option<(Arc<Member>, Dropdown)>,
     footer: Footer,
+    /// The Toms page, and whether it is shown.
+    pub toms: Toms,
+    cutting: bool,
 }
 
 impl AlignView {
     pub fn new(me: Arc<Member>) -> Self {
         let toggles = vec![FooterToggle { id: BYPASS.id, glyph: ToggleGlyph::Bypass, words: "Bypass: this mic as recorded, at the same latency" }];
         let footer = Footer::new(BOTTOM, (WIDTH, HEIGHT), toggles, Vec::new());
-        let mut v = Self { me, seen: None, rows: Vec::new(), drum: String::new(), view: (-4.0, 16.0), scroll: 0, hot: Hot::None, drag: None, menu: None, footer };
+        let toms = Toms::new(me.clone(), Rect::new(0.0, TOP, WIDTH, BOTTOM), (X0, X1));
+        let mut v = Self { toms, cutting: false, me, seen: None, rows: Vec::new(), drum: String::new(), view: (-4.0, 16.0), scroll: 0, hot: Hot::None, drag: None, menu: None, footer };
         v.refresh();
         v
     }
@@ -138,6 +146,7 @@ impl AlignView {
         }
         let mut old = std::mem::take(&mut self.rows);
         let mics = self.me.kit.mics(&self.me);
+        self.toms.refresh(&mics);
         // The drum shown, else the first that has a picture.
         let has = |d: &str| mics.iter().any(|(m, _)| m.excerpts().iter().any(|e| e.drum == d));
         if !has(&self.drum) {
@@ -211,6 +220,12 @@ impl AlignView {
         }
         if COMPARE.contains(p) {
             return Hot::Compare;
+        }
+        if let Some(k) = PAGES.iter().position(|r| r.contains(p)) {
+            return Hot::Page(k);
+        }
+        if self.cutting {
+            return Hot::None;
         }
         for i in self.visible() {
             let r = self.lane(i);
@@ -394,11 +409,13 @@ impl AlignView {
             Hot::Align if self.me.kit.progress().stage == Stage::Reading => say("Stop: every mic stays where it is"),
             Hot::Align if self.me.kit.running() => say("Stop here, and use what was heard"),
             Hot::Align => say(if self.me.reads_items() {
-                "Read every mic's track, the whole song, and put each in its place · no need to play · every mic needs its own Mite Kit, first on its track"
+                "Read every mic's track, the whole song, put each in its place and cut the toms to their own hits · no need to play · every mic needs its own Mite Kit, first on its track"
             } else {
                 "Listen to every mic while the song plays, then put each in its place · about 10 s, with every drum struck · every mic needs its own Mite Kit, first on its track"
             }),
             Hot::Compare => say("The whole kit as it was recorded, or aligned · the level stays as it comes · renders are always aligned"),
+            Hot::Page(0) => say("Timing: where each mic belongs"),
+            Hot::Page(_) => say("Toms: each cut to its own hits"),
             Hot::Role(i) if row(i).mic.role == crate::roles::Role::Auto => say("What this mic is, by its track's name · click to say it yourself · the reference stays; the others move to it"),
             Hot::Role(_) => say("What this mic is, as you said · the reference stays; the others move to it"),
             Hot::Shift(i) => match &row(i).mic.found {
@@ -411,6 +428,7 @@ impl AlignView {
             Hot::Phase(_) => say("Phase: what the shift leaves, turned back below 3 kHz"),
             Hot::Lane(i) if Self::moves(row(i)) => say("Lit: as it plays · outline: as recorded · drag: move it · double-click: where it belongs · click: its own drum's hit · wheel: zoom"),
             Hot::Lane(_) => say("The reference: the others line up with it · wheel: zoom"),
+            Hot::None if self.cutting => self.toms.help(),
             Hot::None => say("One Mite Kit on every mic, first on its track · Align: all of them at once · switch the tracks' own polarity buttons off"),
         }
     }
@@ -466,9 +484,13 @@ impl View for AlignView {
         let raw = kit.as_recorded.load(Ordering::Relaxed);
         cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.window, None, &Rect::new(0.0, 0.0, WIDTH, HEIGHT));
         cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.display, None, &Rect::new(X0, TOP, X1, BOTTOM));
-        self.draw_ruler(cx);
-        for i in self.visible() {
-            self.draw_row(cx, i, raw);
+        if self.cutting {
+            self.toms.draw(cx);
+        } else {
+            self.draw_ruler(cx);
+            for i in self.visible() {
+                self.draw_row(cx, i, raw);
+            }
         }
         // Header.
         cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, theme.line, None, &Line::new((0.0, HEADER - 0.5), (WIDTH, HEADER - 0.5)));
@@ -482,8 +504,12 @@ impl View for AlignView {
             Stage::Reading => format!("Reading the song, {:.0} %", p.read * 100.0),
             Stage::Working => "Working it out…".to_owned(),
         };
-        cx.text.draw(cx.scene, &text, 0.5 * (X0 + X1) - 40.0, 16.0, TextStyle::BODY.sized(12.5), if p.stage == Stage::Idle { theme.text_mid } else { theme.text_strong }, Align::Center);
+        cx.text.draw(cx.scene, &text, 0.5 * (PAGES[1].x1 + COMPARE.x0), 16.0, TextStyle::BODY.sized(12.5), if p.stage == Stage::Idle { theme.text_mid } else { theme.text_strong }, Align::Center);
         let busy = p.stage != Stage::Idle;
+        for (k, label) in ["Timing", "Toms"].into_iter().enumerate() {
+            let ink = mite_ui::paint::icon_button(cx.scene, theme, PAGES[k], theme.panel_control, self.hot == Hot::Page(k), self.cutting == (k == 1), theme.accent);
+            cx.text.draw(cx.scene, label, PAGES[k].center().x, PAGES[k].center().y - 8.0, TextStyle::BODY.sized(12.5).weighted(700.0), ink, Align::Center);
+        }
         for (r, hot, on, label) in [(COMPARE, Hot::Compare, raw, "As recorded"), (ALIGN, Hot::Align, busy, if busy { "Stop" } else { "Align" })] {
             let ink = mite_ui::paint::icon_button(cx.scene, theme, r, theme.panel_control, self.hot == hot, on, if hot == Hot::Compare { theme.warn } else { theme.accent });
             cx.text.draw(cx.scene, label, r.center().x, r.center().y - 8.0, TextStyle::BODY.sized(12.5).weighted(700.0), ink, Align::Center);
@@ -520,6 +546,23 @@ impl View for AlignView {
         if self.drag.is_none() && self.footer.event(event, host) {
             return true;
         }
+        if self.cutting {
+            let hot = match *event {
+                UiEvent::PointerMove { pos, .. } | UiEvent::PointerDown { pos, .. } | UiEvent::Wheel { pos, .. } | UiEvent::DoubleClick { pos, .. } | UiEvent::Type { pos, .. } => self.hot_at(pos),
+                UiEvent::PointerLeft => Hot::None,
+                _ => self.hot,
+            };
+            let lit = std::mem::replace(&mut self.hot, hot) != hot;
+            // (A drag begun on the page goes on wherever it leads.)
+            if (hot == Hot::None || self.toms.is_held()) && self.toms.event(event) {
+                // (What it changed is seen at once.)
+                self.refresh();
+                return true;
+            }
+            if lit && matches!(event, UiEvent::PointerMove { .. }) {
+                return true;
+            }
+        }
         match *event {
             UiEvent::PointerMove { pos, mods } => {
                 let per_px = self.ms_per_px() * if mods.shift { 0.1 } else { 1.0 };
@@ -548,6 +591,7 @@ impl View for AlignView {
                 match self.hot {
                     Hot::None => return false,
                     Hot::Align => self.me.kit.align(&self.me),
+                    Hot::Page(k) => self.cutting = k == 1,
                     Hot::Compare => {
                         self.me.kit.as_recorded.fetch_xor(true, Ordering::Relaxed);
                         self.me.kit.changed();
@@ -596,7 +640,7 @@ impl View for AlignView {
                 false
             }
             UiEvent::Wheel { pos, lines, mods } => {
-                if self.drag.is_some() || !(HEADER..BOTTOM).contains(&pos.y) {
+                if self.cutting || self.drag.is_some() || !(HEADER..BOTTOM).contains(&pos.y) {
                     return false;
                 }
                 // Over the lanes it zooms around the pointer, beside them it scrolls.
@@ -626,6 +670,8 @@ impl View for AlignView {
     }
 
     fn tick(&mut self, _host: &dyn ParamHost) -> bool {
-        self.seen != Some(self.me.kit.version())
+        // (Asked first: it follows the song even when something else changed.)
+        let plays = self.toms.tick() && self.cutting;
+        plays || self.seen != Some(self.me.kit.version())
     }
 }

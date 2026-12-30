@@ -3,7 +3,8 @@
 //!     cargo run -p mite_kit --example snapshot -- out.png [scale] [dark|light|hc|cb]
 //!
 //! `MITE_KIT_SNAP_FRESH=1` shows it before ALIGN; `MITE_KIT_SNAP_POINTER=<x>,<y>` puts the
-//! pointer there, `MITE_KIT_SNAP_CLICK=<x>,<y>` clicks there; `MITE_KIT_SNAP_FILES=
+//! pointer there, `MITE_KIT_SNAP_CLICK=<x>,<y>` clicks there (`<x>,<y>,<x>,<y>`: one after
+//! the other), `MITE_KIT_SNAP_WHEEL=<x>,<y>,<lines>` turns the wheel; `MITE_KIT_SNAP_FILES=
 //! <name>=<mono f32>,…` aligns these takes instead (`MITE_KIT_SNAP_RATE`, else 48 kHz).
 
 #[path = "../tests/common/mod.rs"]
@@ -25,18 +26,17 @@ fn rig() -> Rig {
             (name.to_owned(), std::fs::read(path).expect("audio").chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().expect("4"))).collect())
         }).unzip();
         let rate = numbers("MITE_KIT_SNAP_RATE").map_or(common::FS, |r| r[0] as f32);
-        let mut rig = Rig::at(&names.iter().map(String::as_str).collect::<Vec<_>>(), rate);
+        let rig = Rig::in_project(&names.iter().map(String::as_str).collect::<Vec<_>>(), takes, rate, 0, true);
+        let t = std::time::Instant::now();
         rig.kit.align(&rig.members[0]);
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        rig.play(&takes, 0);
-        rig.stop();
         rig.wait();
+        println!("read and worked out in {:.1} s", t.elapsed().as_secs_f32());
         return rig;
     }
     if std::env::var("MITE_KIT_SNAP_FRESH").is_ok() {
         return Rig::new(&MICS.iter().map(|m| m.0).collect::<Vec<_>>());
     }
-    Rig::aligned(14.0)
+    Rig::read(24.0)
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -62,9 +62,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let theme = Theme::load(theme, ACCENT);
     // (The footer's buttons are where they were last drawn.)
     let _ = render_view(&mut view, &host_params, &theme, scale)?;
-    if let Some([x, y]) = numbers("MITE_KIT_SNAP_CLICK").as_deref() {
-        view.event(&UiEvent::PointerDown { pos: (*x, *y).into(), button: MouseButton::Left, mods }, &host_params);
-        view.event(&UiEvent::PointerUp { pos: (*x, *y).into(), button: MouseButton::Left, mods }, &host_params);
+    for p in numbers("MITE_KIT_SNAP_CLICK").unwrap_or_default().chunks_exact(2) {
+        view.event(&UiEvent::PointerDown { pos: (p[0], p[1]).into(), button: MouseButton::Left, mods }, &host_params);
+        view.event(&UiEvent::PointerUp { pos: (p[0], p[1]).into(), button: MouseButton::Left, mods }, &host_params);
+    }
+    if let Some([x, y, lines]) = numbers("MITE_KIT_SNAP_WHEEL").as_deref() {
+        view.event(&UiEvent::Wheel { pos: (*x, *y).into(), lines: *lines as f32, mods }, &host_params);
     }
     if let Some([x, y]) = numbers("MITE_KIT_SNAP_POINTER").as_deref() {
         view.event(&UiEvent::PointerMove { pos: (*x, *y).into(), mods }, &host_params);

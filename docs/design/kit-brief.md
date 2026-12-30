@@ -114,4 +114,5 @@ Asked for by the user in place of Mite Cut ("not a good one"): every mic of the 
 - **Ends** follow the user's: hold until the drum is 12 dB down, then a fade about as long again.
 - **What went wrong on the way:** fingerprints refined on soft hits drift onto the snare; a crash makes a tom "sound" that its own mic did not hear (only what the mic held counts); a free fingerprint can become a copy of a drum; a drum nobody plays hides its neighbour. Each is a rule in the code, the last two are tests.
 - **Not judged:** kick and snare (no hand edits to compare with).
-- **Next:** the user listens (`strikes_probe` cuts the takes), then the plugin: the cut before the filter, by song position; hits on the waveform, a click keeps or removes one. Then Mite Cut goes.
+- **In the plugin** (`cut.rs`, `toms.rs`): the user wants to tweak while listening, not to be handed files. ALIGN reads the song once; each hit keeps how far it is over the line, its length and its dips, so KEEP, LENGTH, DIPS and a click on a hit only build a new gain curve (faded in over 5 ms). The gain is applied before the filter, by song position; stopped, or outside what was read, the track passes. Where ALIGN could only listen, nothing is cut. What the user said of a hit survives the next ALIGN.
+- Then Mite Cut goes, once the user is happy with this.

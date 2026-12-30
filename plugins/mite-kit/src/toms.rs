@@ -1,0 +1,508 @@
+//! The Toms page: every tom's whole track, lit where it sounds, dim where it is cut.
+//!
+//! - **A mark on top** is a hit: filled, it sounds; hollow, it is left out; amber, it is near the
+//!   line. A click on it (or under it) turns it over, for every mic of that tom.
+//! - **KEEP** moves the line (the hits go one by one, the least likely first), **LENGTH** how long
+//!   each sounds, **DIPS** how far another drum landing in the ring is turned down. All of them
+//!   while the song plays.
+//! - The wheel zooms, a drag moves along the song.
+//!
+//! Levels are drawn in dB: bleed 30 dB under a hit is what the page is about.
+
+use std::cell::RefCell;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use mite_core::{ParamDisplay, ParamScale, ParamSpec};
+use mite_ui::kurbo::{Affine, BezPath, Circle, Line, Point, Rect, RoundedRect, Stroke};
+use mite_ui::peniko::Fill;
+use mite_ui::widgets::Help;
+use mite_ui::widgets::knob::{Knob, KnobKind};
+use mite_ui::{Align, DrawCx, MouseButton, ParamHost, TextStyle, UiEvent};
+
+use crate::cut::{Cut, DIPS_MOST, KEEP_DB, LENGTH};
+use crate::kit::{Member, Picture, PEAK_S};
+use crate::roles::Is;
+
+const fn dial(id: &'static str, name: &'static str, unit: &'static str, min: f32, max: f32, default: f32, scale: ParamScale, wheel: f32) -> ParamSpec {
+    ParamSpec { id, name, unit, min, max, default, scale, smoothing_ms: 0.0, decimals: 0, wheel_step: wheel, wheel_step_fine: wheel * 0.2, display: ParamDisplay::Number }
+}
+
+const DIALS: [ParamSpec; 3] = [
+    dial("keep", "Keep", "dB", -KEEP_DB, KEEP_DB, 0.0, ParamScale::Linear, 1.0),
+    dial("length", "Length", "%", 100.0 * LENGTH.0, 100.0 * LENGTH.1, 100.0, ParamScale::Log, 5.0),
+    dial("dips", "Dips", "%", 0.0, 100.0 * DIPS_MOST, 100.0, ParamScale::Linear, 5.0),
+];
+const LABELS: [&str; 3] = ["KEEP", "LENGTH", "DIPS"];
+const LANE_MAX: f64 = 172.0;
+/// The lowest level drawn, dB under the track's loudest.
+const RANGE_DB: f32 = 54.0;
+/// The closest look, s across.
+const CLOSEST_S: f64 = 0.25;
+/// Marks of what is left out crowd a long view: only from this near on, s across.
+const MARKS_S: f64 = 40.0;
+const REACH_PX: f64 = 8.0;
+
+/// One tom's cut as the dials see it.
+struct Dials<'a> {
+    me: &'a Arc<Member>,
+    member: &'a Arc<Member>,
+}
+
+fn spec(id: &str) -> &'static ParamSpec {
+    DIALS.iter().find(|s| s.id == id).unwrap_or(&DIALS[0])
+}
+
+impl ParamHost for Dials<'_> {
+    fn normalized(&self, id: &str) -> f32 {
+        let cut = self.member.mic().cut;
+        spec(id).normalize(match id { "keep" => cut.keep, "length" => 100.0 * cut.length, _ => 100.0 * cut.dips })
+    }
+    fn plain(&self, id: &str, normalized: f32) -> f32 {
+        spec(id).denormalize(normalized)
+    }
+    fn normalize(&self, id: &str, plain: f32) -> f32 {
+        spec(id).normalize(plain)
+    }
+    fn default_normalized(&self, id: &str) -> f32 {
+        spec(id).normalize(spec(id).default)
+    }
+    fn begin_gesture(&self, _: &str) {
+        self.me.kit.mark(self.me);
+    }
+    fn set_normalized(&self, id: &str, normalized: f32) {
+        let v = spec(id).denormalize(normalized.clamp(0.0, 1.0));
+        self.member.set(|m| match id { "keep" => m.cut.keep = v, "length" => m.cut.length = v / 100.0, _ => m.cut.dips = v / 100.0 });
+    }
+    fn end_gesture(&self, _: &str) {}
+}
+
+/// A lane's paths around y = 0, as long as the view, the height and the cut stay.
+struct Drawn {
+    view: (f64, f64),
+    height: f64,
+    whole: BezPath,
+    sounds: BezPath,
+}
+
+struct Lane {
+    member: Arc<Member>,
+    name: String,
+    drum: String,
+    cut: Cut,
+    picture: Arc<Picture>,
+    /// The gain at every peak.
+    gain: Vec<f32>,
+    loudest: f32,
+    dials: [Knob; 3],
+    drawn: RefCell<Option<Drawn>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Hot {
+    None,
+    Switch(usize),
+    Hit(usize, usize),
+    Lane,
+    Dial(usize),
+}
+
+struct Pan {
+    x: f64,
+    moved: bool,
+}
+
+/// The page, in `area` (the lanes from `x0` to `x1`).
+pub struct Toms {
+    me: Arc<Member>,
+    area: Rect,
+    x: (f64, f64),
+    lanes: Vec<Lane>,
+    /// The song's stretch there is, and the one shown, s.
+    song: (f64, f64),
+    view: (f64, f64),
+    hot: Hot,
+    pan: Option<Pan>,
+    /// Where the playhead was last looked at.
+    at: f64,
+}
+
+fn clock(t: f64, step: f64) -> String {
+    let t = t.max(0.0);
+    let (m, s) = ((t / 60.0).floor(), t % 60.0);
+    if step < 0.1 { format!("{m:.0}:{s:05.2}") } else if step < 1.0 { format!("{m:.0}:{s:04.1}") } else { format!("{m:.0}:{s:02.0}") }
+}
+
+impl Toms {
+    pub fn new(me: Arc<Member>, area: Rect, x: (f64, f64)) -> Self {
+        Self { me, area, x, lanes: Vec::new(), song: (0.0, 0.0), view: (0.0, 0.0), hot: Hot::None, pan: None, at: f64::NAN }
+    }
+
+    /// The kit changed.
+    pub fn refresh(&mut self, mics: &[(Arc<Member>, Is)]) {
+        let mut old = std::mem::take(&mut self.lanes);
+        for (member, is) in mics.iter().filter(|(_, is)| is.is_tom()) {
+            let (cut, picture) = (member.mic().cut, member.picture());
+            let kept = old.iter().position(|l| Arc::ptr_eq(&l.member, member)).map(|i| old.swap_remove(i));
+            let mut lane = kept.unwrap_or_else(|| Lane {
+                member: member.clone(), name: String::new(), drum: String::new(), cut: Cut::default(), picture: Arc::default(), gain: Vec::new(), loudest: 0.0,
+                dials: std::array::from_fn(|k| Knob::new(DIALS[k], LABELS[k], if k == 0 { KnobKind::Bipolar } else { KnobKind::Unipolar }, Point::ZERO, 46.0)),
+                drawn: RefCell::new(None),
+            });
+            lane.name = member.name();
+            is.label().clone_into(&mut lane.drum);
+            if lane.cut != cut || !Arc::ptr_eq(&lane.picture, &picture) || lane.gain.is_empty() {
+                // (A saved project knows its hits, not its waveforms: the hits stand for them.)
+                let (from, n) = if picture.peaks.is_empty() { (cut.from, ((cut.to - cut.from) / PEAK_S) as usize) } else { (picture.from, picture.peaks.len()) };
+                lane.gain = vec![1.0; n];
+                if let Some(g) = cut.gain((1.0 / PEAK_S) as f32) {
+                    g.fill((from / PEAK_S).round() as i64, &mut lane.gain);
+                }
+                lane.loudest = picture.peaks.iter().copied().fold(0.0, f32::max);
+                (lane.cut, lane.picture) = (cut, picture);
+                *lane.drawn.borrow_mut() = None;
+            }
+            self.lanes.push(lane);
+        }
+        let ready = || self.lanes.iter().filter(|l| l.cut.to > l.cut.from);
+        let song = (ready().map(|l| l.cut.from).fold(f64::MAX, f64::min), ready().map(|l| l.cut.to).fold(0.0, f64::max));
+        let song = if song.1 > song.0 { song } else { (0.0, 0.0) };
+        if song != self.song {
+            self.song = song;
+            self.view = song;
+        }
+        let rects: Vec<Rect> = (0..self.lanes.len()).map(|i| self.lane(i)).collect();
+        for (lane, r) in self.lanes.iter_mut().zip(rects) {
+            for (k, d) in lane.dials.iter_mut().enumerate() {
+                d.center = Point::new(self.x.1 + 34.0 + 52.0 * k as f64, r.center().y - 7.0);
+            }
+        }
+    }
+
+    fn lane(&self, i: usize) -> Rect {
+        let h = (self.area.height() / self.lanes.len().max(1) as f64).min(LANE_MAX);
+        let y = self.area.y0 + i as f64 * h;
+        Rect::new(self.area.x0, y, self.area.x1, y + h)
+    }
+
+    fn switch(r: Rect) -> Rect {
+        Rect::new(14.0, r.center().y + 8.0, 74.0, r.center().y + 34.0)
+    }
+
+    fn per_px(&self) -> f64 {
+        (self.view.1 - self.view.0) / (self.x.1 - self.x.0)
+    }
+
+    fn x_of(&self, t: f64) -> f64 {
+        self.x.0 + (t - self.view.0) / self.per_px().max(1e-9)
+    }
+
+    fn shows(&self, lane: &Lane, hit: usize) -> bool {
+        let h = &lane.cut.hits[hit];
+        lane.cut.kept(h) || lane.cut.unsure(h) || h.hand.is_some() || self.view.1 - self.view.0 < MARKS_S
+    }
+
+    /// The middle of lane `i`'s mark of its hit `k` (tests and tools).
+    pub fn mark_point(&self, i: usize, k: usize) -> Point {
+        Point::new(self.x_of(self.lanes[i].cut.hits[k].at), self.lane(i).y0 + 11.0)
+    }
+
+    /// Lane `i`'s switch and its dials (tests and tools).
+    pub fn control_points(&self, i: usize) -> [Point; 4] {
+        let l = &self.lanes[i];
+        [Self::switch(self.lane(i)).center(), l.dials[0].center, l.dials[1].center, l.dials[2].center]
+    }
+
+    pub fn span(&self) -> (f64, f64) {
+        self.view
+    }
+
+    fn hot_at(&self, p: Point) -> Hot {
+        for (i, lane) in self.lanes.iter().enumerate() {
+            let r = self.lane(i);
+            if !r.contains(p) {
+                continue;
+            }
+            if Self::switch(r).contains(p) {
+                return Hot::Switch(i);
+            }
+            if let Some(k) = lane.dials.iter().position(|d| d.bounds().contains(p)) {
+                return Hot::Dial(k);
+            }
+            if (self.x.0..self.x.1).contains(&p.x) && lane.cut.ready() {
+                let near = (0..lane.cut.hits.len()).filter(|k| self.shows(lane, *k)).map(|k| (k, (self.x_of(lane.cut.hits[k].at) - p.x).abs())).min_by(|a, b| a.1.total_cmp(&b.1));
+                return match near {
+                    Some((k, d)) if d <= REACH_PX => Hot::Hit(i, k),
+                    _ => Hot::Lane,
+                };
+            }
+        }
+        Hot::None
+    }
+
+    fn move_view(&mut self, from: f64, span: f64) {
+        let whole = self.song.1 - self.song.0;
+        let span = span.clamp(CLOSEST_S.min(whole), whole);
+        let from = from.clamp(self.song.0, self.song.1 - span);
+        self.view = (from, from + span);
+    }
+
+    /// Turns a hit over, on every mic of its tom.
+    fn turn(&self, i: usize, k: usize) {
+        let lane = &self.lanes[i];
+        let hit = lane.cut.hits[k];
+        let keep = !lane.cut.kept(&hit);
+        self.me.kit.mark(&self.me);
+        for l in self.lanes.iter().filter(|l| l.drum == lane.drum) {
+            l.member.set(|m| {
+                let line = m.cut.keep;
+                for h in m.cut.hits.iter_mut().filter(|h| (h.at - hit.at).abs() < 0.02) {
+                    // (Back to what the ears say: nothing said by hand.)
+                    h.hand = (keep != (h.over + line > 0.0)).then_some(keep);
+                }
+            });
+        }
+    }
+
+    /// Where the song plays; whether that asks for a new picture.
+    pub fn tick(&mut self) -> bool {
+        let at = f64::from_bits(self.me.playing_at.load(Ordering::Relaxed));
+        let was = std::mem::replace(&mut self.at, at);
+        // Played over the right edge: the next page.
+        let span = self.view.1 - self.view.0;
+        if at >= self.view.1 && was < self.view.1 && was >= self.view.0 && self.pan.is_none() {
+            self.move_view(self.view.1, span);
+            return true;
+        }
+        at.to_bits() != was.to_bits() && (at.is_nan() != was.is_nan() || ((at - was) / self.per_px().max(1e-9)).abs() > 0.25)
+    }
+
+    fn paths(&self, lane: &Lane, height: f64) -> [BezPath; 2] {
+        let from = if lane.picture.peaks.is_empty() { lane.cut.from } else { lane.picture.from };
+        let half = 0.5 * height - 24.0;
+        let y = |v: f32| {
+            let db = 20.0 * (v / lane.loudest.max(1e-9)).max(1e-9).log10();
+            half * f64::from((1.0 + db / RANGE_DB).clamp(0.0, 1.0))
+        };
+        let peaks = &lane.picture.peaks;
+        let n = (self.x.1 - self.x.0) as usize;
+        let mut tops = [Vec::with_capacity(n + 1), Vec::with_capacity(n + 1)];
+        for px in 0..=n {
+            let t = self.view.0 + px as f64 * self.per_px() - from;
+            let a = (t / PEAK_S).max(0.0) as usize;
+            let b = (((t + self.per_px()) / PEAK_S).max(0.0) as usize).max(a + 1).min(lane.gain.len());
+            let (mut whole, mut sounds) = (0.0f32, 0.0f32);
+            for i in a.min(b)..b {
+                if peaks.is_empty() {
+                    sounds = sounds.max(lane.gain[i]);
+                } else {
+                    whole = whole.max(peaks[i]);
+                    sounds = sounds.max(peaks[i] * lane.gain[i]);
+                }
+            }
+            tops[0].push(y(whole));
+            tops[1].push(if peaks.is_empty() { 0.6 * half * f64::from(sounds) } else { y(sounds) });
+        }
+        tops.map(|v| {
+            let mut p = BezPath::new();
+            p.move_to((self.x.0, 0.0));
+            v.iter().enumerate().for_each(|(i, h)| p.line_to((self.x.0 + i as f64, -h)));
+            v.iter().enumerate().rev().for_each(|(i, h)| p.line_to((self.x.0 + i as f64, *h)));
+            p.close_path();
+            p
+        })
+    }
+
+    pub fn draw(&self, cx: &mut DrawCx<'_>) {
+        let theme = cx.theme;
+        let (x0, x1) = self.x;
+        if self.lanes.is_empty() {
+            cx.text.draw(cx.scene, "No toms yet: put Mite Kit on their tracks", 0.5 * (x0 + x1), self.area.center().y - 8.0, TextStyle::BODY.sized(13.0), theme.text_mid, Align::Center);
+            return;
+        }
+        // The song's time.
+        if self.view.1 > self.view.0 {
+            let step = [0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0].into_iter().find(|s| s / self.per_px() >= 58.0).unwrap_or(300.0);
+            let mut k = (self.view.0 / step).ceil();
+            while k * step <= self.view.1 {
+                let x = self.x_of(k * step).round() + 0.5;
+                cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, theme.grid_minor, None, &Line::new((x, self.area.y0 - 5.0), (x, self.area.y1)));
+                let label = clock(k * step, step);
+                let half = f64::from(cx.text.measure(&label, TextStyle::LABEL.sized(9.0))) / 2.0;
+                if x - half >= x0 && x + half <= x1 {
+                    cx.text.draw(cx.scene, &label, x, self.area.y0 - 21.0, TextStyle::LABEL.sized(9.0), theme.text_lo, Align::Center);
+                }
+                k += 1.0;
+            }
+        }
+        for (i, lane) in self.lanes.iter().enumerate() {
+            self.draw_lane(cx, i, lane);
+        }
+        if (self.view.0..self.view.1).contains(&self.at) {
+            let x = self.x_of(self.at);
+            cx.scene.stroke(&Stroke::new(1.5), Affine::IDENTITY, theme.text_strong, None, &Line::new((x, self.area.y0), (x, self.lane(self.lanes.len() - 1).y1)));
+        }
+    }
+
+    fn draw_lane(&self, cx: &mut DrawCx<'_>, i: usize, lane: &Lane) {
+        let theme = cx.theme;
+        let r = self.lane(i);
+        let mid = r.center().y;
+        let own = Arc::ptr_eq(&lane.member, &self.me);
+        cx.begin_clip(&Rect::new(14.0, r.y0, self.x.0 - 10.0, r.y1));
+        let name = if lane.name.is_empty() { "Unnamed track" } else { &lane.name };
+        cx.text.draw(cx.scene, name, 14.0, mid - 16.0, TextStyle::BODY.sized(13.0).weighted(if own { 700.0 } else { 500.0 }), if own { theme.text_strong } else { theme.text_hi }, Align::Left);
+        cx.end_clip();
+        let b = Self::switch(r);
+        let ink = mite_ui::paint::icon_button(cx.scene, theme, b, theme.panel_control, self.hot == Hot::Switch(i), lane.cut.on, theme.accent);
+        cx.text.draw(cx.scene, "Cut", b.center().x, b.center().y - 8.0, TextStyle::BODY.sized(12.0).weighted(700.0), ink, Align::Center);
+        let dials = Dials { me: &self.me, member: &lane.member };
+        {
+            let mut cx = DrawCx { scene: cx.scene, theme: cx.theme, text: cx.text, host: &dials, size: cx.size, fx: cx.fx };
+            lane.dials.iter().for_each(|d| d.draw(&mut cx));
+        }
+        cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, theme.line, None, &Line::new((0.0, r.y1), (r.x1, r.y1)));
+        if !lane.cut.ready() {
+            let say = if lane.cut.to > lane.cut.from { "Not struck in this song" } else { "Press Align: it finds this tom's hits" };
+            cx.text.draw(cx.scene, say, 0.5 * (self.x.0 + self.x.1), mid - 8.0, TextStyle::BODY.sized(12.5), theme.text_mid, Align::Center);
+            return;
+        }
+        cx.begin_clip(&Rect::new(self.x.0, r.y0, self.x.1, r.y1));
+        {
+            let mut drawn = lane.drawn.borrow_mut();
+            if drawn.as_ref().is_none_or(|d| d.view != self.view || d.height != r.height()) {
+                let [whole, sounds] = self.paths(lane, r.height());
+                *drawn = Some(Drawn { view: self.view, height: r.height(), whole, sounds });
+            }
+            if let Some(d) = &*drawn {
+                let at = Affine::translate((0.0, mid + 8.0));
+                cx.scene.fill(Fill::NonZero, at, theme.text_lo.multiply_alpha(0.35), None, &d.whole);
+                cx.scene.fill(Fill::NonZero, at, theme.accent.multiply_alpha(if lane.cut.on { 0.85 } else { 0.4 }), None, &d.sounds);
+            }
+        }
+        for (k, h) in lane.cut.hits.iter().enumerate() {
+            if h.at < self.view.0 || h.at > self.view.1 || !self.shows(lane, k) {
+                continue;
+            }
+            let c = Point::new(self.x_of(h.at), r.y0 + 11.0);
+            let (kept, unsure, hot) = (lane.cut.kept(h), lane.cut.unsure(h), self.hot == Hot::Hit(i, k));
+            let ink = if unsure { theme.warn } else if kept { theme.accent } else { theme.text_mid };
+            if hot {
+                cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, ink.multiply_alpha(0.8), None, &Line::new((c.x, c.y), (c.x, r.y1 - 6.0)));
+            }
+            let size = if hot { 5.0 } else { 3.5 };
+            if kept {
+                cx.scene.fill(Fill::NonZero, Affine::IDENTITY, ink, None, &Circle::new(c, size));
+            } else {
+                cx.scene.stroke(&Stroke::new(1.3), Affine::IDENTITY, ink, None, &Circle::new(c, size - 0.6));
+            }
+            if h.hand.is_some() {
+                cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, theme.text_strong, None, &RoundedRect::from_rect(Rect::from_center_size(c, (12.0, 12.0)), 3.0));
+            }
+        }
+        cx.end_clip();
+    }
+
+    pub fn help(&self) -> Help {
+        let say = |s: &str| Help::default().text(s);
+        match self.hot {
+            Hot::Switch(_) => say("Cut: only this tom's own hits sound, or the track as recorded"),
+            Hot::Hit(i, k) => {
+                let cut = &self.lanes[i].cut;
+                let h = &cut.hits[k];
+                say(match (cut.kept(h), cut.unsure(h)) {
+                    (true, false) => "A hit of this tom · click: leave it out",
+                    (true, true) => "Kept, but not sure it is this tom · click: leave it out",
+                    (false, true) => "Left out, but it may be this tom · click: keep it",
+                    (false, false) => "Left out: another drum, or the tom ringing along · click: keep it",
+                })
+            }
+            Hot::Dial(0) => say("Keep: up, softer and less certain hits sound too; down, only the clearest · turn it while the song plays"),
+            Hot::Dial(1) => say("Length: how long each hit holds and fades"),
+            Hot::Dial(_) => say("Dips: how far a snare landing in the tom's ring is turned down · 0 %: not at all"),
+            _ => say("Lit: what sounds · dim: what is cut · click a mark to keep or leave a hit · wheel: zoom · drag: along the song"),
+        }
+    }
+
+    /// A dial is turned, or the song dragged.
+    pub fn is_held(&self) -> bool {
+        self.pan.is_some() || self.lanes.iter().any(|l| l.dials.iter().any(|d| d.is_dragging() || d.is_typing()))
+    }
+
+    pub fn event(&mut self, event: &UiEvent) -> bool {
+        let me = self.me.clone();
+        let busy = self.pan.is_some();
+        if !busy {
+            for lane in &mut self.lanes {
+                let host = Dials { me: &me, member: &lane.member };
+                for d in &mut lane.dials {
+                    if d.event(event, &host) {
+                        if let UiEvent::PointerMove { pos, .. } = *event {
+                            self.hot = self.hot_at(pos);
+                        }
+                        return true;
+                    }
+                }
+            }
+        }
+        match *event {
+            UiEvent::PointerMove { pos, .. } => {
+                let per_px = self.per_px();
+                if let Some(p) = &mut self.pan {
+                    let dx = pos.x - p.x;
+                    if !p.moved && dx.abs() <= 3.0 {
+                        return false;
+                    }
+                    p.moved = true;
+                    p.x = pos.x;
+                    let (a, b) = self.view;
+                    self.move_view(a - dx * per_px, b - a);
+                    return true;
+                }
+                let hot = self.hot_at(pos);
+                std::mem::replace(&mut self.hot, hot) != hot
+            }
+            UiEvent::PointerLeft => std::mem::replace(&mut self.hot, Hot::None) != Hot::None,
+            UiEvent::PointerDown { pos, button: MouseButton::Left, .. } => {
+                self.hot = self.hot_at(pos);
+                match self.hot {
+                    Hot::Switch(i) => {
+                        self.me.kit.mark(&self.me);
+                        self.lanes[i].member.set(|m| m.cut.on = !m.cut.on);
+                    }
+                    Hot::Hit(..) | Hot::Lane => self.pan = Some(Pan { x: pos.x, moved: false }),
+                    _ => return false,
+                }
+                true
+            }
+            UiEvent::PointerUp { pos, .. } => {
+                let Some(pan) = self.pan.take() else { return false };
+                if let (false, Hot::Hit(i, k)) = (pan.moved, self.hot) {
+                    if i < self.lanes.len() && k < self.lanes[i].cut.hits.len() {
+                        self.turn(i, k);
+                    }
+                }
+                self.hot = self.hot_at(pos);
+                true
+            }
+            UiEvent::Wheel { pos, lines, mods } if (self.x.0..=self.x.1).contains(&pos.x) && self.area.contains(pos) => {
+                if self.pan.is_some() || self.view.1 <= self.view.0 {
+                    return false;
+                }
+                let (a, b) = self.view;
+                let span = b - a;
+                if mods.shift {
+                    self.move_view(a - f64::from(lines) * 0.1 * span, span);
+                } else {
+                    let whole = self.song.1 - self.song.0;
+                    let new = (span * 0.8f64.powf(f64::from(lines))).clamp(CLOSEST_S.min(whole), whole);
+                    let at = a + (pos.x - self.x.0) * self.per_px();
+                    self.move_view(at - (at - a) / span * new, new);
+                }
+                self.hot = self.hot_at(pos);
+                true
+            }
+            _ => false,
+        }
+    }
+}

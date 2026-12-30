@@ -1,11 +1,12 @@
 //! A made-up kit: struck drums, heard by close mics and, later, by the overheads.
 #![allow(dead_code)]
 
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
+use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
 use mite_kit::dsp::{AlignEngine, Transport};
-use mite_kit::kit::{Kit, Member, Stage};
+use mite_kit::kit::{Items, Job, Kit, Member, OnMain, Stage};
 
 pub const FS: f32 = 48_000.0;
 /// (name, shift the overheads call for in ms, flipped)
@@ -46,6 +47,28 @@ pub fn takes(seconds: f64) -> Vec<Vec<f32>> {
     }).collect()
 }
 
+/// A track of a project whose main thread is `main`: its sound from `at` on.
+pub struct Track {
+    pub main: ThreadId,
+    pub at: i64,
+    pub audio: Vec<f32>,
+}
+
+impl Items for Track {
+    fn on_main(&self) -> bool {
+        std::thread::current().id() == self.main
+    }
+    fn span(&self, rate: u32) -> Option<(f64, f64)> {
+        assert!(self.on_main());
+        (!self.audio.is_empty()).then(|| (self.at as f64 / f64::from(rate), (self.at + self.audio.len() as i64) as f64 / f64::from(rate)))
+    }
+    fn read(&self, from: i64, _: u32, n: usize, _: Duration) -> Option<Vec<f32>> {
+        assert!(self.on_main());
+        Some((0..n.min(50_000) as i64).map(|i| usize::try_from(from + i - self.at).ok().and_then(|k| self.audio.get(k)).copied().unwrap_or(0.0)).collect())
+    }
+    fn close(&self) {}
+}
+
 pub struct Rig {
     pub kit: &'static Kit,
     pub members: Vec<Arc<Member>>,
@@ -67,6 +90,29 @@ impl Rig {
         }).collect();
         let engines = members.iter().map(|m| AlignEngine::new(rate, m.clone())).collect();
         Self { kit, members, engines }
+    }
+
+    /// Mics on tracks of a project whose song has `takes` from sample `at` on (mic `k` trimmed by
+    /// 4000 `k`), and its main thread (one that never comes round unless it `answers`).
+    pub fn in_project(names: &[&str], takes: Vec<Vec<f32>>, rate: f32, at: i64, answers: bool) -> Self {
+        let rig = Self::at(names, rate);
+        let (tx, rx) = mpsc::channel::<Job>();
+        let main = std::thread::spawn(move || rx.iter().for_each(|job| if answers { job() }));
+        let on_main: OnMain = Arc::new(move |job| tx.send(job).expect("the main thread"));
+        for (k, (m, audio)) in rig.members.iter().zip(takes).enumerate() {
+            let cut = 4000 * k;
+            m.set_host(Some(Arc::new(Track { main: main.thread().id(), at: at + cut as i64, audio: audio[cut..].to_vec() })), Some(on_main.clone()));
+        }
+        rig
+    }
+
+    /// ALIGN pressed in a project of made-up drums that start 2 s into the song.
+    pub fn read(seconds: f64) -> Self {
+        let names: Vec<&str> = MICS.iter().map(|m| m.0).collect();
+        let rig = Self::in_project(&names, takes(seconds), FS, 96_000, true);
+        rig.kit.align(&rig.members[0]);
+        rig.wait();
+        rig
     }
 
     /// Plays `takes` from song position `from`, in blocks that differ from track to track.
