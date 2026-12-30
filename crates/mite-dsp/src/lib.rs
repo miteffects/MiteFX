@@ -3,6 +3,7 @@
 //! Rules (BLUEPRINT §5): nothing here allocates, locks or does I/O in a `process`/`next`/`reset`
 //! path, and nothing here knows about plugin frameworks or UI.
 
+pub mod align;
 pub mod analyzer;
 pub mod auto_gain;
 pub mod conv;

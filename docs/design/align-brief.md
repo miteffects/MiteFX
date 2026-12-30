@@ -1,8 +1,10 @@
 # Mite Align: microphones of one source lined up
 
-**Open (2026-12-30).** After step 1's WAVs: "kill me if i hear difference now", then "dont drop it just
-because i dont hear it. we can spice it up to enhance the effect". Being tried: step 4's phase
-rotation per band, and a lift of each drum's body on its own hits (PUNCH).
+**Accepted (user, 2026-12-30), after hearing the right file:** "it centereed everything better, snare
+sits purely in the center, at least more. everytrhing is cleaner. subtle but it is there" (the
+verdicts before it were on an old file). That render: the same EQ, compression and mid-side
+overheads in both, no gates, only the alignment different. Centre over sides on snare hits 7.5 →
+9.8 dB, on kick hits 2.5 → 4.8.
 
 User, 2026-12-30: "let's do microphone alignment but firstly, show the plan"; then "go ahead with step 1, overheads as reference".
 
@@ -54,3 +56,10 @@ them for a spaced pair and summed them, so they are void; steps 3 on use the NT1
 shift and rotation: 100–250 Hz kick +4.1, snare +6.4, rack 1 +3.0, rack 2 +4.2, floor +3.3 dB.
 **For the plugin:** a figure-8 or side mic must never be the reference, and a pair must be asked
 about (spaced, mid-side) rather than assumed.
+
+**Step 1 in Rust (2026-12-30): `mite_dsp::align::solve`.** Same answers as the prototype within 0.12
+ms, 0.62 s for 251 s of 10 tracks. The odd and even hits must agree within 0.3 ms: the floor tom does
+not and says so. `--example align_probe` runs it on files.
+
+**Next, step 2, the plugin:** the capture between instances (aligned on the song position), the
+fixed latency, delay, polarity and rotation; PUNCH stays out (it is not alignment).
