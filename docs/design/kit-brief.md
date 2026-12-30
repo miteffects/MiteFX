@@ -104,3 +104,14 @@ not and says so. `--example align_probe` runs it on files.
 
 **Open:** the user's ears in REAPER; the pictures are not saved with the project (a reload shows the
 shifts only); PUNCH stays out (it is not alignment); held back from the release until heard.
+
+## Toms cut to their own hits (2026-12-30): the engine, `mite_dsp::strikes`
+
+Asked for by the user in place of Mite Cut ("not a good one"): every mic of the kit is known, so tell a hit from bleed by what lands where, and by each drum's own character. The method is in the module's own words.
+
+- **Judged against hand edits,** not made-up kits: the toms the user cut by hand in three songs (two kits), over the uncut takes. 123 of 133 pieces found, 3 hits more. Of the 10 not found, 8 are slices the user turned down (a snare in the tom's ring), one is the ring after such a slice, one (a floor tom piece) has no floor tom in it. The 3 more: a loud rack hit the edit leaves out and two soft floor hits. On the first song the old Cut engine found 42 of 60, with 27 more.
+- **Where the user turned a slice down** (7 on one tom, 10 to 20 dB), the engine does by itself, 8 to 12 dB.
+- **Ends** follow the user's: hold until the drum is 12 dB down, then a fade about as long again.
+- **What went wrong on the way:** fingerprints refined on soft hits drift onto the snare; a crash makes a tom "sound" that its own mic did not hear (only what the mic held counts); a free fingerprint can become a copy of a drum; a drum nobody plays hides its neighbour. Each is a rule in the code, the last two are tests.
+- **Not judged:** kick and snare (no hand edits to compare with).
+- **Next:** the user listens (`strikes_probe` cuts the takes), then the plugin: the cut before the filter, by song position; hits on the waveform, a click keeps or removes one. Then Mite Cut goes.

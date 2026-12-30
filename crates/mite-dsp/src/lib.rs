@@ -51,6 +51,7 @@ pub mod shimmer;
 pub mod smooth;
 pub mod spectral;
 pub mod stft;
+pub mod strikes;
 pub mod tape;
 pub mod transfer;
 
