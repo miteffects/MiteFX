@@ -44,14 +44,16 @@ pub struct JaParams {
     pub h_in: f32,
 }
 
-/// Tape: a wide loop, soft and loose, mostly reversible as a biased machine's is (0.82 left 1 %
-/// THD at a tenth of full field, all of it from the loop and rich in upper harmonics; a tape
-/// machine's AC bias keeps that region clean, 2026-11-24).
+/// Tape: no loop at all. A machine's AC bias shakes the domains loose of it, and what stays on the
+/// tape follows the anhysteretic curve (uncoupled, the Langevin function itself). A share of loop
+/// was kept until 2026-12-30: at 3 % distortion and up it changed no harmonic, and under 1 % it
+/// added the upper ones a biased machine does not have.
 pub const TAPE: JaParams = JaParams {
-    coupling: 0.1,
+    coupling: 0.0,
     pinning: 0.3,
-    reversible: 0.97,
-    h_in: 2.5,
+    reversible: 1.0,
+    // The slope at 0 it had with its coupling at 0.1 and 2.5 (`h_in / (3 − A)`): the same knee.
+    h_in: 2.586,
 };
 /// Transformer: a narrow loop on a stiffer core. No bias, so more of its loop stays than tape's.
 pub const TRANSFORMER: JaParams = JaParams {
@@ -269,6 +271,12 @@ impl Ja {
     /// Drives the core to field `h` and returns its magnetisation.
     #[inline(always)]
     pub fn step(&mut self, p: &JaParams, h: f32) -> f32 {
+        if p.reversible >= 1.0 {
+            // All reversible: no memory, the curve alone.
+            self.h = if h.is_finite() { h } else { 0.0 };
+            self.m = if p.coupling == 0.0 { langevin(self.h) } else { anhysteretic(p, self.h) };
+            return self.m;
+        }
         let total = h - self.h;
         // A move under the smallest normal number is none: its reciprocal would be infinite. (A
         // host that flushes denormals never shows one; a fading tail without that does.)
@@ -375,7 +383,9 @@ mod tests {
     fn a_driven_core_lags_and_saturates() {
         for p in [TAPE, TRANSFORMER] {
             let (g_mid, phase, _) = sine(&p, 0.3);
-            assert!(phase < -0.4 && phase > -15.0, "{p:?}: phase {phase:.2}°");
+            // Biased tape has no loop to lag by; a transformer does.
+            let lag = if p == TAPE { -1e-3..1e-3 } else { -15.0..-0.4 };
+            assert!(lag.contains(&phase), "{p:?}: phase {phase:.2}°");
             let (g_hot, _, h3) = sine(&p, 3.0);
             assert!(g_hot < 0.7 * g_mid, "{p:?}: {g_mid} → {g_hot}");
             assert!(h3 > -30.0, "{p:?}: H3 {h3:.1} dB");
@@ -385,8 +395,6 @@ mod tests {
             sine(&TAPE, 0.3).1,
             sine(&TRANSFORMER, 0.3).1
         );
-        // The transformer keeps more of its loop: unbiased, it lags the more.
-        assert!(sine(&TRANSFORMER, 0.3).1 < sine(&TAPE, 0.3).1);
     }
 
     #[test]

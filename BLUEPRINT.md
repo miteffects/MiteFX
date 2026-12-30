@@ -339,7 +339,7 @@ taps and six bands; 120 fps. **Modulation matrix (2026-11-05)**, shared with Sat
 ### 7. Mite Sat. Rival: FabFilter Saturn 2
 
 - Multiband, up to 6 bands (from Nova Sat).
-- **Stateful** analog models: tape with hysteresis, tube stages with bias drift, transformer, and diode clippers via ADAA (antiderivative anti-aliasing) plus oversampling.
+- **Stateful** analog models: tape (since 2026-12-30 the curve of AC-biased tape, which has no hysteresis, behind a 15 ips emphasis: sat-brief §1.3), tube stages with bias drift, transformer, and diode clippers via ADAA (antiderivative anti-aliasing) plus oversampling.
 - Per-band dynamics.
 - Modulation matrix.
 - **Beyond:**

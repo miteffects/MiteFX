@@ -190,10 +190,12 @@ impl Model {
 
 /// The hysteresis cores, by [`Model::magnet`].
 const MAGNETS: [JaParams; 2] = [hysteresis::TAPE, hysteresis::TRANSFORMER];
-/// Tape's emphasis: up to +18 dB above about 2 kHz into the core; Transformer's: up to +18 dB
-/// below about 120 Hz (tilt and pivot, as [`Tilt::new`] takes them, then half the tilt as gain,
-/// so the other end stays at 0 dB).
-const EMPHASIS: [(f32, f32); 2] = [(18.0, 2000.0), (-18.0, 120.0)];
+/// Tape's emphasis: up to +12 dB above about 3.2 kHz into the core, a studio machine's at 15 ips
+/// (NAB's 50 µs); Transformer's: up to +18 dB below about 120 Hz (tilt and pivot, as [`Tilt::new`]
+/// takes them, then half the tilt as gain, so the other end stays at 0 dB). Tape's was +18 dB above
+/// 2 kHz until 2026-12-30, slow tape's: a 3 kHz tone distorted 10 dB more than it does now, which
+/// was the harshness.
+const EMPHASIS: [(f32, f32); 2] = [(12.0, 3200.0), (-18.0, 120.0)];
 
 /// The model's static curve `f(u)`: `f(0) = 0`, smooth, slope 1 at 0 (Rectify: 0, it trades the
 /// fundamental for the octave). Tape and Transformer: their core's anhysteretic curve (what the
@@ -3654,6 +3656,14 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Tape's highs saturate first, but as at 15 ips: a 3 kHz tone at −12 dBFS and 12 dB of drive
+    /// stays under 1.6 % THD (it made 4.2 % behind slow tape's emphasis).
+    #[test]
+    fn tape_keeps_its_highs_clean_at_a_moderate_drive() {
+        let d = distortion(Model::Tape, 4, FS, 1021, 0.25, 12.0, 0.0);
+        assert!(d.thd_db < -36.0, "{:.1} dB", d.thd_db);
     }
 
     #[test]

@@ -13,6 +13,10 @@ fundamental cannot be the reference). Regenerate with
 and Diode and checks that a clean pass at 8× leaves less than −100 dB (the oversampler's own
 filters).
 
+**Tape since 2026-12-30** (no loop, 15 ips emphasis; its rows below are the old one's), 1× · 2× · 4× ·
+8×: 5007 Hz at 18 dB −26 · −51 · −51 · −51 (the rest is its 5th harmonic folding to 23 kHz in the
+filters' transition), 9999 Hz at 18 dB −11 · −32 · −57 · −113, 9999 Hz at 36 dB −5 · −16 · −21 · −36.
+
 ## What the numbers say
 
 - The oversampler is not the limit: its images and folds are more than 100 dB down (tested in

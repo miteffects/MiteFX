@@ -164,7 +164,7 @@ so both null bit for bit. Cost: six bands of Tube at 4×, 8.9 → 9.2 % of a cor
 
 | # | Model | Curve `f(u)` (`f(0) = 0`, `f'(0) = 1` but Rectify's 0, smooth: no corners) | Character |
 |---|---|---|---|
-| 0 | Tape | +18 dB shelf above ~2 kHz → Jiles–Atherton core (wide loop) → its exact inverse | Soft, loose, HF saturates first (and comes out compressed, little added distortion) |
+| 0 | Tape | +12 dB shelf above ~3.2 kHz (15 ips) → the anhysteretic curve (Langevin, no loop) → its exact inverse | Soft, clean when quiet, HF saturates first |
 | 1 | **Tube** (default) | `(tanh(A(u + C)) − T)·S`, one off-centre tanh: ceilings +0.8 and −1.25, slope 1 at 0; the point drifts down by 0.2 of the envelope (blocking) | Asymmetric: even-led (H2 first) when gentle, more as it is pushed, held at any drive. Analytic: the two-piece curve it replaced (tanh above 0, exponential below, 2026-11-24) jumped in curvature at 0 and kept the 5th harmonic and up at −30 dB at any level |
 | 2 | Transformer | +18 dB shelf below ~120 Hz (the flux integrates) → JA core (narrow loop) → its exact inverse | Low end saturates first |
 | 3 | Diode | `k·asinh(u/k)`, `k` 0.3 above 0, 0.6 below (one diode against two) | Hard knee, log growth, never a ceiling; halves unlike, so even harmonics |
@@ -177,7 +177,7 @@ so both null bit for bit. Cost: six bands of Tube at 4×, 8.9 → 9.2 % of a cor
 
 A Jiles–Atherton core in normalised units (`mite_dsp::hysteresis`): `m_an = L(h + A·m)` with the
 Langevin function, an irreversible part that relaxes `m` towards `m_an` over a field distance of
-about `K` (the loop's width), a reversible share `c`. Tape: `A` 0.1, `K` 0.3, `c` 0.97 (was 0.82);
+about `K` (the loop's width), a reversible share `c`. Tape until 2026-12-30: `A` 0.1, `K` 0.3, `c` 0.97 (0.82 at first), now no loop (below);
 Transformer: `K` 0.12, `c` 0.95 (was 0.9). At 0.82 the loop alone made 1 % THD+N at a tenth of
 full field, rich in upper harmonics; a biased tape machine is clean there, so tape keeps only a
 little loop (2026-11-24); a transformer, unbiased, keeps more. A high reversible share keeps quiet signals clean (an unbiased core's gain grows
@@ -200,6 +200,21 @@ On the curve's nonlinear part alone, it leaks `g·Δu/2` of high-frequency energ
 On the whole curve, it delays the wet by half a sample against the dry, so mix and drive below
 6 dB would comb. Every curve is instead smooth (C¹), and the oversampler does the
 anti-aliasing. Aliasing is measured per factor (`docs/dsp/sat-aliasing.md`).
+
+**Tape without its loop (2026-12-30, user: "let's fix tape's harshness if that would make it similar
+to real tape").** Measured at matched distortion on a 100 Hz sine: at 3 % and 10 % THD the core's
+harmonics were already those of its anhysteretic curve, which is what AC-biased tape follows (H5
+27 and 16 dB under H3), so Saturn 2's cleaner tapes are not the goal there. Two things were not
+tape: the share of loop left added upper harmonics under 1 %, and +18 dB of emphasis above 2 kHz is
+slow tape's. Now `c` = 1, `A` = 0 (one table lookup, no solver) and +12 dB above 3.2 kHz: 3 kHz at
+−12 dBFS and 12 dB of drive, −27.6 → −37 dB THD; 100 Hz at the same drive is unchanged. Transformer
+keeps its loop. Tape in older sessions takes the change: its highs come out cleaner.
+
+**Tube left as it is (same day).** Against a simulated 12AX7 stage (Koren's model, 300 V, 100 kΩ,
+1.5 kΩ bypassed, grid conduction through 68 kΩ) at the same level over the 1 % point, H2 is within
+1 dB and H3 within 2 dB up to 5 % THD; past 7 % the real stage meets grid current and clips harder
+(+24 dB: H3 −15 dB against ours at −25), so nearer to it is harsher. What a stage has beyond the
+curve is a bias that moves with the music, and that was turned down on 2026-11-24.
 
 ### 1.4 The tape machine (2026-11-25, state 9; user: "a real tape machine", as a stage)
 

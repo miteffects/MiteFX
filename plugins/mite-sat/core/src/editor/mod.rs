@@ -1557,7 +1557,7 @@ fn model_words(m: Model) -> &'static str {
         Model::Hard => "clipping, its corner rounded so it folds nothing harsh back",
         Model::Fold => "a wavefolder: past the top it folds back down",
         Model::Rectify => "full-wave: the fundamental gives way to the octave above",
-        Model::Tape => "magnetic hysteresis behind tape's emphasis: the highs saturate first, soft and loose, and the curve opens into a loop",
+        Model::Tape => "biased tape's curve behind a 15 ips machine's emphasis: soft, clean when quiet, and the highs saturate first",
         Model::Transformer => "an iron core: the lows saturate first (its flux is the integral of the voltage), a narrow loop",
         Model::Harmonic => "drawn: drag the markers over the bars to set each harmonic for a sine reaching full scale; quieter, the low ones lead",
     }
