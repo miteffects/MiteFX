@@ -512,7 +512,7 @@ it added (miteffects/nih-plug 75780dc), unused: MiteFX stays pinned to 2d0eca3.
 
 ### 14f. Mite Kit (built 2026-12-30)
 
-Microphones of one source lined up in time, polarity and phase, against the overheads. An ordinary insert on every mic, first on its track; one ALIGN in any of them reads every mic's items, the whole song without playing it (REAPER, `mite_plugin::reaper`; in other hosts it listens to all while the song plays), and puts each in its place. The places are fixed and saved in each instance's state (not parameters). Engine `mite_dsp::align`, plugin `plugins/mite-kit`, decisions and numbers in `docs/design/kit-brief.md`. Named Mite Align until 2026-12-30 (the plugin IDs still are). Its Toms page cuts the toms to their own hits (engine `mite_dsp::strikes`): found by the same ALIGN, played by song position, with KEEP, LENGTH and DIPS dials and a click on a hit, all while the song plays. Mite Cut goes once the user is happy with it. Held back from the release until the user has heard it in REAPER.
+Microphones of one source lined up in time, polarity and phase, against the overheads. An ordinary insert on every mic, first on its track; one ALIGN in any of them reads every mic's items, the whole song without playing it (REAPER, `mite_plugin::reaper`; in other hosts it listens to all while the song plays), and puts each in its place. The places are fixed and saved in each instance's state (not parameters). Engine `mite_dsp::align`, plugin `plugins/mite-kit`, decisions and numbers in `docs/design/kit-brief.md`. Named Mite Align until 2026-12-30 (the plugin IDs still are). Its Toms page cuts the toms to their own hits (engine `mite_dsp::strikes`): found by the same ALIGN, played by song position, with KEEP, LENGTH and DIPS dials and a click on a hit, all while the song plays. It took Mite Cut's place. Held back from the release until the user has heard it in REAPER.
 
 ### 14e. Mite Pitch (2026-11-05)
 
@@ -728,122 +728,9 @@ MIX, OUTPUT and Bypass in the footer. **Auto gain (2026-11-26, state 2, user: "t
 **Auto gain from the settings (2026-12-19, user: "just implement same auto makeup that fabfilter has", after the loudness meter made a quiet section come out up to 6 dB louder after a loud one):** Saturn 2's law, as in Mite Sat: the deck's gain for a 1 kHz sine at −14 dBFS, given back. The deck is measured, not modelled (core, emphasis and heads all play a part): a table per speed and equaliser over record level (2 dB steps) and bias (5 points) at 48 kHz, built in since 2026-12-28 (`auto_gain.rs`, checked against the deck by a test; bless with `MITEFX_BLESS=1`), read by `dsp::auto_makeup_db`. Measured by the plugin on a thread, they crashed Windows hosts that unloaded it meanwhile (rule 15). A tone at the reference comes out within 0.01 dB at any setting; a quiet passage after a loud one is bit-identical to one played alone (tests). `mite_dsp::output::LoudnessMatch` is gone.
 split it when a host wants to embed it.
 
-### 18. Mite Cut. Rival: Strip Silence, REAPER Dynamic Split, Cubase Hitpoints, Beat Detective
+### 18. Mite Cut: dropped 2026-12-30
 
-**Started 2026-11-27** (user: "a professional plugin which detects hits on a track (let's focus on
-drums) and with tuning options/parameters offers a user to have pre-cut silences … i dont want to
-manually edit toms"). An ARA plugin (over VST3, the Mite Pitch pattern): it reads whole tracks,
-so detection is offline (no lookahead limit, no latency), and plays each track back cut; the
-project's items are never touched; the cut tracks also export as audio (WAV, aligned to the
-source) for any DAW. It goes on several drum tracks and the user names each (Kick, Snare, Tom,
-Hat, Cymbal; OH and Room are never cut nor compared): every track is judged against the others,
-which is what level gates (Strip Silence and the rest) cannot do, as a tom mic hears the snare as
-loudly as a soft tom. Plan: `~/.claude/plans/snappy-hugging-lemur-*.md`; slices: 1–2 engine (done),
-3 the ARA plugin, 4 the editor (lanes, hit markers by confidence, overrides, audition what is
-cut), 5 WAV export.
-
-**Engine (`mite_dsp::hits`, slices 1–2, 2026-11-27):** candidates from a SuperFlux onset function,
-each onset to the sample (the energy rise, then the first sample a linear predictor of what
-sounded before cannot explain); each candidate fit, band by band, as this drum's learned sound
-plus every compared track's learned bleed (each ±6 dB free), its *dominance* the share that is
-this drum's; less up to 12 dB where another mic heard it first (a drum reaches its own close mic
-first); the boundary −7 dB or a clear gap between −12 and −5. Alone (no track to compare) only
-what is 30 dB under the loud hits is cut. Ends at the floor (a low percentile of the envelope)
-plus a margin; regions with pre-roll, fades, hold, minimum gap and length, a floor gain; user
-overrides (keep, remove, edges) win and survive re-detection. Measured on three synthetic kits
-(every drum bleeding into every close mic with delay, duller tone and ±1.5 dB hit to hit,
-undamped toms ringing into each other, the softest toms quieter than the snare's bleed): over
-415 real hits on the kick, snare and tom mics, precision 0.981, 99.8 % of real hits sound, 97.8 %
-found as hits of their own, onsets within 1.33 ms (`crates/mite-dsp/tests/hits.rs`; known misses
-listed there). Detection 0.35 s for 5 × 42 s; a settings change 25 ms.
-
-**Plugin (`plugins/mite-cut`, slice 3, 2026-11-27):** ARA over VST3 as Mite Pitch (CLAP ARA off
-unless `MITE_CUT_CLAP_ARA`: REAPER's CLAP ARA crash). Every clip in the document is detected at
-once, aligned on the song (a later clip padded in front, one rate together), in one run per
-document that all its instances share (REAPER binds one per track and a hidden player each). A
-track's role is the user's, kept in its clips' modification states (so the project keeps it),
-or guessed from its name (`session::guess_role`: "Kick In", "Snare Top", "Floor Tom", "HH",
-"OH L", "Room"; anything else Off, which passes). The playback renderer plays each region's clip
-through its cut curve, silence elsewhere; an editor-only instance passes its input. A new cut
-crossfades in over 10 ms; Bypass (the clip as it is) and Listen Removed (only what is cut) glide
-over the same. First editor: the tracks, each role a chip (click: next, Shift: back), hits kept
-of candidates. Tested in the test host with a five-track kit (`tests/ara.rs`): roles from names,
-one detection for two instances, tom hits play exactly, the snare's bleed away from the toms is
-silent, Off passes, a role set by hand survives the archive, no allocation while playing.
-
-**Editor (slice 4, 2026-11-27):** the session's drum tracks as lanes on one timeline (1100×680).
-Each lane: the track's waveform dim, lit where the cut keeps it (the curve that plays), a mark
-at each hit (accent kept; amber where the detection is unsure, 25–75 %: the ones to check; a
-dot where it is surely bleed; a bar over one set by hand); marks show once they are 4 px apart
-or more. A click on a mark keeps or cuts that hit, a double-click puts it back as detected, a
-double-click on the lane adds a hit there; the wheel zooms around the pointer, a drag pans, a
-double-click on the ruler shows the whole song; the host's playhead runs across. Left: name
-(click selects the track for the dials), role chip, hits kept and how many to check. Dials (the
-selected track's, on the editor's own parameter host; they live with the track in the
-document): SENS, BLEED, PRE, HOLD, ENDS (above the floor), FADE, FLOOR (−80 dB is −80 dB, not
-−∞: honest). Footer: Listen Removed, Bypass, the help strip. A clip cut right on a hit keeps it
-(onsets from frame 0; a region from a clip's first sample opens without a fade). Drawing costs
-the same at 8 s and 4 min (`examples/snapshot.rs`, `MITE_CUT_SNAP_SECONDS`).
-
-**Export (slice 5, 2026-11-27):** EXPORT in the header writes every cut track (roles that cut;
-Off, OH and Room are unchanged, so not written) as it plays: one WAV a clip, named by its track
-(numbered when a track has several clips), 32-bit float, mono, at the clip's rate, from its
-first sample, with a broadcast-wave (`bext`) time reference at the clip's place on the song, so
-hosts that read it (REAPER, Pro Tools, Cubase) place it there. Into `~/Music/Mite Cut/<date
-time>/` (the home folder's `Mite Cut` without a Music folder); the header says where. No new
-dependency: `session::write_wav` (ffprobe reads it: pcm_f32le, the time reference, the tags).
-Not yet: MIDI of the hits (for drum replacement), offered.
-
-**Alone (2026-11-27, user: "i cant remove silent snare bleeds from kick track, neither floor
-neither sens does anything"):** with Mite Cut on the kick only, the kick was judged by level
-alone, the boundary sat at keep-everything, so Sensitivity and Floor (no gaps left) did nothing.
-Now a track with no other to compare is judged by its own sound: the share of what a candidate
-adds (over the window just before it) that lies in the drum's own bands (those holding 30 % of
-its loudest), boundary −6 dB, Sensitivity moving it ±12 dB. A kick mic alone keeps its kicks
-(−0.3 dB) and drops the snare's bleed (−6.4 dB and under; 3 of 91 left over three kits); the
-floor tom's bleed, kick-like, stays. The editor marks such a track "judged alone" and says so
-in the header when only one track has the plugin.
-
-**One score, one threshold (2026-11-27, user: "one visually obvious and even sonically kick
-sample gets cleared before some bleed by tweaking sensitivity … this is not professional"):**
-the decision had read a hit's *share* of the drum's sound alone, blind to its level, so a loud
-kick landing in a ring could score under quiet bleed. Now each hit's score is how loud the
-drum's own part of it is (level in the drum's band plus the dominance or, alone, the in-band
-share) and Sensitivity is a threshold on it (±24 dB): it cuts strictly in that order, more
-sensitivity never drops a hit nor silences what sounded (tested over 21 steps, alone and in
-the kit). The automatic threshold: in the kit, where it best agrees with the dominance's verdict
-(precision over the three kits 0.981 → 0.988, nothing more cut); alone, the widest gap in the
-scores under the loud hits (kick mic alone: precision 1.000, the floor tom's bleed gone too).
-The help names a hit's score and its distance to the threshold; amber is near it.
-
-**On the user's own kick track (2026-11-27, user: "now it's shit again … algorithm is garbage"):**
-tested on the real KICK IN track (36.8 s, `crates/mite-dsp/examples/hits_probe.rs`), not only
-synthetic kits. With the score a band level over 43 ms, a kick peaking at −13 dBFS was cut
-before one at −18 as the dial moved, and the dial did everything between 0.3 and 0.8. Now,
-alone, the score is the hit's peak (what the waveform shows) less what lies outside the drum's
-bands: on that track kept and cut follow the peaks at every setting, and the default sits mid
-a wide plateau (all 52 kicks kept, every bleed cut, from 0.4 to 0.6). With tracks to compare it
-stays the level in the drum's band (bleed peaks loud and broadband in a tom mic). The dial is
-THRESH, dB from the automatic threshold (+ cuts more); alone, the threshold is drawn across
-the waveform (scaled to the track's loudest peak), as a gate's. A hit's help: its peak, how much
-of it is bleed, how far over or under the threshold.
-
-**THRESH is the threshold itself (2026-11-27, user: "why would you limit fucking threshold to
--24"):** −100 to 0 dB, showing the threshold the hits are read with (alone a peak in dBFS):
-untouched it follows the automatic one (AUTO under it), turned it is set by hand
-(`Settings::threshold_db`, saved with the track), double-click: automatic again.
-
-**One drum, several mics (2026-11-27, user: "kick in and kick sub so that they enhance each
-other … also for snare top vs snare bot"):** each mic had been its own drum, so a kick in read
-the sub's kick as bleed (on a test kit with both, the kick in cut every kick; the snare bottom,
-every snare). Now tracks of one drum (`session::drum_of`: every kick track one kick, every
-snare one snare, every hat one hat; toms and cymbals by name less the mic's words, "Tom 1 Top"
-with "Tom 1 Bot") are not each other's bleed (`hits::detect_linked`), and `hits::link` decides
-each hit on all of them together: kept if any mic keeps it (a hand's verdict wins), the same
-stretch on every mic (the earliest start, the latest end), a mic that heard no onset there
-given the hit too. Kick in + sub, snare top + bottom: every hit kept on both, precision 0.98 and
-up, identical regions. A hit kept or cut by hand on one mic is on all of them (at the same song
-time). The lane says "with Kick Sub".
+Drum hits and the silences between them, built 2026-11-27 (last in `fbe4712`). It judged each track by itself; the user found it "not a good one". Mite Kit (§14f) cuts with every mic of the kit known, in its place.
 
 ### 19. Mite Leveler. Rival: clip gain by hand, Melodyne's levelling macro, Vocal Rider
 

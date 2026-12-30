@@ -116,4 +116,4 @@ Asked for by the user in place of Mite Cut ("not a good one"): every mic of the 
 - **Not judged:** kick and snare (no hand edits to compare with).
 - **In the plugin** (`cut.rs`, `toms.rs`): the user wants to tweak while listening, not to be handed files. ALIGN reads the song once; each hit keeps how far it is over the line, its length and its dips, so KEEP, LENGTH, DIPS and a click on a hit only build a new gain curve (faded in over 5 ms). The gain is applied before the filter, by song position; stopped, or outside what was read, the track passes. Where ALIGN could only listen, nothing is cut. What the user said of a hit survives the next ALIGN.
 - **Fast** (2026-12-30): four minutes of 13 mics take 2.4 s instead of 19. The song is read at its files' own rate (44.1/48 kHz): REAPER converts at some 80 ns a sample and hands over as it is at 3. The places and the toms' hits are worked out at the same time.
-- Then Mite Cut goes, once the user is happy with this.
+- The user, 2026-12-30: "feeling really great". Mite Cut is removed.
