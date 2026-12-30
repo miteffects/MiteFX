@@ -147,8 +147,9 @@ pub type OnMain = Arc<dyn Fn(Job) + Send + Sync>;
 const READ_BUDGET: Duration = Duration::from_millis(10);
 /// It has not answered for this long: a dialog is open, or it never will.
 const MAIN_PATIENCE: Duration = Duration::from_secs(5);
-/// The most samples read, all mics together (480 MB): five minutes of eight mics.
-const MOST_SAMPLES: usize = 120_000_000;
+/// The most samples read, all mics together (1.2 GB, given back at the end): eight minutes of
+/// thirteen mics at 48 kHz. What lies beyond is not cut.
+const MOST_SAMPLES: usize = 300_000_000;
 
 /// The longest take, s, in pieces the worker hands out as they are needed.
 pub const LONGEST_S: usize = 180;
@@ -697,7 +698,6 @@ impl Kit {
         let mut open = 0;
         for (t, p) in takes.iter().zip(&places) {
             let (Some(m), Some(p), Is::Close(_)) = (t.member.upgrade(), p, &t.is) else { continue };
-            open += usize::from(!p.sure);
             // Not struck at all: what is known of it stays.
             if p.hits == 0 {
                 continue;
@@ -712,6 +712,7 @@ impl Kit {
                     }
                 }
             });
+            open += usize::from(!m.mic().found.is_some_and(|f| f.sure));
         }
         self.keep_excerpts(takes, &places);
         if whole_song {
@@ -727,7 +728,8 @@ impl Kit {
         let mut drums: Vec<&str> = Vec::new();
         let mut heard = Vec::new();
         for t in takes.iter().filter(|t| t.is != Is::Leave && !t.rec.is_empty() && t.rec.rate == rate) {
-            let drum = if let Is::Close(d) = &t.is {
+            // ("Other" is no one drum: it helps to tell, like an overhead.)
+            let drum = if let (true, Is::Close(d)) = (t.is.is_drum(), &t.is) {
                 Some(drums.iter().position(|x| x == d).unwrap_or_else(|| { drums.push(d); drums.len() - 1 }))
             } else {
                 None
