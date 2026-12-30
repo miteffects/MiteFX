@@ -1,4 +1,8 @@
-# Mite Align: microphones of one source lined up
+# Mite Align: microphones of one source lined up (dropped, 2026-12-30)
+
+**Dropped after step 1.** At the same faders the aligned kit was 1.8 dB louder with 2.5 dB more at
+100–800 Hz, and the user, switching between the two every 4 s: "kill me if i hear difference now".
+The agreed test was hearing it, so no plugin was built.
 
 User, 2026-12-30: "let's do microphone alignment but firstly, show the plan"; then "go ahead with step 1, overheads as reference".
 
