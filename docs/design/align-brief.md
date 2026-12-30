@@ -1,8 +1,8 @@
-# Mite Align: microphones of one source lined up (dropped, 2026-12-30)
+# Mite Align: microphones of one source lined up
 
-**Dropped after step 1.** At the same faders the aligned kit was 1.8 dB louder with 2.5 dB more at
-100–800 Hz, and the user, switching between the two every 4 s: "kill me if i hear difference now".
-The agreed test was hearing it, so no plugin was built.
+**Open (2026-12-30).** After step 1's WAVs: "kill me if i hear difference now", then "dont drop it just
+because i dont hear it. we can spice it up to enhance the effect". Being tried: step 4's phase
+rotation per band, and a lift of each drum's body on its own hits (PUNCH).
 
 User, 2026-12-30: "let's do microphone alignment but firstly, show the plan"; then "go ahead with step 1, overheads as reference".
 
@@ -40,3 +40,8 @@ aligned had +0.6 to +0.8 dB at 100–800 Hz and −1.8 dB above 3 kHz, the match
 down. User: "dont align master volume, that is a positive artifact if it is louder". So the versions
 are compared at the same faders and the same master, and the plugin's own compare switch does not
 match loudness either.
+
+**Phase rotation (prototype).** After the shift, each mic's remaining phase against its partner mic
+and the overheads (third-octave, own hits), corrected where coherent up to 1.5 kHz, as a ±25 ms FIR.
+On unseen hits, 50–100 Hz: kick +1.7, snare +1.5, rack 1 +1.5, rack 2 +0.3, floor +0.4 dB over the
+shift alone; 100–250 Hz −0.1 to +1.0. Energy more than 2 ms before a hit: −25 to −30 dB (to be heard).

@@ -510,9 +510,9 @@ after its editor froze REAPER (a name-shortening loop that never ended on long t
 of it is in the code; the plugins report to nothing. The nih-plug fork keeps the track-info hook
 it added (miteffects/nih-plug 75780dc), unused: MiteFX stays pinned to 2d0eca3.
 
-### 14f. Mite Align (tried and dropped, 2026-12-30)
+### 14f. Mite Align (being tried, 2026-12-30)
 
-Microphones of one source lined up in time and polarity. Measured on the user's drums, the gain was real and the user did not hear it: `docs/design/align-brief.md`.
+Microphones of one source lined up in time, polarity and phase; no plugin yet: `docs/design/align-brief.md`.
 
 ### 14e. Mite Pitch (2026-11-05)
 
