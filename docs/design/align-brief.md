@@ -45,3 +45,12 @@ match loudness either.
 and the overheads (third-octave, own hits), corrected where coherent up to 1.5 kHz, as a ±25 ms FIR.
 On unseen hits, 50–100 Hz: kick +1.7, snare +1.5, rack 1 +1.5, rack 2 +0.3, floor +0.4 dB over the
 shift alone; 100–250 Hz −0.1 to +1.0. Energy more than 2 ms before a hit: −25 to −30 dB (to be heard).
+
+**Mid-side overheads (user, 2026-12-30).** OH L and OH R are matched cardioids back to back, L
+flipped: a figure-8 for the side, an NT1 beside them for the mid. The renders of steps 1 and 2 took
+them for a spaced pair and summed them, so they are void; steps 3 on use the NT1 as the reference
+(snare 2.97 ms +, bottom 2.62 −, rack 1 2.31 −, rack 2 2.64 +, floor 3.36 +, kick in 2.09 −, sub
+3.34 −; the pair is 0.13 to 0.24 ms earlier than the NT1). On unseen hits against the user's flips,
+shift and rotation: 100–250 Hz kick +4.1, snare +6.4, rack 1 +3.0, rack 2 +4.2, floor +3.3 dB.
+**For the plugin:** a figure-8 or side mic must never be the reference, and a pair must be asked
+about (spaced, mid-side) rather than assumed.
