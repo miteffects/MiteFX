@@ -28,6 +28,7 @@
 //! `c ≥ 0.82` the gain stays within about 1 dB below the knee and the third harmonic of a
 //! −26 dB sine stays under −45 dB, while a driven core still lags by a few degrees.
 
+use crate::fast;
 use std::sync::OnceLock;
 
 /// One core's constants (normalised).
@@ -65,29 +66,120 @@ const MAX_DW: f32 = 0.35;
 const H_S: f32 = 1.0;
 const MAX_SUBSTEPS: usize = 64;
 
-#[inline]
+#[inline(always)]
 pub fn langevin(x: f32) -> f32 {
-    langevin_both(x).0
+    langevin_all(x).0
 }
 
-/// `L(x)` and `L'(x)` from one exponential: with `t = e^(−2|x|)`, `coth|x| = (1 + t)/(1 − t)` and
-/// `1/sinh²x = 4t/(1 − t)²`.
-#[inline]
-fn langevin_both(x: f32) -> (f32, f32) {
-    let a = x.abs();
-    if a < 0.3 {
-        // The series (both differences cancel badly in f32 near 0); next terms under 1e-5.
-        let x2 = x * x;
-        return (
-            x * (1.0 / 3.0 - x2 / 45.0 + 2.0 * x2 * x2 / 945.0),
-            1.0 / 3.0 - x2 / 15.0 + 2.0 * x2 * x2 / 189.0,
-        );
+/// Cells per unit of the tables below.
+const CELLS: usize = 16;
+
+/// `e^x` at compile time.
+const fn exp_const(x: f64) -> f64 {
+    let y = x / 1024.0;
+    let (mut sum, mut term, mut k) = (1.0, 1.0, 1.0);
+    while k < 8.0 {
+        term *= y / k;
+        sum += term;
+        k += 1.0;
     }
-    let t = (-2.0 * a).exp();
+    let mut i = 0;
+    while i < 10 {
+        sum *= sum;
+        i += 1;
+    }
+    sum
+}
+
+/// `L` and `L'` at `x ≥ 0`.
+const fn langevin_exact(x: f64) -> (f64, f64) {
+    if x == 0.0 {
+        return (0.0, 1.0 / 3.0);
+    }
+    let t = exp_const(-2.0 * x);
     let r = 1.0 / (1.0 - t);
-    let inv = 1.0 / a;
-    let l = (1.0 + t) * r - inv;
-    (l.copysign(x), inv * inv - 4.0 * t * r * r)
+    ((1.0 + t) * r - 1.0 / x, 1.0 / (x * x) - 4.0 * t * r * r)
+}
+
+/// `φ(x) = (1 − e^(−x)) / x` and its slope at `x ≥ 0`.
+const fn phi_exact(x: f64) -> (f64, f64) {
+    if x == 0.0 {
+        return (1.0, -0.5);
+    }
+    let e = exp_const(-x);
+    ((1.0 - e) / x, (e * (1.0 + x) - 1.0) / (x * x))
+}
+
+/// The cubic through both ends' values and slopes, in the cell's own `u` (0…1).
+const fn cubic(a: (f64, f64), b: (f64, f64)) -> [f32; 4] {
+    let h = 1.0 / CELLS as f64;
+    let (da, db, rise) = (a.1 * h, b.1 * h, b.0 - a.0);
+    [a.0 as f32, da as f32, (3.0 * rise - 2.0 * da - db) as f32, (da + db - 2.0 * rise) as f32]
+}
+
+/// Both curves as cubics, a cell each 1/16: within 1e-7, for a third of the exponentials' wait (a
+/// core is one long chain, each sample waiting for the last; 2026-12-30).
+const LANGEVIN_TO: usize = 16;
+static LANGEVIN: [[f32; 4]; LANGEVIN_TO * CELLS] = {
+    let mut t = [[0.0; 4]; LANGEVIN_TO * CELLS];
+    let mut i = 0;
+    while i < t.len() {
+        let x = i as f64 / CELLS as f64;
+        t[i] = cubic(langevin_exact(x), langevin_exact(x + 1.0 / CELLS as f64));
+        i += 1;
+    }
+    t
+};
+const PHI_TO: usize = 16;
+static PHI: [[f32; 4]; PHI_TO * CELLS] = {
+    let mut t = [[0.0; 4]; PHI_TO * CELLS];
+    let mut i = 0;
+    while i < t.len() {
+        let x = i as f64 / CELLS as f64;
+        t[i] = cubic(phi_exact(x), phi_exact(x + 1.0 / CELLS as f64));
+        i += 1;
+    }
+    t
+};
+
+/// The cell `at` (0 to 256) lies in and how far into it, without a checked conversion: added to
+/// 1.5 × 2²³ a float's low bits are its whole part.
+#[inline(always)]
+fn cell(at: f32) -> (usize, f32) {
+    const WHOLE: f32 = 12_582_912.0;
+    let t = (at - 0.5) + WHOLE;
+    ((t.to_bits() & 0xFF) as usize, at - (t - WHOLE))
+}
+
+/// `L(x)`, `L'(x)` and `L''(x)`. Past the table `coth` is 1 to the last bit.
+#[inline(always)]
+fn langevin_all(x: f32) -> (f32, f32, f32) {
+    let a = x.abs();
+    if a < LANGEVIN_TO as f32 {
+        let (i, u) = cell(a * CELLS as f32);
+        let c = &LANGEVIN[i];
+        let u2 = u * u;
+        let l = (c[0] + u * c[1]) + u2 * (c[2] + u * c[3]);
+        let d = (c[1] + u * (2.0 * c[2]) + u2 * (3.0 * c[3])) * CELLS as f32;
+        let e = (2.0 * c[2] + u * (6.0 * c[3])) * (CELLS * CELLS) as f32;
+        (l.copysign(x), d, e.copysign(e * x))
+    } else {
+        let inv = 1.0 / a;
+        ((1.0 - inv).copysign(x), inv * inv, (-2.0 * inv * inv * inv).copysign(-x))
+    }
+}
+
+/// `(1 − e^(−x)) / x` for `x ≥ 0`.
+#[inline(always)]
+fn phi(x: f32) -> f32 {
+    if x < PHI_TO as f32 {
+        let (i, u) = cell(x * CELLS as f32);
+        let c = &PHI[i];
+        (c[0] + u * c[1]) + u * u * (c[2] + u * c[3])
+    } else {
+        // e^(−16) and less: gone in f32.
+        1.0 / x
+    }
 }
 
 /// The anhysteretic magnetisation at field `h`: `m = L(h + A·m)`, solved by fixed point (it
@@ -101,84 +193,86 @@ pub fn anhysteretic(p: &JaParams, h: f32) -> f32 {
 }
 
 /// A core's state: the field it was last driven to and its magnetisation.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Ja {
     pub h: f32,
     pub m: f32,
+    /// `L` and `L'` at `h + A·m`, from the end of the last step: the next one starts there.
+    l: f32,
+    lp: f32,
+}
+
+impl Default for Ja {
+    fn default() -> Self {
+        Self { h: 0.0, m: 0.0, l: 0.0, lp: 1.0 / 3.0 }
+    }
 }
 
 impl Ja {
     /// At rest at field `h` (on the anhysteretic curve, as after a long fade).
     pub fn rest(p: &JaParams, h: f32) -> Self {
-        Self {
-            h,
-            m: anhysteretic(p, h),
-        }
+        let m = anhysteretic(p, h);
+        let (l, lp, _) = langevin_all(h + p.coupling * m);
+        Self { h, m, l, lp }
     }
 
-    /// The equation's parts at `(h, m)` moving in direction `d`: the irreversible relaxation rate
-    /// `κ` (0 where `δₘ` drops it), the target `m_an`, the reversible term `c·L'` and the
-    /// denominator `1 − c·A·L'`.
-    #[inline]
-    fn parts(p: &JaParams, h: f32, m: f32, d: f32) -> (f32, f32, f32, f32) {
-        let (l, lp) = langevin_both(h + p.coupling * m);
+    /// The equation `dm/dh = a·(m_an − m) + b` at magnetisation `m` moving in direction `d`, with
+    /// `l` and `lp` the curve and its slope there: `a` (0 where `δₘ` drops it) and `b = c·L'`,
+    /// both over `1 − c·A·L'`.
+    #[inline(always)]
+    fn parts(p: &JaParams, l: f32, lp: f32, m: f32, d: f32) -> (f32, f32) {
         let diff = l - m;
         let c = p.reversible;
-        let kappa = if d * diff > 0.0 {
+        let den = 1.0 - c * p.coupling * lp;
+        let a = if d * diff > 0.0 {
             // The denominator keeps the sign of δ (never through zero).
             let floor = 0.2 * (1.0 - c) * p.pinning;
-            let den = (1.0 - c) * d * p.pinning - p.coupling * diff;
-            let den = if d * den < floor { d * floor } else { den };
-            (1.0 - c) / den
+            let pin = (1.0 - c) * d * p.pinning - p.coupling * diff;
+            let pin = if d * pin < floor { d * floor } else { pin };
+            (1.0 - c) / (pin * den)
         } else {
             0.0
         };
-        (kappa, l, c * lp, 1.0 - c * p.coupling * lp)
+        (a, c * lp / den)
     }
 
     /// `m₁` for `dm/dh = a·(T − m) + b` with `a`, `b` held and `T` moving from `t0` at slope `s`,
     /// solved exactly: `m₁ = m + s·dh + (T₀ − m)(1 − e^(−a·dh)) + (b − s)(1 − e^(−a·dh))/a`.
-    #[inline]
+    #[inline(always)]
     fn relax(m: f32, t0: f32, s: f32, a: f32, b: f32, dh: f32) -> f32 {
-        if a == 0.0 {
-            return (m + b * dh).clamp(-1.0, 1.0);
-        }
+        // `a` has the sign of `dh`, so the exponent only ever decays.
         let ad = a * dh;
-        let (one, phi) = if ad.abs() < 1e-3 {
-            let k = 1.0 - ad / 2.0 + ad * ad / 6.0;
-            (ad * k, dh * k)
-        } else {
-            let one = -(-ad).exp_m1();
-            (one, one / a)
-        };
-        (m + s * dh + (t0 - m) * one + (b - s) * phi).clamp(-1.0, 1.0)
+        let phi = phi(ad);
+        let one = ad * phi;
+        (m + s * dh + (t0 - m) * one + (b - s) * phi * dh).clamp(-1.0, 1.0)
     }
 
-    /// One substep from `(h, m)` by `dh`: predicted with the coefficients at the start, then
-    /// corrected with them averaged with the predicted end's.
-    #[inline]
-    fn substep(p: &JaParams, h: f32, m: f32, dh: f32, d: f32) -> f32 {
-        let (k0, t0, r0, den0) = Self::parts(p, h, m, d);
-        let (a0, b0) = (k0 / den0, r0 / den0);
-        let s0 = (langevin(h + dh + p.coupling * m) - t0) / dh;
+    /// One substep by `dh`: predicted with the coefficients at the start, then corrected with
+    /// them averaged with the predicted end's. The curve at the corrected end follows from the
+    /// predicted one's by its slopes (they are a hair apart), which saves the next step a lookup.
+    #[inline(always)]
+    fn substep(self, p: &JaParams, dh: f32, d: f32) -> Self {
+        let Self { h, m, l: t0, lp: lp0 } = self;
+        let over_dh = 1.0 / dh;
+        let (a0, b0) = Self::parts(p, t0, lp0, m, d);
+        let end = h + dh;
+        let s0 = (langevin(end + p.coupling * m) - t0) * over_dh;
         let predicted = Self::relax(m, t0, s0, a0, b0, dh);
-        let (k1, t1, r1, den1) = Self::parts(p, h + dh, predicted, d);
-        let s1 = (t1 - t0) / dh;
-        Self::relax(
-            m,
-            t0,
-            0.5 * (s0 + s1),
-            0.5 * (a0 + k1 / den1),
-            0.5 * (b0 + r1 / den1),
-            dh,
-        )
+        let (t1, lp1, lpp1) = langevin_all(end + p.coupling * predicted);
+        let (a1, b1) = Self::parts(p, t1, lp1, predicted, d);
+        let s1 = (t1 - t0) * over_dh;
+        let m = Self::relax(m, t0, 0.5 * (s0 + s1), 0.5 * (a0 + a1), 0.5 * (b0 + b1), dh);
+        let off = p.coupling * (m - predicted);
+        Self { h: end, m, l: t1 + off * (lp1 + 0.5 * off * lpp1), lp: lp1 + off * lpp1 }
     }
 
     /// Drives the core to field `h` and returns its magnetisation.
-    #[inline]
+    #[inline(always)]
     pub fn step(&mut self, p: &JaParams, h: f32) -> f32 {
         let total = h - self.h;
-        if total == 0.0 {
+        // A move under the smallest normal number is none: its reciprocal would be infinite. (A
+        // host that flushes denormals never shows one; a fading tail without that does.)
+        if total.abs() < f32::MIN_POSITIVE {
             return self.m;
         }
         if !total.is_finite() || !self.m.is_finite() {
@@ -187,26 +281,24 @@ impl Ja {
         }
         let d = if total > 0.0 { 1.0 } else { -1.0 };
         // `|Δw| ≤ |Δh| / H_S`: a short step needs no `asinh` to know it is one substep.
-        let m = if total.abs() <= MAX_DW * H_S {
-            Self::substep(p, self.h, self.m, total, d)
-        } else {
-            let (w0, w1) = ((self.h / H_S).asinh(), (h / H_S).asinh());
-            let n = (((w1 - w0).abs() / MAX_DW).ceil() as usize).clamp(1, MAX_SUBSTEPS);
-            let (mut at, mut m) = (self.h, self.m);
-            for j in 1..=n {
-                let next = if j == n {
-                    h
-                } else {
-                    H_S * (w0 + (w1 - w0) * j as f32 / n as f32).sinh()
-                };
-                m = Self::substep(p, at, m, next - at, d);
-                at = next;
-            }
-            m
-        };
+        *self = if total.abs() <= MAX_DW * H_S { self.substep(p, total, d) } else { self.stride(p, h, d) };
         self.h = h;
-        self.m = m;
-        m
+        self.m
+    }
+
+    /// A long step, in several.
+    fn stride(self, p: &JaParams, h: f32, d: f32) -> Self {
+        let (w0, w1) = ((self.h / H_S).asinh(), (h / H_S).asinh());
+        let n = (((w1 - w0).abs() / MAX_DW).ceil() as usize).clamp(1, MAX_SUBSTEPS);
+        let mut core = self;
+        for j in 1..=n {
+            let next = if j == n { h } else { H_S * fast::sinh(w0 + (w1 - w0) * j as f32 / n as f32) };
+            if next != core.h {
+                core = core.substep(p, next - core.h, d);
+                core.h = next;
+            }
+        }
+        core
     }
 }
 
@@ -298,6 +390,20 @@ mod tests {
     }
 
     #[test]
+    fn a_tail_fading_through_the_denormals_stays_finite() {
+        for p in [TAPE, TRANSFORMER] {
+            let mut core = Ja::rest(&p, 0.0);
+            let mut h = 1.0f32;
+            // 0.7^400 is 1e−62: well past the smallest f32 (which, times 0.7, rounds to itself).
+            for _ in 0..400 {
+                h *= -0.7;
+                assert!(core.step(&p, h).is_finite(), "{p:?} at {h:e}");
+            }
+            assert!(core.m.abs() < 0.05, "{p:?}: {}", core.m);
+        }
+    }
+
+    #[test]
     fn the_magnetisation_stays_bounded_and_recovers_from_nan() {
         let p = TAPE;
         let mut core = Ja::rest(&p, 0.0);
@@ -316,7 +422,7 @@ mod tests {
         let mut worst = (0.0f64, 0.0f64);
         let mut x = -40.0f64;
         while x < 40.0 {
-            let (l, d) = langevin_both(x as f32);
+            let (l, d, _) = langevin_all(x as f32);
             let (wl, wd) = if x.abs() < 1e-3 {
                 (x / 3.0, 1.0 / 3.0)
             } else {

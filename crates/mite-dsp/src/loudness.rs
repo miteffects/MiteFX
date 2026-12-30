@@ -416,11 +416,16 @@ impl TruePeak {
         let mut peak = window[TAPS / 2].abs();
         for k in 0..self.phases - 1 {
             let c = &self.taps[k * TAPS..(k + 1) * TAPS];
-            let mut acc = 0.0f32;
-            for (a, b) in c.iter().zip(window) {
-                acc += a * b;
+            // Eight running sums, which the compiler keeps in vector registers (one alone waits
+            // for each addition: true peak was 43 % of Mite Limit's CPU, 2026-12-30).
+            let mut acc = [0.0f32; 8];
+            for (a, b) in c.chunks_exact(8).zip(window.chunks_exact(8)) {
+                for l in 0..8 {
+                    acc[l] += a[l] * b[l];
+                }
             }
-            peak = peak.max(acc.abs());
+            let [a, b, c, d, e, f, g, h] = acc;
+            peak = peak.max((((a + e) + (b + f)) + ((c + g) + (d + h))).abs());
         }
         peak
     }

@@ -14,6 +14,7 @@ pub mod dither;
 pub mod doubler;
 pub mod dynamics;
 pub mod eq;
+pub mod fast;
 pub mod filter;
 pub mod gain;
 pub mod gate;
@@ -55,3 +56,12 @@ pub mod transfer;
 pub use gain::{MINUS_INFINITY_DB, db_to_gain, gain_to_db};
 pub use meter::PeakMeter;
 pub use smooth::LinearSmoother;
+
+/// Whether the processor has AVX2. The hot loops are compiled twice, for it and for the x86-64
+/// every machine has, from the same code. Never with fused multiply-adds, which round
+/// differently: a render has the same bits on every machine.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+pub(crate) fn wide() -> bool {
+    std::arch::is_x86_feature_detected!("avx2")
+}

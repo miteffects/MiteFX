@@ -44,161 +44,122 @@ fn half_band(pairs: usize, beta: f64) -> Vec<f32> {
         .collect()
 }
 
-/// A delay line read as contiguous slices (stored twice), newest at `pos`.
-#[derive(Clone)]
-struct History {
-    data: Vec<f32>,
-    len: usize,
-    pos: usize,
-}
-
-impl History {
-    fn new(len: usize) -> Self {
-        Self {
-            data: vec![0.0; 2 * len],
-            len,
-            pos: 0,
-        }
-    }
-
-    #[inline]
-    fn push(&mut self, x: f32) {
-        self.pos = if self.pos == 0 {
-            self.len - 1
-        } else {
-            self.pos - 1
-        };
-        self.data[self.pos] = x;
-        self.data[self.pos + self.len] = x;
-    }
-
-    /// The last `len` samples, newest first.
-    #[inline]
-    fn recent(&self) -> &[f32] {
-        &self.data[self.pos..self.pos + self.len]
-    }
-
-    fn clear(&mut self) {
-        self.data.fill(0.0);
-        self.pos = 0;
-    }
-
-    fn copy_from(&mut self, other: &Self) {
-        self.data.copy_from_slice(&other.data);
-        self.pos = other.pos;
-    }
-}
-
-/// Lanes of the dot product (the window and the taps are padded to a multiple of it).
+/// The longest stretch the stages take at once, base-rate samples.
+const BLOCK: usize = 32;
+/// Outputs worked out side by side, one per vector lane.
 const LANES: usize = 8;
 
-/// The symmetric branch of a half-band, `Σ a_j (x[K−1−j] + x[K+j])` over a newest-first window
-/// `x`, as a plain dot product with the mirrored taps `full` (`a` reversed, then `a`, then zeros
-/// to a multiple of [`LANES`]): eight running sums the compiler keeps in vector registers.
-#[inline]
-fn symmetric(full: &[f32], x: &[f32]) -> f32 {
-    let mut acc = [0.0f32; LANES];
-    for (c, v) in full.chunks_exact(LANES).zip(x.chunks_exact(LANES)) {
-        for l in 0..LANES {
-            acc[l] += c[l] * v[l];
-        }
-    }
-    let [a, b, c, d, e, f, g, h] = acc;
-    ((a + e) + (b + f)) + ((c + g) + (d + h))
-}
-
-/// `Σ a_j (x[K−1−j] + x[K+j])` folded, one tap at a time: quicker than [`symmetric`] for the
-/// short half-bands of the later stages (padding them to the lanes would add work).
-#[inline]
-fn folded(a: &[f32], x: &[f32]) -> f32 {
+/// The symmetric branch of a half-band over a stretch: `out[i] = Σ a_j (w[i+K+j] + w[i+K−1−j])`,
+/// `w` oldest first and starting `2K − 1` samples before the stretch. The lanes run across
+/// neighbouring outputs, so short half-bands gain as much as long ones, and the taps' symmetry
+/// halves the products.
+#[inline(always)]
+fn symmetric(a: &[f32], w: &[f32], out: &mut [f32]) {
     let k = a.len();
-    let mut acc = 0.0f32;
-    for (j, &c) in a.iter().enumerate() {
-        acc += c * (x[k - 1 - j] + x[k + j]);
+    let w = &w[..2 * k - 1 + out.len()];
+    let mut chunks = out.chunks_exact_mut(LANES);
+    let mut i = 0;
+    for o in &mut chunks {
+        let mut acc = [0.0f32; LANES];
+        for (j, &c) in a.iter().enumerate() {
+            let (hi, lo) = (&w[i + k + j..][..LANES], &w[i + k - 1 - j..][..LANES]);
+            for l in 0..LANES {
+                acc[l] += c * (hi[l] + lo[l]);
+            }
+        }
+        o.copy_from_slice(&acc);
+        i += LANES;
     }
-    acc
+    for o in chunks.into_remainder() {
+        *o = a.iter().enumerate().map(|(j, &c)| c * (w[i + k + j] + w[i + k - 1 - j])).sum();
+        i += 1;
+    }
 }
 
-/// From this many pairs a stage runs [`symmetric`], below it [`folded`].
-const VECTOR_PAIRS: usize = 16;
+/// A stage's input: the last `2K − 1` samples, then room for a stretch.
+#[derive(Clone)]
+struct Line {
+    data: Vec<f32>,
+    past: usize,
+}
 
-/// `a` mirrored for [`symmetric`]: `a[K−1] … a[0] a[0] … a[K−1]`, zero-padded.
-fn mirrored(a: &[f32]) -> Vec<f32> {
-    let mut full: Vec<f32> = a.iter().rev().chain(a.iter()).copied().collect();
-    full.resize(full.len().div_ceil(LANES) * LANES, 0.0);
-    full
+impl Line {
+    fn new(past: usize, room: usize) -> Self {
+        Self { data: vec![0.0; past + room], past }
+    }
+
+    /// Room for the next `n` samples.
+    #[inline]
+    fn room(&mut self, n: usize) -> &mut [f32] {
+        &mut self.data[self.past..self.past + n]
+    }
+
+    /// The `n` samples just written become the past.
+    #[inline]
+    fn advance(&mut self, n: usize) {
+        self.data.copy_within(n..n + self.past, 0);
+    }
 }
 
 /// One 2× stage for one channel: an interpolator and a decimator sharing the taps.
 #[derive(Clone)]
 struct Stage {
-    /// The half-band's taps for one side (`K` of them), and mirrored for [`symmetric`] (long
-    /// half-bands only).
+    /// The half-band's taps for one side (`K` of them).
     taps: Vec<f32>,
-    full: Option<Vec<f32>>,
     /// Interpolator input (base rate of this stage), and the decimator's even and odd inputs
     /// (the high rate's samples split by phase).
-    up: History,
-    even: History,
-    odd: History,
+    up: Line,
+    even: Line,
+    odd: Line,
+    /// The symmetric branch's output.
+    sum: Vec<f32>,
 }
 
 impl Stage {
-    fn new(pairs: usize, beta: f64) -> Self {
-        let taps = half_band(pairs, beta);
-        let full = (pairs >= VECTOR_PAIRS).then(|| mirrored(&taps));
-        let len = full.as_ref().map_or(2 * pairs, Vec::len);
-        Self {
-            taps,
-            full,
-            up: History::new(len),
-            even: History::new(len),
-            odd: History::new(len),
+    /// `room`: the longest stretch at this stage's lower rate.
+    fn new(pairs: usize, beta: f64, room: usize) -> Self {
+        let line = Line::new(2 * pairs - 1, room);
+        Self { taps: half_band(pairs, beta), up: line.clone(), even: line.clone(), odd: line, sum: vec![0.0; room] }
+    }
+
+    /// `input` into twice as many samples (gain 2 on the interpolation, so the level holds).
+    #[inline(always)]
+    fn interpolate(&mut self, input: &[f32], out: &mut [f32]) {
+        let (n, k) = (input.len(), self.taps.len());
+        self.up.room(n).copy_from_slice(input);
+        symmetric(&self.taps, &self.up.data, &mut self.sum[..n]);
+        for ((o, s), x) in out.chunks_exact_mut(2).zip(&self.sum[..n]).zip(&self.up.data[k..k + n]) {
+            o[0] = 2.0 * s;
+            o[1] = *x;
         }
+        self.up.advance(n);
     }
 
-    #[inline]
-    fn branch(&self, x: &[f32]) -> f32 {
-        match &self.full {
-            Some(full) => symmetric(full, x),
-            None => folded(&self.taps, x),
+    /// `input` into half as many samples: `y[i] = ½·odd[i−K] + Σ a_j (even[i−K+1+j] + even[i−K−j])`.
+    #[inline(always)]
+    fn decimate(&mut self, input: &[f32], out: &mut [f32]) {
+        let (n, k) = (out.len(), self.taps.len());
+        for ((x, e), o) in input.chunks_exact(2).zip(self.even.room(n)).zip(self.odd.room(n)) {
+            (*e, *o) = (x[0], x[1]);
         }
-    }
-
-    fn pairs(&self) -> usize {
-        self.taps.len()
-    }
-
-    /// One input sample in, two out (gain 2 on the interpolation, so the level holds).
-    #[inline]
-    fn interpolate(&mut self, x: f32) -> [f32; 2] {
-        self.up.push(x);
-        let h = self.up.recent();
-        let k = self.pairs();
-        [2.0 * self.branch(h), h[k - 1]]
-    }
-
-    /// Two input samples in, one out.
-    #[inline]
-    fn decimate(&mut self, pair: [f32; 2]) -> f32 {
-        self.even.push(pair[0]);
-        self.odd.push(pair[1]);
-        // y[i] = ½·odd[i−K] + Σ a_j (even[i−K+1+j] + even[i−K−j]). Newest first, even[i−K+1+j]
-        // sits at index K−1−j and even[i−K−j] at K+j: the interpolator's symmetric window.
-        let k = self.pairs();
-        0.5 * self.odd.recent()[k] + self.branch(self.even.recent())
+        symmetric(&self.taps, &self.even.data, out);
+        for (o, x) in out.iter_mut().zip(&self.odd.data[k - 1..k - 1 + n]) {
+            *o += 0.5 * x;
+        }
+        self.even.advance(n);
+        self.odd.advance(n);
     }
 
     fn clear(&mut self) {
-        self.up.clear();
-        self.even.clear();
-        self.odd.clear();
+        for l in [&mut self.up, &mut self.even, &mut self.odd] {
+            l.data.fill(0.0);
+        }
     }
 
     fn copy_from(&mut self, other: &Self) {
-        self.up.copy_from(&other.up);
-        self.even.copy_from(&other.even);
-        self.odd.copy_from(&other.odd);
+        for (a, b) in [(&mut self.up, &other.up), (&mut self.even, &other.even), (&mut self.odd, &other.odd)] {
+            a.data[..a.past].copy_from_slice(&b.data[..b.past]);
+        }
     }
 }
 
@@ -224,13 +185,15 @@ pub struct Oversampler {
     stages: [[Stage; 4]; 2],
     /// Per channel, the half-sample pad that makes the latency whole: one sample at the 2× rate
     /// at 4×, one at the 4× rate at 8×, one at the 8× rate at 16×.
-    pad: [History; 2],
+    pad: [f32; 2],
+    /// Between the stages: a stretch at the high rate, twice.
+    work: [Vec<f32>; 2],
 }
 
 impl Oversampler {
     /// Allocates; `factor` can change later without allocating.
     pub fn new(factor: usize) -> Self {
-        let stage = |i: usize| Stage::new(PAIRS[i], BETA[i]);
+        let stage = |i: usize| Stage::new(PAIRS[i], BETA[i], BLOCK << i);
         let iir = std::array::from_fn(|i| {
             let (n, t) = crate::oversample_iir::STAGES[i];
             crate::oversample_iir::IirStage::new(&crate::oversample_iir::design(n, t))
@@ -243,7 +206,8 @@ impl Oversampler {
                 [stage(0), stage(1), stage(2), stage(3)],
                 [stage(0), stage(1), stage(2), stage(3)],
             ],
-            pad: [History::new(1), History::new(1)],
+            pad: [0.0; 2],
+            work: std::array::from_fn(|_| vec![0.0; BLOCK * MAX_FACTOR]),
         };
         o.set_factor(factor);
         o
@@ -282,9 +246,7 @@ impl Oversampler {
         for s in self.iir.iter_mut().flatten() {
             s.clear();
         }
-        for p in &mut self.pad {
-            p.clear();
-        }
+        self.pad = [0.0; 2];
     }
 
     /// Becomes a copy of `other`'s factor and state, without allocating.
@@ -300,9 +262,7 @@ impl Oversampler {
         {
             a.copy_from(b);
         }
-        for (a, b) in self.pad.iter_mut().zip(&other.pad) {
-            a.copy_from(b);
-        }
+        self.pad = other.pad;
     }
 
     /// The round trip's delay, base-rate samples.
@@ -376,156 +336,185 @@ impl Oversampler {
         }
     }
 
-    /// [`Self::up`] through the minimum-phase stages: each base sample doubled `log₂ factor`
-    /// times, the stages in order.
-    fn up_iir(&mut self, ch: usize, input: &[f32], out: &mut [f32]) {
+    /// Channels `chs` (`W / 2` of them) up through the minimum-phase stages.
+    #[inline(always)]
+    fn up_iir<const W: usize>(&mut self, chs: [usize; 2], input: [&[f32]; 2], out: [&mut [f32]; 2]) {
         let f = self.factor;
-        let stages = &mut self.iir[ch];
-        for (x, o) in input.iter().zip(out.chunks_exact_mut(f)) {
-            let mut buf = [0.0f32; MAX_FACTOR];
-            buf[0] = *x;
-            let mut len = 1;
-            for st in stages.iter_mut().take(f.trailing_zeros() as usize) {
-                // In time order: each stage carries state from one sample to the next.
-                let src = buf;
-                for j in 0..len {
-                    let [a, b] = st.interpolate(src[j]);
-                    buf[2 * j] = a;
-                    buf[2 * j + 1] = b;
+        let count = f.trailing_zeros() as usize;
+        let n = input[0].len();
+        let (left, right) = self.iir.split_at_mut(1);
+        let [o0, o1] = out;
+        let (mut a, mut b) = ([[0.0f32; BLOCK * MAX_FACTOR]; 2], [[0.0f32; BLOCK * MAX_FACTOR]; 2]);
+        for at in (0..n).step_by(BLOCK) {
+            let mut len = BLOCK.min(n - at);
+            let hi = at * f..(at + len) * f;
+            for ch in 0..W / 2 {
+                a[ch][..len].copy_from_slice(&input[ch][at..at + len]);
+            }
+            for s in 0..count {
+                let (a0, a1) = (&a[0][..len], &a[1][..len]);
+                let [b0, b1] = &mut b;
+                let io = (&[a0, a1], &mut [&mut b0[..2 * len], &mut b1[..2 * len]]);
+                if W == 4 {
+                    crate::oversample_iir::interpolate::<W>(&mut [&mut left[0][s], &mut right[0][s]], io.0, io.1);
+                } else {
+                    let st = if chs[0] == 0 { &mut left[0][s] } else { &mut right[0][s] };
+                    crate::oversample_iir::interpolate::<W>(&mut [st], io.0, io.1);
                 }
+                std::mem::swap(&mut a, &mut b);
                 len *= 2;
             }
-            o.copy_from_slice(&buf[..f]);
+            o0[hi.clone()].copy_from_slice(&a[0][..len]);
+            if W == 4 {
+                o1[hi].copy_from_slice(&a[1][..len]);
+            }
         }
     }
 
-    /// [`Self::down`] through the minimum-phase stages, the last one first.
-    fn down_iir(&mut self, ch: usize, input: &[f32], out: &mut [f32]) {
+    /// Channels `chs` down through the minimum-phase stages, the last one first.
+    #[inline(always)]
+    fn down_iir<const W: usize>(&mut self, chs: [usize; 2], input: [&[f32]; 2], out: [&mut [f32]; 2]) {
         let f = self.factor;
-        let n = f.trailing_zeros() as usize;
-        let stages = &mut self.iir[ch];
-        for (o, x) in out.iter_mut().zip(input.chunks_exact(f)) {
-            let mut buf = [0.0f32; MAX_FACTOR];
-            buf[..f].copy_from_slice(x);
-            let mut len = f;
-            for st in stages[..n].iter_mut().rev() {
-                for j in 0..len / 2 {
-                    buf[j] = st.decimate([buf[2 * j], buf[2 * j + 1]]);
-                }
-                len /= 2;
+        let count = f.trailing_zeros() as usize;
+        let n = out[0].len();
+        let (left, right) = self.iir.split_at_mut(1);
+        let [o0, o1] = out;
+        let mut a = [[0.0f32; BLOCK * MAX_FACTOR]; 2];
+        for at in (0..n).step_by(BLOCK) {
+            let mut len = BLOCK.min(n - at) * f;
+            for ch in 0..W / 2 {
+                a[ch][..len].copy_from_slice(&input[ch][at * f..at * f + len]);
             }
-            *o = buf[0];
+            for s in (0..count).rev() {
+                let [a0, a1] = &mut a;
+                let mut data = [&mut a0[..len], &mut a1[..len]];
+                len /= 2;
+                if W == 4 {
+                    crate::oversample_iir::decimate::<W>(&mut [&mut left[0][s], &mut right[0][s]], &mut data, len);
+                } else {
+                    let st = if chs[0] == 0 { &mut left[0][s] } else { &mut right[0][s] };
+                    crate::oversample_iir::decimate::<W>(&mut [st], &mut data, len);
+                }
+            }
+            o0[at..at + len].copy_from_slice(&a[0][..len]);
+            if W == 4 {
+                o1[at..at + len].copy_from_slice(&a[1][..len]);
+            }
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    unsafe fn iir_wide<const W: usize>(&mut self, up: bool, chs: [usize; 2], input: [&[f32]; 2], out: [&mut [f32]; 2]) {
+        if up { self.up_iir::<W>(chs, input, out) } else { self.down_iir::<W>(chs, input, out) }
+    }
+
+    fn iir<const W: usize>(&mut self, up: bool, chs: [usize; 2], input: [&[f32]; 2], out: [&mut [f32]; 2]) {
+        #[cfg(target_arch = "x86_64")]
+        if crate::wide() {
+            // SAFETY: the processor has AVX2.
+            return unsafe { self.iir_wide::<W>(up, chs, input, out) };
+        }
+        if up { self.up_iir::<W>(chs, input, out) } else { self.down_iir::<W>(chs, input, out) }
+    }
+
+    /// Both channels [`up`](Self::up) at once: the same samples, for little more than one's cost
+    /// in minimum phase.
+    pub fn up_both(&mut self, input: [&[f32]; 2], out: [&mut [f32]; 2]) {
+        if self.filter == Filter::MinimumPhase && self.factor > 1 {
+            return self.iir::<4>(true, [0, 1], input, out);
+        }
+        for (ch, (i, o)) in input.into_iter().zip(out).enumerate() {
+            self.up(ch, i, o);
+        }
+    }
+
+    /// Both channels [`down`](Self::down) at once.
+    pub fn down_both(&mut self, input: [&[f32]; 2], out: [&mut [f32]; 2]) {
+        if self.filter == Filter::MinimumPhase && self.factor > 1 {
+            return self.iir::<4>(false, [0, 1], input, out);
+        }
+        for (ch, (i, o)) in input.into_iter().zip(out).enumerate() {
+            self.down(ch, i, o);
         }
     }
 
     /// `input` (base rate) of channel `ch` into `out` (`factor` × as long).
     pub fn up(&mut self, ch: usize, input: &[f32], out: &mut [f32]) {
         if self.filter == Filter::MinimumPhase && self.factor > 1 {
-            return self.up_iir(ch, input, out);
+            return self.iir::<2>(true, [ch; 2], [input; 2], [out, &mut []]);
         }
-        let [first, second, third, fourth] = &mut self.stages[ch];
-        match self.factor {
-            1 => out[..input.len()].copy_from_slice(input),
-            2 => {
-                for (x, o) in input.iter().zip(out.chunks_exact_mut(2)) {
-                    o.copy_from_slice(&first.interpolate(*x));
-                }
+        #[cfg(target_arch = "x86_64")]
+        if crate::wide() {
+            // SAFETY: the processor has AVX2.
+            return unsafe { self.up_wide(ch, input, out) };
+        }
+        self.up_fir(ch, input, out);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    unsafe fn up_wide(&mut self, ch: usize, input: &[f32], out: &mut [f32]) {
+        self.up_fir(ch, input, out);
+    }
+
+    #[inline(always)]
+    fn up_fir(&mut self, ch: usize, input: &[f32], out: &mut [f32]) {
+        let f = self.factor;
+        let count = f.trailing_zeros() as usize;
+        let [a, b] = &mut self.work;
+        for (x, o) in input.chunks(BLOCK).zip(out.chunks_mut(BLOCK * f)) {
+            let mut len = x.len();
+            a[..len].copy_from_slice(x);
+            for st in &mut self.stages[ch][..count] {
+                st.interpolate(&a[..len], &mut b[..2 * len]);
+                std::mem::swap(a, b);
+                len *= 2;
             }
-            4 => {
-                for (x, o) in input.iter().zip(out.chunks_exact_mut(4)) {
-                    let [a, b] = first.interpolate(*x);
-                    o[..2].copy_from_slice(&second.interpolate(a));
-                    o[2..].copy_from_slice(&second.interpolate(b));
-                }
-            }
-            8 => {
-                for (x, o) in input.iter().zip(out.chunks_exact_mut(8)) {
-                    let [a, b] = first.interpolate(*x);
-                    let [p, q] = second.interpolate(a);
-                    let [r, s] = second.interpolate(b);
-                    for (j, v) in [p, q, r, s].into_iter().enumerate() {
-                        o[2 * j..2 * j + 2].copy_from_slice(&third.interpolate(v));
-                    }
-                }
-            }
-            _ => {
-                for (x, o) in input.iter().zip(out.chunks_exact_mut(16)) {
-                    let [a, b] = first.interpolate(*x);
-                    let [p, q] = second.interpolate(a);
-                    let [r, s] = second.interpolate(b);
-                    for (j, v) in [p, q, r, s].into_iter().enumerate() {
-                        let [u, w] = third.interpolate(v);
-                        o[4 * j..4 * j + 2].copy_from_slice(&fourth.interpolate(u));
-                        o[4 * j + 2..4 * j + 4].copy_from_slice(&fourth.interpolate(w));
-                    }
-                }
-            }
+            o[..len].copy_from_slice(&a[..len]);
         }
     }
 
     /// `input` (`factor` × the base rate) of channel `ch` into `out` (base rate).
     pub fn down(&mut self, ch: usize, input: &[f32], out: &mut [f32]) {
         if self.filter == Filter::MinimumPhase && self.factor > 1 {
-            return self.down_iir(ch, input, out);
+            return self.iir::<2>(false, [ch; 2], [input; 2], [out, &mut []]);
         }
-        let [first, second, third, fourth] = &mut self.stages[ch];
-        let pad = &mut self.pad[ch];
-        match self.factor {
-            1 => {
-                let n = out.len().min(input.len());
-                out[..n].copy_from_slice(&input[..n]);
-            }
-            2 => {
-                for (o, x) in out.iter_mut().zip(input.chunks_exact(2)) {
-                    *o = first.decimate([x[0], x[1]]);
+        #[cfg(target_arch = "x86_64")]
+        if crate::wide() {
+            // SAFETY: the processor has AVX2.
+            return unsafe { self.down_wide(ch, input, out) };
+        }
+        self.down_fir(ch, input, out);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    unsafe fn down_wide(&mut self, ch: usize, input: &[f32], out: &mut [f32]) {
+        self.down_fir(ch, input, out);
+    }
+
+    #[inline(always)]
+    fn down_fir(&mut self, ch: usize, input: &[f32], out: &mut [f32]) {
+        let f = self.factor;
+        let count = f.trailing_zeros() as usize;
+        let [a, b] = &mut self.work;
+        for (o, x) in out.chunks_mut(BLOCK).zip(input.chunks(BLOCK * f)) {
+            let mut len = x.len();
+            a[..len].copy_from_slice(x);
+            for (i, st) in self.stages[ch][..count].iter_mut().enumerate().rev() {
+                len /= 2;
+                st.decimate(&a[..2 * len], &mut b[..len]);
+                if i + 1 == count && count > 1 {
+                    // One sample of delay after the first decimation makes the latency whole.
+                    let last = b[len - 1];
+                    b.copy_within(..len - 1, 1);
+                    b[0] = std::mem::replace(&mut self.pad[ch], last);
                 }
+                std::mem::swap(a, b);
             }
-            4 => {
-                for (o, x) in out.iter_mut().zip(input.chunks_exact(4)) {
-                    let a = second.decimate([x[0], x[1]]);
-                    let b = second.decimate([x[2], x[3]]);
-                    // One sample of delay at the 2× rate: the newer half of the pair waits.
-                    let held = pad.recent()[0];
-                    pad.push(b);
-                    *o = first.decimate([held, a]);
-                }
-            }
-            8 => {
-                for (o, x) in out.iter_mut().zip(input.chunks_exact(8)) {
-                    let c = [
-                        third.decimate([x[0], x[1]]),
-                        third.decimate([x[2], x[3]]),
-                        third.decimate([x[4], x[5]]),
-                        third.decimate([x[6], x[7]]),
-                    ];
-                    // One sample of delay at the 4× rate.
-                    let held = pad.recent()[0];
-                    pad.push(c[3]);
-                    let a = second.decimate([held, c[0]]);
-                    let b = second.decimate([c[1], c[2]]);
-                    *o = first.decimate([a, b]);
-                }
-            }
-            _ => {
-                for (o, x) in out.iter_mut().zip(input.chunks_exact(16)) {
-                    let mut d = [0.0f32; 9];
-                    // One sample of delay at the 8× rate.
-                    d[0] = pad.recent()[0];
-                    for (j, v) in d[1..].iter_mut().enumerate() {
-                        *v = fourth.decimate([x[2 * j], x[2 * j + 1]]);
-                    }
-                    pad.push(d[8]);
-                    let c = [
-                        third.decimate([d[0], d[1]]),
-                        third.decimate([d[2], d[3]]),
-                        third.decimate([d[4], d[5]]),
-                        third.decimate([d[6], d[7]]),
-                    ];
-                    let a = second.decimate([c[0], c[1]]);
-                    let b = second.decimate([c[2], c[3]]);
-                    *o = first.decimate([a, b]);
-                }
-            }
+            let len = len.min(o.len());
+            o[..len].copy_from_slice(&a[..len]);
         }
     }
 }
@@ -562,6 +551,33 @@ mod tests {
                 (measured - reported).abs() <= 0.5,
                 "{factor}×: reported {reported}, measured {measured:.2}"
             );
+        }
+    }
+
+    #[test]
+    fn both_channels_at_once_are_each_alone_bit_for_bit() {
+        for filter in [Filter::MinimumPhase, Filter::LinearPhase] {
+            for factor in [1, 2, 4, 8, 16] {
+                let x: [Vec<f32>; 2] = std::array::from_fn(|c| (0..300).map(|i| ((i * i * (c + 3)) as f32 * 0.01).sin()).collect());
+                let (mut one, mut two) = (Oversampler::new(factor), Oversampler::new(factor));
+                one.set_filter(filter);
+                two.set_filter(filter);
+                let mut hi = [[vec![0.0f32; 300 * factor], vec![0.0; 300 * factor]], [vec![0.0; 300 * factor], vec![0.0; 300 * factor]]];
+                let mut lo = [[vec![0.0f32; 300], vec![0.0; 300]], [vec![0.0; 300], vec![0.0; 300]]];
+                for (from, to) in [(0, 7), (7, 100), (100, 300)] {
+                    let up = from * factor..to * factor;
+                    for c in 0..2 {
+                        one.up(c, &x[c][from..to], &mut hi[0][c][up.clone()]);
+                        one.down(c, &hi[0][c][up.clone()], &mut lo[0][c][from..to]);
+                    }
+                    let [a, b] = &mut hi[1];
+                    two.up_both([&x[0][from..to], &x[1][from..to]], [&mut a[up.clone()], &mut b[up.clone()]]);
+                    let [c, d] = &mut lo[1];
+                    two.down_both([&a[up.clone()], &b[up.clone()]], [&mut c[from..to], &mut d[from..to]]);
+                }
+                assert_eq!(hi[0], hi[1], "{filter:?} {factor}×");
+                assert_eq!(lo[0], lo[1], "{filter:?} {factor}×");
+            }
         }
     }
 

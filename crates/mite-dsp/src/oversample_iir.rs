@@ -53,67 +53,144 @@ pub fn design(n: usize, transition: f64) -> Vec<f64> {
 /// The most allpass sections a stage has.
 pub const MAX_SECTIONS: usize = 12;
 
-/// One allpass path: its coefficients and each section's last input and output.
-#[derive(Clone, Copy, Debug, Default)]
-struct Path {
-    n: usize,
-    c: [f32; MAX_SECTIONS / 2],
-    x1: [f32; MAX_SECTIONS / 2],
-    y1: [f32; MAX_SECTIONS / 2],
-}
+/// The most sections a path has.
+const PATH: usize = MAX_SECTIONS / 2;
 
-impl Path {
-    #[inline]
-    fn tick(&mut self, mut x: f32) -> f32 {
-        for s in 0..self.n {
-            let y = self.c[s] * (x - self.y1[s]) + self.x1[s];
-            self.x1[s] = x;
-            self.y1[s] = y;
-            x = y;
-        }
-        x
-    }
-
-    fn clear(&mut self) {
-        self.x1 = [0.0; MAX_SECTIONS / 2];
-        self.y1 = [0.0; MAX_SECTIONS / 2];
-    }
-}
+/// A path pair's memory: what each section last took in, then the last one's output (a section's
+/// last output is the next one's last input). Path 0 first.
+type Memory = [[f32; 2]; PATH + 1];
 
 /// One 2× stage for one channel: an interpolator and a decimator with the same coefficients.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct IirStage {
-    up: [Path; 2],
-    down: [Path; 2],
+    /// The longer path's sections (path 0's; path 1 has as many or one fewer).
+    n: usize,
+    /// Path 1 has one fewer: its place in the last section passes the signal on.
+    odd: bool,
+    c: [[f32; 2]; PATH],
+    up: Memory,
+    down: Memory,
 }
 
 impl IirStage {
     pub fn new(coefs: &[f64]) -> Self {
-        let mut p = [Path::default(); 2];
+        let mut st = Self { n: coefs.len().min(MAX_SECTIONS).div_ceil(2), odd: coefs.len() % 2 == 1, ..Self::default() };
         for (i, &c) in coefs.iter().enumerate().take(MAX_SECTIONS) {
-            let path = &mut p[i % 2];
-            path.c[path.n] = c as f32;
-            path.n += 1;
+            st.c[i / 2][i % 2] = c as f32;
         }
-        Self { up: p, down: p }
+        st
     }
 
     /// One low-rate sample in, two high-rate samples out (even, odd).
     #[inline]
     pub fn interpolate(&mut self, x: f32) -> [f32; 2] {
-        [self.up[0].tick(x), self.up[1].tick(x)]
+        let mut out = [0.0; 2];
+        interpolate::<2>(&mut [self], &[&[x]], &mut [&mut out]);
+        out
     }
 
     /// Two high-rate samples in (older, newer), one low-rate sample out.
     #[inline]
     pub fn decimate(&mut self, x: [f32; 2]) -> f32 {
-        0.5 * (self.down[0].tick(x[1]) + self.down[1].tick(x[0]))
+        let mut buf = x;
+        decimate::<2>(&mut [self], &mut [&mut buf], 1);
+        buf[0]
     }
 
     pub fn clear(&mut self) {
-        for p in self.up.iter_mut().chain(self.down.iter_mut()) {
-            p.clear();
+        self.up = Memory::default();
+        self.down = Memory::default();
+    }
+}
+
+/// `W` allpass chains of `S` sections side by side, one sample: two paths by `W / 2` channels.
+/// The chains wait on themselves and not on each other, so four cost about what one does.
+#[inline(always)]
+fn tick<const W: usize, const S: usize, const ODD: bool>(c: &[[f32; W]; PATH], z: &mut [[f32; W]; PATH + 1], mut x: [f32; W]) -> [f32; W] {
+    for s in 0..S {
+        let mut y = [0.0f32; W];
+        for l in 0..W {
+            y[l] = c[s][l] * (x[l] - z[s + 1][l]) + z[s][l];
         }
+        if ODD && s == S - 1 {
+            for l in (1..W).step_by(2) {
+                y[l] = x[l];
+            }
+        }
+        z[s] = x;
+        x = y;
+    }
+    z[S] = x;
+    x
+}
+
+/// The channels' memories (and the coefficients) side by side, and back.
+#[inline(always)]
+fn gather<const W: usize, const N: usize>(from: [&[[f32; 2]; N]; 2]) -> [[f32; W]; N] {
+    std::array::from_fn(|s| std::array::from_fn(|l| from[l / 2][s][l % 2]))
+}
+
+#[inline(always)]
+fn interpolate_as<const W: usize, const S: usize, const ODD: bool>(st: &mut [&mut IirStage], input: &[&[f32]], out: &mut [&mut [f32]]) {
+    let last = W / 2 - 1;
+    let c = gather::<W, PATH>([&st[0].c, &st[last].c]);
+    let mut z = gather::<W, { PATH + 1 }>([&st[0].up, &st[last].up]);
+    let n = input[0].len();
+    let (xa, xb) = (&input[0][..n], &input[last][..n]);
+    for i in 0..n {
+        let y = tick::<W, S, ODD>(&c, &mut z, std::array::from_fn(|l| if l < 2 { xa[i] } else { xb[i] }));
+        for (ch, o) in out.iter_mut().enumerate().take(W / 2) {
+            o[2 * i..2 * i + 2].copy_from_slice(&y[2 * ch..2 * ch + 2]);
+        }
+    }
+    for (ch, st) in st.iter_mut().enumerate().take(W / 2) {
+        for (to, from) in st.up.iter_mut().zip(&z) {
+            to.copy_from_slice(&from[2 * ch..2 * ch + 2]);
+        }
+    }
+}
+
+#[inline(always)]
+fn decimate_as<const W: usize, const S: usize, const ODD: bool>(st: &mut [&mut IirStage], data: &mut [&mut [f32]], n: usize) {
+    let last = W / 2 - 1;
+    let c = gather::<W, PATH>([&st[0].c, &st[last].c]);
+    let mut z = gather::<W, { PATH + 1 }>([&st[0].down, &st[last].down]);
+    for i in 0..n {
+        // Path 0 takes the newer of the pair.
+        let y = tick::<W, S, ODD>(&c, &mut z, std::array::from_fn(|l| data[l / 2][2 * i + 1 - l % 2]));
+        for (ch, d) in data.iter_mut().enumerate().take(W / 2) {
+            d[i] = 0.5 * (y[2 * ch] + y[2 * ch + 1]);
+        }
+    }
+    for (ch, st) in st.iter_mut().enumerate().take(W / 2) {
+        for (to, from) in st.down.iter_mut().zip(&z) {
+            to.copy_from_slice(&from[2 * ch..2 * ch + 2]);
+        }
+    }
+}
+
+/// The same stage of `W / 2` channels (one or two) over a stretch, each `input` into twice as
+/// many samples of `out`.
+#[inline(always)]
+pub(crate) fn interpolate<const W: usize>(st: &mut [&mut IirStage], input: &[&[f32]], out: &mut [&mut [f32]]) {
+    match (st[0].n, st[0].odd) {
+        (5, false) => interpolate_as::<W, 5, false>(st, input, out),
+        (3, false) => interpolate_as::<W, 3, false>(st, input, out),
+        (3, true) => interpolate_as::<W, 3, true>(st, input, out),
+        (2, false) => interpolate_as::<W, 2, false>(st, input, out),
+        (n, _) => unreachable!("no stage has {n} sections a path"),
+    }
+}
+
+/// The same stage of `W / 2` channels over a stretch, each `data` into its own first `n` samples.
+#[inline(always)]
+pub(crate) fn decimate<const W: usize>(st: &mut [&mut IirStage], data: &mut [&mut [f32]], n: usize) {
+    match (st[0].n, st[0].odd) {
+        (5, false) => decimate_as::<W, 5, false>(st, data, n),
+        (3, false) => decimate_as::<W, 3, false>(st, data, n),
+        (3, true) => decimate_as::<W, 3, true>(st, data, n),
+        (2, false) => decimate_as::<W, 2, false>(st, data, n),
+        (n, _) => unreachable!("no stage has {n} sections a path"),
     }
 }
 

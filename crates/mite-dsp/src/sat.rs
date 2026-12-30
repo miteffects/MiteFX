@@ -210,7 +210,7 @@ pub fn curve(model: Model, u: f32) -> f32 {
         // curvature at zero: like a slight rectifier, it kept the 5th harmonic and up at −30 dB
         // against the 2nd–4th even at a whisper (Saturn 2's Warm Tube: −68 dB; 2026-11-24).
         // Same ceilings (+0.8, −1.25) and slope 1 at zero.
-        Model::Tube => ((TUBE_A * (u + TUBE_C)).tanh() - TUBE_T) * TUBE_S,
+        Model::Tube => (crate::fast::tanh(TUBE_A * (u + TUBE_C)) - TUBE_T) * TUBE_S,
         // An unmatched pair: one diode conducts the top, two in series the bottom, so the halves
         // differ in shape at any level (even harmonics without bias).
         Model::Diode => {
@@ -243,7 +243,7 @@ pub fn curve(model: Model, u: f32) -> f32 {
             y.copysign(u)
         }
         Model::Fold => u.sin(),
-        Model::Rectify => ((u * u + 0.0025).sqrt() - 0.05).tanh(),
+        Model::Rectify => crate::fast::tanh((u * u + 0.0025).sqrt() - 0.05),
         // Without a recipe: the clamp alone (what the gain tables measure; the band runs
         // [`curve_with`]).
         Model::Harmonic => harmonic(u, &[0.0; HARMONICS]),
@@ -469,6 +469,16 @@ pub fn settled_env(x: &[f32], k: (f32, f32)) -> f32 {
 pub fn env_coefficients(rate: f64) -> (f32, f32) {
     let per = |ms: f64| (1.0 - (-1000.0 / (ms * rate)).exp()) as f32;
     (per(ENV_ATTACK_MS), per(ENV_RELEASE_MS))
+}
+
+/// One lane's curve on the driven sample `u0`: its core, or its static curve. A function rather
+/// than a closure so that it is inlined, and compiled for AVX2 where the loop around it is.
+#[inline(always)]
+fn play(magnet: &mut Magnet, model: Model, emph: &[(Tilt, Tilt); 2], u0: f32, bias: f32, env_k: (f32, f32), recipe: &Recipe) -> f32 {
+    match model.magnet() {
+        Some(w) => magnet.process(w, &emph[w], u0, bias, env_k) / CALIBRATION,
+        None => static_lane(model, u0, bias, recipe),
+    }
 }
 
 /// A static model's `F` for the driven sample `u0` at bias `bias` (Harmonic with recipe `a`): 0
@@ -997,7 +1007,7 @@ impl Magnet {
     /// `F` for the driven sample `u0` (`g·x`) at bias `bias` (−1…1), through core `w` with its
     /// emphasis `em`: slope 1 for quiet signals, 0 at rest. `_k` (the envelope's coefficients) is
     /// no longer used: the operating point follows the sample, not an envelope.
-    #[inline]
+    #[inline(always)]
     pub fn process(
         &mut self,
         w: usize,
@@ -1326,7 +1336,13 @@ struct BandCore {
     idle: bool,
     /// The L/R and M/S balance as it glides (`BandSat::lr`, `ms`).
     balance: [f32; 2],
+    /// How long each signal has gone in, and come off its curve, as exact zeros, base samples:
+    /// past [`STILL`] its oversampler holds nothing else and the band skips it.
+    still: [usize; 2],
 }
+
+/// Longer than any oversampler's memory, base samples.
+const STILL: usize = 256;
 
 impl BandCore {
     fn new(factor: usize) -> Self {
@@ -1346,10 +1362,12 @@ impl BandCore {
             dyn_seed: 0,
             idle: true,
             balance: [0.0; 2],
+            still: [0; 2],
         }
     }
 
     fn clear(&mut self) {
+        self.still = [0; 2];
         self.dry_os.reset();
         self.rest();
     }
@@ -1357,6 +1375,7 @@ impl BandCore {
     /// The curve's path from rest, while the dry one plays on (a band just bypassed is still
     /// heard through it: cleared too, the sound dropped out at the end of the bypass fade).
     fn rest(&mut self) {
+        self.still = [0; 2];
         self.os.reset();
         self.env = [[0.0; 2]; 2];
         self.magnet = [[Magnet::default(); 2]; 2];
@@ -1369,6 +1388,7 @@ impl BandCore {
     }
 
     fn copy_from(&mut self, other: &BandCore) {
+        self.still = [0; 2];
         self.os.copy_from(&other.os);
         self.dry_os.copy_from(&other.dry_os);
         self.env = other.env;
@@ -1660,14 +1680,13 @@ pub struct Saturator {
     /// The band slots either playing core uses (only they are worked out).
     live: [bool; BANDS],
     lanes: Box<Lanes>,
-    /// Scratch: the split per core, position and channel; the high rate; a band's wet.
+    /// Scratch: the split per core, position and channel; the high rate.
     split: Vec<f32>,
     hi: Vec<f32>,
-    /// One channel's dry at the high rate on its way through `dry_os`.
+    /// Each channel's dry at the high rate on its way through `dry_os`.
     dry_hi: Vec<f32>,
     /// Linear or minimum phase, for every band's oversamplers.
     filter: Filter,
-    wet: Vec<f32>,
 }
 
 impl Saturator {
@@ -1723,9 +1742,8 @@ impl Saturator {
             }),
             split: vec![0.0; 2 * BANDS * 2 * CHUNK],
             hi: vec![0.0; (PREROLL * 16).max(2 * HI_CH)],
-            dry_hi: vec![0.0; HI_CH],
+            dry_hi: vec![0.0; 2 * HI_CH],
             filter: Filter::LinearPhase,
-            wet: vec![0.0; CHUNK],
             probe: None,
         };
         sat.prepare(sample_rate, factor, s);
@@ -2198,6 +2216,39 @@ impl Saturator {
         telemetry: &mut SatTelemetry,
         bands: Option<(&[[&[f32]; 2]; BANDS], usize)>,
     ) {
+        #[cfg(target_arch = "x86_64")]
+        if crate::wide() {
+            // SAFETY: the processor has AVX2.
+            return unsafe { self.chunk_wide(channels, dry, n, s, telemetry, bands) };
+        }
+        self.chunk_body(channels, dry, n, s, telemetry, bands);
+    }
+
+    /// [`Self::chunk_body`] compiled for AVX2 (the same arithmetic, so the same bits).
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    unsafe fn chunk_wide(
+        &mut self,
+        channels: &mut [&mut [f32]],
+        dry: &mut [&mut [f32]; 2],
+        n: usize,
+        s: &SatSettings,
+        telemetry: &mut SatTelemetry,
+        bands: Option<(&[[&[f32]; 2]; BANDS], usize)>,
+    ) {
+        self.chunk_body(channels, dry, n, s, telemetry, bands);
+    }
+
+    #[inline(always)]
+    fn chunk_body(
+        &mut self,
+        channels: &mut [&mut [f32]],
+        dry: &mut [&mut [f32]; 2],
+        n: usize,
+        s: &SatSettings,
+        telemetry: &mut SatTelemetry,
+        bands: Option<(&[[&[f32]; 2]; BANDS], usize)>,
+    ) {
         let n_ch = channels.len();
         let fading = self.fade.is_some();
         let latency = self.latency();
@@ -2313,9 +2364,17 @@ impl Saturator {
                     }
                     if self.filter == Filter::MinimumPhase && f > 1 {
                         // The dry the minimum-phase wet lines up with: the same round trip.
-                        band.dry_os.up(c, &input[c][..n], &mut self.dry_hi[..m]);
-                        band.dry_os.down(c, &self.dry_hi[..m], &mut xd[..n]);
+                        if n_ch == 1 {
+                            band.dry_os.up(c, &input[c][..n], &mut self.dry_hi[..m]);
+                            band.dry_os.down(c, &self.dry_hi[..m], &mut xd[..n]);
+                        }
                     }
+                }
+                if self.filter == Filter::MinimumPhase && f > 1 && n_ch == 2 {
+                    let (a, z) = self.dry_hi.split_at_mut(HI_CH);
+                    band.dry_os.up_both([&input[0][..n], &input[1][..n]], [&mut a[..m], &mut z[..m]]);
+                    let [l, r] = &mut xds;
+                    band.dry_os.down_both([&a[..m], &z[..m]], [&mut l[..n], &mut r[..n]]);
                 }
                 let mut xde = xds;
                 if ms {
@@ -2371,10 +2430,22 @@ impl Saturator {
                         band.os.down(c, &self.hi[..past * f], &mut sink[..past]);
                     }
                 }
+                // A signal of exact zeros (the side of a mono track, a track between its takes),
+                // once the filters hold nothing else and with nothing to move its curve, stays
+                // zeros: its oversampling and curve, nearly all of a band's cost, are skipped
+                // (2026-12-30: a mono bass in M/S at 8× paid for its silent side in full).
+                let inert = !lane_fading
+                    && self.lanes.bias[b][..n].iter().all(|&v| v == 0.0)
+                    && self.lanes.feedback[b][..n].iter().all(|&v| v == 0.0);
+                let silent: [bool; 2] = std::array::from_fn(|c| inert && input[c][..n].iter().all(|&v| v == 0.0));
+                let skip: [bool; 2] = std::array::from_fn(|c| silent[c] && band.still[c] >= STILL);
+                let run: [bool; 2] = std::array::from_fn(|c| driven[c] && !skip[c]);
                 if engaged {
-                    for c in (0..n_ch).filter(|&c| driven[c]) {
-                        band.os
-                            .up(c, &input[c][..n], &mut self.hi[c * HI_CH..c * HI_CH + m]);
+                    if run == [true; 2] {
+                        let (a, z) = self.hi.split_at_mut(HI_CH);
+                        band.os.up_both([&input[0][..n], &input[1][..n]], [&mut a[..m], &mut z[..m]]);
+                    } else if let Some(c) = (0..n_ch).find(|&c| run[c]) {
+                        band.os.up(c, &input[c][..n], &mut self.hi[c * HI_CH..c * HI_CH + m]);
                     }
                     // B: the curves, both signals in the same pass (their state chains are
                     // independent, so the CPU overlaps them: a hysteresis core is latency bound).
@@ -2386,62 +2457,44 @@ impl Saturator {
                     let (mut fb, mut fb_last) = (band.fb, band.fb_last);
                     let [a1, a2, a3, damp] = self.fb_tune[b];
                     let recipe_now = self.recipe_now[b];
-                    let mut lane = |l: usize, c: usize, u0: f32, bias: f32| {
-                        let model = models[l];
-                        match model.magnet() {
-                            Some(w) => {
-                                band.magnet[l][c].process(w, &emph[w], u0, bias, env_k)
-                                    / CALIBRATION
-                            }
-                            None => static_lane(model, u0, bias, &recipe_now),
-                        }
-                    };
-                    for k in 0..m {
-                        let i = k / f;
-                        let (g, bias, level) = (
-                            self.lanes.gain[b][i],
-                            self.lanes.bias[b][i],
-                            self.lanes.level[b][i],
-                        );
+                    let magnet = &mut band.magnet;
+                    // The settings hold over a base sample's stretch: read once, not at every
+                    // high-rate sample (whose place took an integer division, slow on older
+                    // processors; 2026-12-30).
+                    let (hi_l, hi_r) = self.hi.split_at_mut(HI_CH);
+                    let hi = [&mut hi_l[..m], &mut hi_r[..m]];
+                    for i in 0..n {
+                        let (g, bias, level) = (self.lanes.gain[b][i], self.lanes.bias[b][i], self.lanes.level[b][i]);
                         // Punch and Body: further into the curve, and back off after it.
                         let push = self.lanes.push[b][i];
-                        for c in 0..n_ch {
-                            if !driven[c] {
-                                continue;
+                        let g = g * push;
+                        let loop_gain = self.lanes.feedback[b][i];
+                        let blend = self.lanes.blend[b][i];
+                        for k in i * f..(i + 1) * f {
+                            for c in (0..n_ch).filter(|&c| run[c]) {
+                                let v = &mut hi[c][k];
+                                let mut u0 = g * *v;
+                                if loop_gain > 0.0 {
+                                    // The curve's last output through the band-pass (state-variable,
+                                    // unity at its peak), back into the curve.
+                                    let st = &mut fb[c];
+                                    let v3 = fb_last[c] - st[1];
+                                    let v1 = a1 * st[0] + a2 * v3;
+                                    let v2 = st[1] + a2 * st[0] + a3 * v3;
+                                    st[0] = 2.0 * v1 - st[0];
+                                    st[1] = 2.0 * v2 - st[1];
+                                    u0 += loop_gain * damp * v1;
+                                } else {
+                                    fb[c] = [0.0; 2];
+                                }
+                                let mut y = play(&mut magnet[heard][c], models[heard], emph, u0, bias, env_k, &recipe_now);
+                                if lane_fading {
+                                    let z = play(&mut magnet[1 - heard][c], models[1 - heard], emph, u0, bias, env_k, &recipe_now);
+                                    y += (z - y) * blend;
+                                }
+                                fb_last[c] = if loop_gain > 0.0 { y * CALIBRATION } else { 0.0 };
+                                *v = if push == 1.0 { level * y } else { level * y / push };
                             }
-                            let at = c * HI_CH + k;
-                            let mut u0 = g * push * self.hi[at];
-                            let loop_gain = self.lanes.feedback[b][i];
-                            if loop_gain > 0.0 {
-                                // The curve's last output through the band-pass (state-variable,
-                                // unity at its peak), back into the curve.
-                                let st = &mut fb[c];
-                                let v3 = fb_last[c] - st[1];
-                                let v1 = a1 * st[0] + a2 * v3;
-                                let v2 = st[1] + a2 * st[0] + a3 * v3;
-                                st[0] = 2.0 * v1 - st[0];
-                                st[1] = 2.0 * v2 - st[1];
-                                u0 += loop_gain * damp * v1;
-                            } else {
-                                fb[c] = [0.0; 2];
-                            }
-                            let y = if lane_fading {
-                                let (a, z) =
-                                    (lane(heard, c, u0, bias), lane(1 - heard, c, u0, bias));
-                                a + (z - a) * self.lanes.blend[b][i]
-                            } else {
-                                lane(heard, c, u0, bias)
-                            };
-                            fb_last[c] = if loop_gain > 0.0 {
-                                y * CALIBRATION
-                            } else {
-                                0.0
-                            };
-                            self.hi[at] = if push == 1.0 {
-                                level * y
-                            } else {
-                                level * y / push
-                            };
                         }
                     }
                     band.fb = fb;
@@ -2450,14 +2503,25 @@ impl Saturator {
                 }
                 // C: back down, the tone and the difference each signal now carries.
                 let mut diff = [[0.0f32; CHUNK]; 2];
+                let mut wets = [[0.0f32; CHUNK]; 2];
+                if engaged {
+                    if run == [true; 2] {
+                        let [l, r] = &mut wets;
+                        band.os.down_both([&self.hi[..m], &self.hi[HI_CH..HI_CH + m]], [&mut l[..n], &mut r[..n]]);
+                    } else if let Some(c) = (0..n_ch).find(|&c| run[c]) {
+                        band.os.down(c, &self.hi[c * HI_CH..c * HI_CH + m], &mut wets[c][..n]);
+                    }
+                    for c in (0..n_ch).filter(|&c| run[c]) {
+                        let zeros = silent[c] && wets[c][..n].iter().chain(&self.hi[c * HI_CH..c * HI_CH + m]).all(|&v| v == 0.0);
+                        band.still[c] = if zeros { band.still[c] + n } else { 0 };
+                    }
+                }
                 for c in (0..n_ch).filter(|&c| driven[c]) {
                     if engaged {
-                        band.os
-                            .down(c, &self.hi[c * HI_CH..c * HI_CH + m], &mut self.wet[..n]);
                         let (mut x1, mut y1) = band.hp[c];
                         let mut tone = band.tone[c];
                         for i in 0..n {
-                            let wet = self.lanes.tilt[b][i].process(&mut tone, self.wet[i]);
+                            let wet = self.lanes.tilt[b][i].process(&mut tone, wets[c][i]);
                             let d = wet - xde[c][i];
                             let y = self.hp_k * (y1 + d - x1);
                             x1 = d;
@@ -3760,6 +3824,40 @@ mod tests {
                 .unwrap();
             assert_eq!(peak, 1000 + sat.latency(), "{factor}×");
             assert_eq!(sat.latency(), Oversampler::latency_for(factor));
+        }
+    }
+
+    /// The side of a mono track is skipped once it has been silent long enough: mono, then a side,
+    /// then mono again plays what a band that never skips does (a hair of bias keeps that one from
+    /// skipping, and the difference it makes is far under the bound).
+    #[test]
+    fn skipping_a_silent_side_changes_nothing() {
+        let n = 24_000;
+        let (l, extra) = (noise(n, 5, 0.3), noise(n, 9, 0.2));
+        let r: Vec<f32> = (0..n).map(|i| l[i] + if (8000..12_000).contains(&i) { extra[i] } else { 0.0 }).collect();
+        for (filter, model) in [Filter::LinearPhase, Filter::MinimumPhase].into_iter().flat_map(|f| [Model::Tape, Model::Transformer, Model::Tube, Model::Soft].map(|m| (f, m))) {
+            let mut s = band(model, 18.0);
+            s.bands[0].stereo = StereoMode::MidSide;
+            let mut kept = s;
+            kept.bands[0].bias = 1e-9;
+            let play = |s: &SatSettings| {
+                let mut sat = Saturator::new(FS, 8, s);
+                sat.set_filter(filter, s);
+                let mut skipped = false;
+                let (mut a, mut b) = (l.clone(), r.clone());
+                for (x, y) in a.chunks_mut(333).zip(b.chunks_mut(333)) {
+                    let (mut u, mut v) = ([0.0; 333], [0.0; 333]);
+                    let n = x.len();
+                    sat.process(&mut [x, y], &mut [&mut u[..n], &mut v[..n]], s);
+                    skipped |= sat.cores[sat.active].bands[0].still[1] >= STILL;
+                }
+                assert_eq!(skipped, s.bands[0].bias == 0.0, "{filter:?} {model:?}");
+                (a, b)
+            };
+            let (a, z) = (play(&s), play(&kept));
+            for (x, y) in a.0.iter().zip(&z.0).chain(a.1.iter().zip(&z.1)) {
+                assert!((x - y).abs() < 2e-6, "{model:?}: {x} against {y}");
+            }
         }
     }
 
