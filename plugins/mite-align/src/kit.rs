@@ -266,11 +266,13 @@ pub struct Member {
     /// Its track's items and the way to the main thread, in a host that gives them.
     items: Mutex<Option<Arc<dyn Items>>>,
     on_main: Mutex<Option<OnMain>>,
+    /// Its instance was removed: whoever still holds it lets it go.
+    gone: AtomicBool,
 }
 
 impl Member {
     pub fn new(kit: &'static Kit) -> Self {
-        Self { kit, mic: Mutex::default(), name: Mutex::default(), excerpts: Mutex::default(), rate: AtomicF32::new(48_000.0), kernel: Handover::new(), recording: Handover::new(), items: Mutex::default(), on_main: Mutex::default() }
+        Self { kit, mic: Mutex::default(), name: Mutex::default(), excerpts: Mutex::default(), rate: AtomicF32::new(48_000.0), kernel: Handover::new(), recording: Handover::new(), items: Mutex::default(), on_main: Mutex::default(), gone: AtomicBool::new(false) }
     }
 
     pub fn mic(&self) -> Mic {
@@ -311,6 +313,16 @@ impl Member {
     pub fn set_host(&self, items: Option<Arc<dyn Items>>, on_main: Option<OnMain>) {
         *lock(&self.items) = items;
         *lock(&self.on_main) = on_main;
+    }
+
+    /// The instance goes. (An open editor holds its mics, so the list alone would not notice.)
+    pub fn leave(&self) {
+        self.gone.store(true, Ordering::Release);
+        self.kit.changed();
+    }
+
+    pub fn is_gone(&self) -> bool {
+        self.gone.load(Ordering::Acquire)
     }
 
     /// Whether ALIGN reads the project from here, rather than listening.
@@ -418,7 +430,7 @@ impl Kit {
 
     /// `me` and every other mic, with what each is: the reference first, then drum by drum.
     pub fn mics(&self, me: &Arc<Member>) -> Vec<(Arc<Member>, Is)> {
-        let mut all: Vec<Arc<Member>> = std::iter::once(me.clone()).chain(self.members.others(me).into_iter().map(|(_, m)| m)).collect();
+        let mut all: Vec<Arc<Member>> = std::iter::once(me.clone()).chain(self.members.others(me).into_iter().map(|(_, m)| m).filter(|m| !m.is_gone())).collect();
         // (By name, then by number: the order must not depend on who asks.)
         all.sort_by_cached_key(|m| (m.name(), self.members.number(m)));
         let is = resolve(&all.iter().map(|m| (m.mic().role, m.name())).collect::<Vec<_>>());

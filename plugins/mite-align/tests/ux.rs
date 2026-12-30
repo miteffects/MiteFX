@@ -42,3 +42,21 @@ fn a_lane_drags_a_button_flips_and_undo_takes_it_back() {
     v.event(&UiEvent::DoubleClick { pos: lane, mods }, &host);
     assert_eq!(mic().shift_ms, was.shift_ms);
 }
+
+#[test]
+fn a_removed_mic_leaves_the_open_editor() {
+    let mut rig = Rig::new(&["KICK", "OH C", "OH SIDE"]);
+    let host = memory_host();
+    let mut v = AlignView::new(rig.members[0].clone());
+    rig.engines.pop();
+    let side = rig.members.pop().expect("the side");
+    side.leave();
+    let held = side;
+    let side = std::sync::Arc::downgrade(&held);
+    drop(held);
+    assert_eq!(side.strong_count(), 1, "the editor's row");
+    v.tick(&host);
+    v.event(&UiEvent::PointerLeft, &host);
+    assert_eq!(side.strong_count(), 0);
+    assert_eq!(rig.kit.mics(&rig.members[0]).len(), 2);
+}

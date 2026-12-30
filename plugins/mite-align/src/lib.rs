@@ -31,7 +31,14 @@ impl Default for MiteAlign {
         let params = Arc::new(AlignParams::default());
         let member = params.member.clone();
         KIT.members.register(&member);
+        KIT.changed();
         Self { params, engine: AlignEngine::new(48_000.0, member.clone()), member }
+    }
+}
+
+impl Drop for MiteAlign {
+    fn drop(&mut self) {
+        self.member.leave();
     }
 }
 

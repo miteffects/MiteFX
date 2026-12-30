@@ -130,6 +130,12 @@ impl AlignView {
             return;
         }
         self.seen = Some(v);
+        if self.drag.as_ref().is_some_and(|d| d.member.is_gone()) {
+            self.drag = None;
+        }
+        if self.menu.as_ref().is_some_and(|(m, _)| m.is_gone()) {
+            self.menu = None;
+        }
         let mut old = std::mem::take(&mut self.rows);
         let mics = self.me.kit.mics(&self.me);
         // The drum shown, else the first that has a picture.
