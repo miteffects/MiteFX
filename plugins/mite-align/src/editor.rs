@@ -385,8 +385,13 @@ impl AlignView {
             return Help::default().text("Moved by ").slot(ms(d.member.mic().shift_ms), "−8.00 ms").text(" · Shift: finely");
         }
         match self.hot {
+            Hot::Align if self.me.kit.progress().stage == Stage::Reading => say("Stop: every mic stays where it is"),
             Hot::Align if self.me.kit.running() => say("Stop here, and use what was heard"),
-            Hot::Align => say("Listen to every mic while the song plays, then put each in its place · about 10 s, with every drum struck · every mic needs its own Mite Align, first on its track"),
+            Hot::Align => say(if self.me.reads_items() {
+                "Read every mic's track, the whole song, and put each in its place · no need to play · every mic needs its own Mite Align, first on its track"
+            } else {
+                "Listen to every mic while the song plays, then put each in its place · about 10 s, with every drum struck · every mic needs its own Mite Align, first on its track"
+            }),
             Hot::Compare => say("The whole kit as it was recorded, or aligned · the level stays as it comes · renders are always aligned"),
             Hot::Role(i) if row(i).mic.role == crate::roles::Role::Auto => say("What this mic is, by its track's name · click to say it yourself · the reference stays; the others move to it"),
             Hot::Role(_) => say("What this mic is, as you said · the reference stays; the others move to it"),
@@ -468,6 +473,7 @@ impl View for AlignView {
             Stage::Idle => p.said.to_owned(),
             Stage::Waiting => "Play the song, where every drum is struck".to_owned(),
             Stage::Listening => format!("Listening, {:.0} s · {} of {} mics sure", p.seconds, p.sure, p.of),
+            Stage::Reading => format!("Reading the song, {:.0} %", p.read * 100.0),
             Stage::Working => "Working it out…".to_owned(),
         };
         cx.text.draw(cx.scene, &text, 0.5 * (X0 + X1) - 40.0, 16.0, TextStyle::BODY.sized(12.5), if p.stage == Stage::Idle { theme.text_mid } else { theme.text_strong }, Align::Center);

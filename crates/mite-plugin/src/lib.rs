@@ -10,6 +10,7 @@ pub mod auto_gain_checks;
 pub mod gates;
 pub mod matrix;
 mod params;
+pub mod reaper;
 pub mod state;
 pub mod testing;
 

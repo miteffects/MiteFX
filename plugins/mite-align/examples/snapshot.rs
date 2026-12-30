@@ -27,6 +27,7 @@ fn rig() -> Rig {
         let rate = numbers("MITE_ALIGN_SNAP_RATE").map_or(common::FS, |r| r[0] as f32);
         let mut rig = Rig::at(&names.iter().map(String::as_str).collect::<Vec<_>>(), rate);
         rig.kit.align(&rig.members[0]);
+        std::thread::sleep(std::time::Duration::from_millis(100));
         rig.play(&takes, 0);
         rig.stop();
         rig.wait();

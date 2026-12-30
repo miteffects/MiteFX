@@ -106,6 +106,8 @@ impl Rig {
         let names: Vec<&str> = MICS.iter().map(|m| m.0).collect();
         let mut rig = Self::new(&names);
         rig.kit.align(&rig.members[0]);
+        // (The recorders are handed out by the worker.)
+        std::thread::sleep(Duration::from_millis(100));
         rig.play(&takes(seconds), 96_000);
         rig.stop();
         rig.wait();

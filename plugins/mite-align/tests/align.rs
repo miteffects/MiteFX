@@ -4,9 +4,11 @@ mod common;
 
 use common::{takes, Rig, FS, MICS};
 use mite_align::dsp::{latency, AlignEngine, Transport};
-use mite_align::kit::{Kit, Member};
-use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use mite_align::kit::{Items, Job, Kit, Member, OnMain, Stage};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
+use std::thread::ThreadId;
+use std::time::Duration;
 
 #[test]
 fn one_press_puts_every_mic_in_its_place() {
@@ -121,4 +123,89 @@ fn a_mic_is_saved_and_a_broken_one_is_harmless() {
         let mic = other.mic();
         assert!(mic.shift_ms.abs() <= 8.0 && mic.phase.is_empty(), "{broken}: {mic:?}");
     }
+}
+
+/// A track of a project whose main thread is `main`: its sound from `at` on.
+struct Track {
+    main: ThreadId,
+    at: i64,
+    audio: Vec<f32>,
+}
+
+impl Items for Track {
+    fn on_main(&self) -> bool {
+        std::thread::current().id() == self.main
+    }
+    fn span(&self, _: u32) -> Option<(f64, f64)> {
+        assert!(self.on_main());
+        (!self.audio.is_empty()).then(|| (self.at as f64 / f64::from(FS), (self.at + self.audio.len() as i64) as f64 / f64::from(FS)))
+    }
+    fn read(&self, from: i64, rate: u32, n: usize, _: Duration) -> Option<Vec<f32>> {
+        assert!(self.on_main() && rate == FS as u32);
+        Some((0..n.min(50_000) as i64).map(|i| usize::try_from(from + i - self.at).ok().and_then(|k| self.audio.get(k)).copied().unwrap_or(0.0)).collect())
+    }
+    fn close(&self) {}
+}
+
+/// A kit in a project, and its main thread (`None`: one that never comes round).
+fn project(answers: bool) -> Rig {
+    let names: Vec<&str> = MICS.iter().map(|m| m.0).collect();
+    let rig = Rig::new(&names);
+    let (tx, rx) = mpsc::channel::<Job>();
+    let main = std::thread::spawn(move || rx.iter().for_each(|job| if answers { job() }));
+    let on_main: OnMain = Arc::new(move |job| tx.send(job).expect("the main thread"));
+    for (k, (m, audio)) in rig.members.iter().zip(takes(24.0)).enumerate() {
+        // (Each trimmed differently: what counts is where it is in the song.)
+        let cut = 4000 * k;
+        m.set_host(Some(Arc::new(Track { main: main.thread().id(), at: 96_000 + cut as i64, audio: audio[cut..].to_vec() })), Some(on_main.clone()));
+    }
+    rig
+}
+
+#[test]
+fn the_project_is_read_without_playing_it() {
+    let rig = project(true);
+    rig.kit.align(&rig.members[3]);
+    assert_eq!(rig.kit.progress().stage, Stage::Reading);
+    rig.wait();
+    for ((name, shift, inverted), m) in MICS.iter().zip(&rig.members) {
+        let mic = m.mic();
+        assert!((mic.shift_ms - shift).abs() < 0.08 && mic.inverted == *inverted, "{name}: {:.2} ms, flipped {} ({:?})", mic.shift_ms, mic.inverted, rig.kit.progress());
+    }
+    assert!(!rig.members[0].excerpts().is_empty());
+}
+
+#[test]
+fn a_mic_that_cannot_be_read_makes_all_of_them_listen() {
+    let mut rig = project(true);
+    rig.members[1].set_host(None, None);
+    rig.kit.align(&rig.members[0]);
+    assert_eq!(rig.kit.progress().stage, Stage::Waiting);
+    // (The recorders are handed out by the worker.)
+    std::thread::sleep(Duration::from_millis(100));
+    rig.play(&takes(14.0), 0);
+    rig.stop();
+    rig.wait();
+    assert!((rig.members[1].mic().shift_ms - 2.2).abs() < 0.08);
+}
+
+#[test]
+fn a_reading_that_is_stopped_or_gets_no_answer_moves_nothing() {
+    let rig = project(false);
+    rig.kit.align(&rig.members[0]);
+    rig.kit.align(&rig.members[0]);
+    rig.wait();
+    // Off the main thread nothing is read: it listens instead.
+    let ran = Arc::new(AtomicBool::new(false));
+    let wrong: OnMain = Arc::new({ let ran = ran.clone(); move |job: Job| { ran.store(true, Ordering::Relaxed); job() } });
+    let rig2 = project(true);
+    let audio = Track { main: std::thread::current().id(), at: 0, audio: vec![0.1; 1000] };
+    rig2.members[0].set_host(Some(Arc::new(audio)), Some(wrong));
+    rig2.kit.align(&rig2.members[0]);
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(ran.load(Ordering::Relaxed));
+    assert_eq!(rig2.kit.progress().stage, Stage::Waiting);
+    rig2.kit.align(&rig2.members[0]);
+    rig2.wait();
+    assert!(rig.members.iter().chain(&rig2.members).all(|m| m.mic().shift_ms == 0.0));
 }

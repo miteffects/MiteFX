@@ -1,14 +1,19 @@
 //! The mics that belong together: every Mite Align in the process, their places, and the one job
 //! that listens to all of them and works the places out.
 //!
-//! ALIGN arms a recorder in every instance; each writes what it hears against the song's
+//! In REAPER, ALIGN reads every mic's items from the project, the whole song without playing it
+//! ([`Items`]): the reading runs on the host's main thread, a few ms at a time, the rest on a
+//! worker. Where that cannot be, it listens while the song plays.
+//!
+//! Listening, ALIGN arms a recorder in every instance; each writes what it hears against the song's
 //! position, so the takes line up whatever order the host runs the tracks in. A worker hands out
 //! the memory, looks at what there is while the song plays, and ends when every mic is sure,
 //! the song stops, or ALIGN is pressed again. Only a sure answer is applied; an unsure one is
 //! kept beside it, for the user to take or leave.
 
+use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use mite_core::handover::Handover;
@@ -101,6 +106,44 @@ impl Mic {
     }
 }
 
+/// A track's own sound as the project has it, before the effects. Asked on the main thread only.
+pub trait Items: Send + Sync {
+    /// Whether this is the main thread.
+    fn on_main(&self) -> bool;
+    /// From where to where in the song, s, there is anything.
+    fn span(&self, rate: u32) -> Option<(f64, f64)>;
+    /// Mono, from song sample `from` at `rate`: as many of `n` samples as fit into `budget`.
+    fn read(&self, from: i64, rate: u32, n: usize, budget: Duration) -> Option<Vec<f32>>;
+    /// Done with reading.
+    fn close(&self);
+}
+
+impl Items for mite_plugin::reaper::TrackItems {
+    fn on_main(&self) -> bool {
+        self.on_main()
+    }
+    fn span(&self, rate: u32) -> Option<(f64, f64)> {
+        self.span(rate)
+    }
+    fn read(&self, from: i64, rate: u32, n: usize, budget: Duration) -> Option<Vec<f32>> {
+        self.read(from, rate, n, budget)
+    }
+    fn close(&self) {
+        self.close();
+    }
+}
+
+/// Something to do on the host's main thread, and what gets it there.
+pub type Job = Box<dyn FnOnce() + Send>;
+pub type OnMain = Arc<dyn Fn(Job) + Send + Sync>;
+
+/// The main thread is kept this long at a time.
+const READ_BUDGET: Duration = Duration::from_millis(10);
+/// It has not answered for this long: a dialog is open, or it never will.
+const MAIN_PATIENCE: Duration = Duration::from_secs(5);
+/// The most samples read, all mics together (480 MB): five minutes of eight mics.
+const MOST_SAMPLES: usize = 120_000_000;
+
 /// The longest take, s, in pieces the worker hands out as they are needed.
 pub const LONGEST_S: usize = 180;
 const PIECE_S: usize = 5;
@@ -114,13 +157,19 @@ pub struct Recording {
     start: AtomicI64,
     len: AtomicUsize,
     ended: AtomicBool,
+    /// Read from the project instead of heard.
+    whole: Vec<f32>,
 }
 
 impl Recording {
     fn new(rate: f32) -> Self {
-        let r = Self { rate, piece: rate as usize * PIECE_S, pieces: std::array::from_fn(|_| OnceLock::new()), start: AtomicI64::new(0), len: AtomicUsize::new(0), ended: AtomicBool::new(false) };
+        let r = Self { rate, piece: rate as usize * PIECE_S, pieces: std::array::from_fn(|_| OnceLock::new()), start: AtomicI64::new(0), len: AtomicUsize::new(0), ended: AtomicBool::new(false), whole: Vec::new() };
         r.reserve();
         r
+    }
+
+    fn read_already(rate: f32, start: i64, whole: Vec<f32>) -> Self {
+        Self { rate, piece: 1, pieces: std::array::from_fn(|_| OnceLock::new()), start: AtomicI64::new(start), len: AtomicUsize::new(whole.len()), ended: AtomicBool::new(true), whole }
     }
 
     /// Worker: memory for what comes in the next seconds.
@@ -176,8 +225,15 @@ impl Recording {
     }
 
     /// `n` samples from song position `from` (silence where nothing was heard).
-    fn read(&self, from: i64, n: usize) -> Vec<f32> {
+    fn read(&self, from: i64, n: usize) -> Cow<'_, [f32]> {
         let len = self.len();
+        if !self.whole.is_empty() {
+            let at = from - self.start();
+            return match usize::try_from(at).ok().and_then(|a| self.whole.get(a..a + n)) {
+                Some(x) => Cow::Borrowed(x),
+                None => (0..n as i64).map(|i| usize::try_from(at + i).ok().and_then(|k| self.whole.get(k)).copied().unwrap_or(0.0)).collect(),
+            };
+        }
         (0..n as i64).map(|i| {
             usize::try_from(from + i - self.start()).ok().filter(|k| *k < len).and_then(|k| self.pieces[k / self.piece].get().map(|p| f32::from_bits(p[k % self.piece].load(Ordering::Relaxed)))).unwrap_or(0.0)
         }).collect()
@@ -207,11 +263,14 @@ pub struct Member {
     /// To the audio thread: what the mic goes through, and what to record into.
     pub kernel: Handover<KernelSet>,
     pub recording: Handover<Arc<Recording>>,
+    /// Its track's items and the way to the main thread, in a host that gives them.
+    items: Mutex<Option<Arc<dyn Items>>>,
+    on_main: Mutex<Option<OnMain>>,
 }
 
 impl Member {
     pub fn new(kit: &'static Kit) -> Self {
-        Self { kit, mic: Mutex::default(), name: Mutex::default(), excerpts: Mutex::default(), rate: AtomicF32::new(48_000.0), kernel: Handover::new(), recording: Handover::new() }
+        Self { kit, mic: Mutex::default(), name: Mutex::default(), excerpts: Mutex::default(), rate: AtomicF32::new(48_000.0), kernel: Handover::new(), recording: Handover::new(), items: Mutex::default(), on_main: Mutex::default() }
     }
 
     pub fn mic(&self) -> Mic {
@@ -248,6 +307,21 @@ impl Member {
         self.kit.changed();
     }
 
+    /// What the host gives, from its first call to its last (main thread).
+    pub fn set_host(&self, items: Option<Arc<dyn Items>>, on_main: Option<OnMain>) {
+        *lock(&self.items) = items;
+        *lock(&self.on_main) = on_main;
+    }
+
+    /// Whether ALIGN reads the project from here, rather than listening.
+    pub fn reads_items(&self) -> bool {
+        lock(&self.items).is_some() && lock(&self.on_main).is_some()
+    }
+
+    fn items(&self) -> Option<Arc<dyn Items>> {
+        lock(&self.items).clone()
+    }
+
     pub fn excerpts(&self) -> Arc<Vec<Excerpt>> {
         lock(&self.excerpts).clone()
     }
@@ -269,6 +343,8 @@ pub enum Stage {
     /// Armed; the song does not play.
     Waiting,
     Listening,
+    /// Reading the project.
+    Reading,
     Working,
 }
 
@@ -277,6 +353,8 @@ pub struct Progress {
     pub stage: Stage,
     /// Heard so far, s.
     pub seconds: f32,
+    /// Read so far, of 1.
+    pub read: f32,
     /// How the last run ended, for the editor to say.
     pub said: &'static str,
     /// The close mics whose place is sure so far, and all there are.
@@ -314,7 +392,7 @@ impl Kit {
         Self {
             members: Registry::new(),
             version: AtomicU64::new(0),
-            progress: Mutex::new(Progress { stage: Stage::Idle, seconds: 0.0, said: "", sure: 0, of: 0 }),
+            progress: Mutex::new(Progress { stage: Stage::Idle, seconds: 0.0, read: 0.0, said: "", sure: 0, of: 0 }),
             run: Mutex::new(None),
             as_recorded: AtomicBool::new(false),
             undo: Mutex::new((Vec::new(), Vec::new())),
@@ -383,7 +461,8 @@ impl Kit {
         lock(&self.run).is_some()
     }
 
-    /// ALIGN: listens to every mic, or ends the run under way with what it has heard.
+    /// ALIGN: reads or listens to every mic, or ends the run under way (one that listens uses what
+    /// it has heard).
     pub fn align(&'static self, me: &Arc<Member>) {
         let mut run = lock(&self.run);
         if let Some(stop) = &*run {
@@ -402,13 +481,11 @@ impl Kit {
             return;
         }
         let stop = Arc::new(AtomicBool::new(false));
-        let takes: Vec<Take> = mics.into_iter().map(|(m, is)| {
-            let rec = Arc::new(Recording::new(m.rate.load()));
-            m.recording.send(Box::new(rec.clone()));
-            Take { member: Arc::downgrade(&m), is, rec }
-        }).collect();
-        *lock(&self.progress) = Progress { stage: Stage::Waiting, of: closes, ..Progress::default() };
-        if mite_core::background::spawn("mite-align", { let stop = stop.clone(); move || self.listen(&takes, &stop) }) {
+        // (Only where every mic asked can be read: one that listens and one that reads do not meet.)
+        let on_main = lock(&me.on_main).clone().filter(|_| mics.iter().all(|(m, is)| *is == Is::Leave || lock(&m.items).is_some()));
+        *lock(&self.progress) = Progress { stage: if on_main.is_some() { Stage::Reading } else { Stage::Waiting }, of: closes, ..Progress::default() };
+        let mics: Vec<(Weak<Member>, Is)> = mics.into_iter().map(|(m, is)| (Arc::downgrade(&m), is)).collect();
+        if mite_core::background::spawn("mite-align", { let stop = stop.clone(); move || self.run(mics, on_main, &stop) }) {
             *run = Some(stop);
         } else {
             *lock(&self.progress) = Progress::default();
@@ -418,6 +495,89 @@ impl Kit {
     }
 
     /// The worker of one run.
+    fn run(&'static self, mics: Vec<(Weak<Member>, Is)>, on_main: Option<OnMain>, stop: &AtomicBool) {
+        if let Some(on_main) = on_main {
+            let takes = self.read_project(&mics, &on_main, stop);
+            for (m, _) in &mics {
+                let m = m.clone();
+                on_main(Box::new(move || if let Some(i) = m.upgrade().and_then(|m| m.items()) { i.close() }));
+            }
+            let stopped = stop.load(Ordering::Acquire);
+            if takes.is_some() || stopped {
+                let of = mics.iter().filter(|(_, is)| matches!(is, Is::Close(_))).count();
+                self.say(Progress { stage: Stage::Working, read: 1.0, of, ..Progress::default() });
+                let said = takes.as_ref().filter(|_| !stopped).map_or("", |t| self.finish(t, true));
+                self.end(&mics, of, said);
+                return;
+            }
+        }
+        let takes: Vec<Take> = mics.into_iter().filter_map(|(member, is)| {
+            let m = member.upgrade()?;
+            let rec = Arc::new(Recording::new(m.rate.load()));
+            m.recording.send(Box::new(rec.clone()));
+            Some(Take { member, is, rec })
+        }).collect();
+        let of = takes.iter().filter(|t| matches!(t.is, Is::Close(_))).count();
+        self.say(Progress { stage: Stage::Waiting, of, ..Progress::default() });
+        self.listen(&takes, stop);
+    }
+
+    /// Every mic's items, the song from the first close mic's to the last's. `None`: stopped, or
+    /// the project cannot be read here.
+    fn read_project(&self, mics: &[(Weak<Member>, Is)], on_main: &OnMain, stop: &AtomicBool) -> Option<Vec<Take>> {
+        let rate = mics.iter().find(|(_, is)| *is == Is::Reference)?.0.upgrade()?.rate.load();
+        // One mic asked something on the main thread, when it gets to it.
+        fn ask<R: Send + 'static>(on_main: &OnMain, stop: &AtomicBool, m: &Weak<Member>, f: impl FnOnce(&dyn Items) -> Option<R> + Send + 'static) -> Option<R> {
+            let (tx, rx) = mpsc::channel();
+            let m = m.clone();
+            on_main(Box::new(move || {
+                let items = m.upgrade().and_then(|m| m.items()).filter(|i| i.on_main());
+                let _ = tx.send(items.and_then(|i| f(&*i)));
+            }));
+            let asked = Instant::now();
+            loop {
+                match rx.recv_timeout(Duration::from_millis(50)) {
+                    Ok(answer) => return answer,
+                    Err(mpsc::RecvTimeoutError::Timeout) if !stop.load(Ordering::Acquire) && asked.elapsed() < MAIN_PATIENCE => {}
+                    Err(_) => return None,
+                }
+            }
+        }
+        let asked: Vec<&(Weak<Member>, Is)> = mics.iter().filter(|(_, is)| *is != Is::Leave).collect();
+        let mut spans = Vec::new();
+        for (m, _) in &asked {
+            // (A track without items is no failure: it has nothing to say.)
+            spans.push(ask(on_main, stop, m, move |i| Some(i.span(rate as u32)))?);
+        }
+        let song = |k: usize| spans[k].map(|(a, b)| ((a * f64::from(rate)).floor() as i64, (b * f64::from(rate)).ceil() as i64));
+        let close = || (0..asked.len()).filter(|k| asked[*k].1 != Is::Reference).filter_map(song);
+        let (from, to) = (close().map(|s| s.0).min()?, close().map(|s| s.1).max()?);
+        let n = usize::try_from(to - from).ok()?.min(MOST_SAMPLES / asked.len());
+        let mut takes = Vec::new();
+        for (k, (m, is)) in asked.iter().enumerate() {
+            let mut whole = Vec::with_capacity(n);
+            while spans[k].is_some() && whole.len() < n {
+                let (at, left) = (from + whole.len() as i64, n - whole.len());
+                let part = ask(on_main, stop, m, move |i| i.read(at, rate as u32, left, READ_BUDGET)).filter(|p| !p.is_empty())?;
+                whole.extend(part);
+                let read = (k as f32 + whole.len() as f32 / n as f32) / asked.len() as f32;
+                let read = (read * 100.0).floor() / 100.0;
+                if self.progress().read != read {
+                    self.say(Progress { stage: Stage::Reading, read, of: asked.len() - 1, ..Progress::default() });
+                }
+            }
+            takes.push(Take { member: m.clone(), is: is.clone(), rec: Arc::new(Recording::read_already(rate, from, whole)) });
+        }
+        Some(takes)
+    }
+
+    fn end(&self, mics: &[(Weak<Member>, Is)], of: usize, said: &'static str) {
+        *lock(&self.run) = None;
+        let done = mics.iter().filter_map(|(m, _)| m.upgrade()).filter(|m| m.mic().found.is_some_and(|f| f.sure)).count();
+        self.say(Progress { stage: Stage::Idle, said, sure: done, of, ..Progress::default() });
+    }
+
+    /// Hears every mic while the song plays.
     fn listen(&'static self, takes: &[Take], stop: &AtomicBool) {
         let armed = Instant::now();
         let of = takes.iter().filter(|t| matches!(t.is, Is::Close(_))).count();
@@ -441,40 +601,38 @@ impl Kit {
                 continue;
             }
             if over || stopped {
-                self.say(Progress { stage: Stage::Working, seconds, sure, of, said: "" });
+                self.say(Progress { stage: Stage::Working, seconds, sure, of, ..Progress::default() });
                 // (Those still a block behind the others.)
                 std::thread::sleep(Duration::from_millis(60));
-                said = self.finish(takes);
+                said = self.finish(takes, false);
                 break;
             }
             if seconds >= next_look {
                 sure = work_out(takes).iter().zip(takes).filter(|(p, t)| matches!(t.is, Is::Close(_)) && p.as_ref().is_some_and(|p| p.sure)).count();
                 if sure == of && seconds >= ENOUGH_S {
-                    self.say(Progress { stage: Stage::Working, seconds, sure, of, said: "" });
-                    said = self.finish(takes);
+                    self.say(Progress { stage: Stage::Working, seconds, sure, of, ..Progress::default() });
+                    said = self.finish(takes, false);
                     break;
                 }
                 // Each look costs what has been heard; they come further apart.
                 next_look = seconds + (seconds * 0.25).max(3.0);
             }
-            let now = Progress { stage: Stage::Listening, seconds: seconds.floor(), sure, of, said: "" };
+            let now = Progress { stage: Stage::Listening, seconds: seconds.floor(), sure, of, ..Progress::default() };
             if self.progress() != now {
                 self.say(now);
             }
         }
         // The recorders still armed let go.
         takes.iter().for_each(|t| t.rec.ended.store(true, Ordering::Release));
-        *lock(&self.run) = None;
-        let done = takes.iter().filter_map(|t| t.member.upgrade()).filter(|m| m.mic().found.is_some_and(|f| f.sure)).count();
-        self.say(Progress { stage: Stage::Idle, said, sure: done, of, ..Progress::default() });
+        self.end(&takes.iter().map(|t| (t.member.clone(), t.is.clone())).collect::<Vec<_>>(), of, said);
     }
 
     /// Works the places out and puts every sure mic there. Says how it went.
-    fn finish(&self, takes: &[Take]) -> &'static str {
+    fn finish(&self, takes: &[Take], whole_song: bool) -> &'static str {
         let places = work_out(takes);
         let Some(first) = takes.iter().find_map(|t| t.member.upgrade()) else { return "" };
         if places.iter().all(Option::is_none) {
-            return "The reference was not heard: does it play, at the same sample rate?";
+            return if whole_song { "The reference's track has nothing on it" } else { "The reference was not heard: does it play, at the same sample rate?" };
         }
         self.mark(&first);
         let mut open = 0;
@@ -497,7 +655,7 @@ impl Kit {
             });
         }
         self.keep_excerpts(takes, &places);
-        if open == 0 { "Every mic is in its place" } else { "Not every mic is sure: play a part where each drum is struck often" }
+        if open == 0 { "Every mic is in its place" } else if whole_song { "Not every mic is sure: the amber ones are for you to take or leave" } else { "Not every mic is sure: play a part where each drum is struck often" }
     }
 
     fn keep_excerpts(&self, takes: &[Take], places: &[Option<align::Placement>]) {
@@ -514,7 +672,7 @@ impl Kit {
             let Some(m) = t.member.upgrade() else { continue };
             let samples = |ms: f32| (ms * 1e-3 * t.rec.rate) as usize;
             let (pre, n) = (samples(EXCERPT_PRE_MS), samples(EXCERPT_PRE_MS + EXCERPT_POST_MS));
-            let mut new: Vec<Excerpt> = hits.iter().map(|(d, at)| Excerpt { drum: d.clone(), rate: t.rec.rate, audio: t.rec.read(at - pre as i64, n) }).collect();
+            let mut new: Vec<Excerpt> = hits.iter().map(|(d, at)| Excerpt { drum: d.clone(), rate: t.rec.rate, audio: t.rec.read(at - pre as i64, n).into_owned() }).collect();
             // A drum not struck this time keeps its picture.
             let mut kept = lock(&m.excerpts);
             new.extend(kept.iter().filter(|e| hits.iter().all(|(d, _)| *d != e.drum)).cloned());
@@ -562,9 +720,9 @@ fn work_out(takes: &[Take]) -> Vec<Option<align::Placement>> {
             }
         };
         // (Nobody asks a mic that stays: its audio is not needed.)
-        heard.push((i, if role == align::Role::Stay { Vec::new() } else { t.rec.read(from, n) }, role));
+        heard.push((i, if role == align::Role::Stay { Cow::default() } else { t.rec.read(from, n) }, role));
     }
-    let tracks: Vec<(&[f32], align::Role)> = heard.iter().map(|(_, x, r)| (x.as_slice(), *r)).collect();
+    let tracks: Vec<(&[f32], align::Role)> = heard.iter().map(|(_, x, r)| (&**x, *r)).collect();
     let mut out: Vec<Option<align::Placement>> = takes.iter().map(|_| None).collect();
     for ((i, ..), p) in heard.iter().zip(align::solve(&tracks, f64::from(rate))) {
         out[*i] = Some(p);

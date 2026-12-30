@@ -82,5 +82,25 @@ not and says so. `--example align_probe` runs it on files.
 - **On the user's kit** (two minutes, through the plugin's engines): snare top 2.88 +, bottom 2.49 −,
   rack 1 2.32 −, rack 2 2.66 +, kick in 2.05 −, sub 3.31 −, all sure; the floor tom 3.16 + not sure.
 
+## Reading the project (2026-12-30, user: "why do i have to play audio instead of background analysis?")
+
+- **REAPER's own reader, not ARA.** REAPER hands a plugin its extension functions (VST3: the host
+  context; CLAP: an extension): `CreateTrackAudioAccessor` gives a track's items just before its first
+  effect. ARA was considered: one ARA plugin a track would shut out Mite Cut and Mite Pitch, and
+  REAPER adds hidden player instances, which the kit would count as mics. `mite_plugin::reaper::TrackItems`.
+- **On the main thread, 10 ms at a time**, passed there by the instance whose editor is open; the
+  worker does the rest. The whole song (up to 120 M samples, all mics together: five minutes of
+  eight). In REAPER, 8 mics of 238 s take about 15 s, the main thread never held over 67 ms.
+- **One reader a track, kept open.** Opened anew for each slice it started up to 15 µs off where it
+  stopped (44.1 kHz files in a 48 kHz project), and two runs gave different answers. Now two runs are
+  the same to the bit.
+- **The track's media playback offset** is added: the reader leaves it out, the effects hear it
+  (+2 ms on the snare top: 2.89 → 0.90 ms).
+- **Listening stays** for other hosts, and where a mic cannot be read (closed editor, a track without
+  the host's answer).
+- **The user's kit, trimmed as in their project:** rack 1, not sure from what was played, is sure with
+  its 11 hits (2.31 −); rack 2 2.62 +, snare top 2.89 +, bottom 2.50 −, kick in 2.09 −, sub 3.34 −; the
+  floor tom is still not sure.
+
 **Open:** the user's ears in REAPER; the pictures are not saved with the project (a reload shows the
 shifts only); PUNCH stays out (it is not alignment); held back from the release until heard.

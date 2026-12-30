@@ -1,0 +1,245 @@
+//! What REAPER lets a plugin ask about its own track (reaper_vst3_interfaces.h, reaper_plugin.h):
+//! here, the sound of the track's items as it enters the first effect, read without playing.
+//! Everything is for the main thread only and says so by refusing elsewhere.
+
+use std::ffi::{c_char, c_int, c_void, CStr};
+use std::sync::{Mutex, MutexGuard};
+use std::thread::ThreadId;
+
+type GetFunc = unsafe extern "C" fn(*const c_char) -> *mut c_void;
+
+/// `IReaperHostApplication`, asked for in the VST3 host context (REAPER 5.02+).
+#[repr(C)]
+struct HostVtable {
+    query_interface: unsafe extern "system" fn(*mut c_void, *const [u8; 16], *mut *mut c_void) -> i32,
+    add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
+    release: unsafe extern "system" fn(*mut c_void) -> u32,
+    get_reaper_api: unsafe extern "system" fn(*mut c_void, *const c_char) -> *mut c_void,
+    get_reaper_parent: unsafe extern "system" fn(*mut c_void, u32) -> *mut c_void,
+}
+
+/// 79655E36 77EE4267 A573FEF7 4912C27C, in the order VST3 keeps ids in on each platform.
+const HOST_IID: [u8; 16] = if cfg!(windows) {
+    [0x36, 0x5E, 0x65, 0x79, 0xEE, 0x77, 0x67, 0x42, 0xA5, 0x73, 0xFE, 0xF7, 0x49, 0x12, 0xC2, 0x7C]
+} else {
+    [0x79, 0x65, 0x5E, 0x36, 0x77, 0xEE, 0x42, 0x67, 0xA5, 0x73, 0xFE, 0xF7, 0x49, 0x12, 0xC2, 0x7C]
+};
+
+/// `reaper_plugin_info_t`, as the CLAP host extension `cockos.reaper_extension` gives it.
+#[repr(C)]
+struct PluginInfo {
+    caller_version: c_int,
+    hwnd_main: *mut c_void,
+    register: *const c_void,
+    get_func: Option<GetFunc>,
+}
+
+type ClapContext = unsafe extern "C" fn(*const c_void, c_int) -> *mut c_void;
+
+enum Host {
+    Vst3(*mut c_void),
+    Clap { host: *const c_void, context: ClapContext },
+}
+
+struct Api {
+    create: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
+    destroy: unsafe extern "C" fn(*mut c_void),
+    start: unsafe extern "C" fn(*mut c_void) -> f64,
+    end: unsafe extern "C" fn(*mut c_void) -> f64,
+    samples: unsafe extern "C" fn(*mut c_void, c_int, c_int, f64, c_int, *mut f64) -> c_int,
+    track_value: unsafe extern "C" fn(*mut c_void, *const c_char) -> f64,
+}
+
+impl Api {
+    fn load(get: impl Fn(&CStr) -> *mut c_void) -> Option<Self> {
+        let f = |name: &CStr| Some(get(name)).filter(|p| !p.is_null());
+        // SAFETY: REAPER's functions of these names have these types (reaper_plugin_functions.h).
+        unsafe {
+            Some(Self {
+                create: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> *mut c_void>(f(c"CreateTrackAudioAccessor")?),
+                destroy: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void)>(f(c"DestroyAudioAccessor")?),
+                start: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> f64>(f(c"GetAudioAccessorStartTime")?),
+                end: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> f64>(f(c"GetAudioAccessorEndTime")?),
+                samples: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, c_int, c_int, f64, c_int, *mut f64) -> c_int>(f(c"GetAudioAccessorSamples")?),
+                track_value: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *const c_char) -> f64>(f(c"GetMediaTrackInfo_Value")?),
+            })
+        }
+    }
+}
+
+/// The items of the track a plugin instance is on.
+pub struct TrackItems {
+    host: Host,
+    api: Api,
+    main: ThreadId,
+    reading: Mutex<Option<Reading>>,
+}
+
+/// A reader kept open from slice to slice. (Opened anew it starts up to a sample of the file's
+/// off where it stopped, when the file's rate is not the project's.)
+struct Reading {
+    accessor: *mut c_void,
+    /// The media playback offset, s, and the song sample and rate it reads next at.
+    late: f64,
+    next: i64,
+    rate: u32,
+}
+
+// SAFETY: every use of the pointers checks that it is on the main thread first.
+unsafe impl Send for TrackItems {}
+// SAFETY: as above.
+unsafe impl Sync for TrackItems {}
+
+/// Frames asked for at once.
+const CHUNK: usize = 1 << 14;
+
+impl TrackItems {
+    /// From the context `Vst3Plugin::vst3_host` got; `None` outside REAPER. Main thread.
+    ///
+    /// # Safety
+    /// `context` must be null or a live `FUnknown`. What comes back must be dropped at the latest
+    /// in `vst3_host_gone`, on the main thread.
+    pub unsafe fn from_vst3(context: *mut c_void) -> Option<Self> {
+        if context.is_null() {
+            return None;
+        }
+        // SAFETY: a COM object starts with its vtable, `FUnknown`'s three functions first; REAPER
+        // answers for its own interface.
+        unsafe {
+            let mut host = std::ptr::null_mut();
+            let found = ((**context.cast::<*const HostVtable>()).query_interface)(context, &HOST_IID, &mut host);
+            if found != 0 || host.is_null() {
+                return None;
+            }
+            let table = &**host.cast::<*const HostVtable>();
+            let Some(api) = Api::load(|name| (table.get_reaper_api)(host, name.as_ptr())) else {
+                (table.release)(host);
+                return None;
+            };
+            Some(Self { host: Host::Vst3(host), api, main: std::thread::current().id(), reading: Mutex::new(None) })
+        }
+    }
+
+    /// From the host `ClapPlugin::clap_host` got; `None` outside REAPER. Main thread.
+    ///
+    /// # Safety
+    /// `host` must be null or a live `clap_host` past `init`. What comes back must be dropped at
+    /// the latest in `clap_host_gone`.
+    pub unsafe fn from_clap(host: *const c_void) -> Option<Self> {
+        if host.is_null() {
+            return None;
+        }
+        let clap = host.cast::<clap_sys::host::clap_host>();
+        // SAFETY: as the caller promises; the extension is REAPER's own struct.
+        unsafe {
+            let info = ((*clap).get_extension?)(clap, c"cockos.reaper_extension".as_ptr()).cast::<PluginInfo>();
+            let get = (!info.is_null()).then(|| (*info).get_func).flatten()?;
+            let context = get(c"clap_get_reaper_context".as_ptr());
+            if context.is_null() {
+                return None;
+            }
+            let context = std::mem::transmute::<*mut c_void, ClapContext>(context);
+            Some(Self { host: Host::Clap { host, context }, api: Api::load(|name| get(name.as_ptr()))?, main: std::thread::current().id(), reading: Mutex::new(None) })
+        }
+    }
+
+    /// Whether this is the thread REAPER may be asked on.
+    pub fn on_main(&self) -> bool {
+        std::thread::current().id() == self.main
+    }
+
+    fn reading(&self) -> MutexGuard<'_, Option<Reading>> {
+        self.reading.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A reader on the track, and the track's media playback offset, s (the reader leaves it out,
+    /// the effects hear it); `None` off the main thread or on no track (an item's own effects).
+    fn open(&self, rate: u32) -> Option<(*mut c_void, f64)> {
+        if !self.on_main() {
+            return None;
+        }
+        // SAFETY: on the main thread, with the live host; asked anew each time, so the track is
+        // one that exists.
+        unsafe {
+            let track = match self.host {
+                Host::Vst3(h) => ((**h.cast::<*const HostVtable>()).get_reaper_parent)(h, 1),
+                Host::Clap { host, context } => context(host, 1),
+            };
+            if track.is_null() {
+                return None;
+            }
+            let value = |name: &CStr| (self.api.track_value)(track, name.as_ptr());
+            // Bit 0: off; bit 1: in samples.
+            let (flags, offset) = (value(c"I_PLAY_OFFSET_FLAG") as i64, value(c"D_PLAY_OFFSET"));
+            let offset = if flags & 1 != 0 || !offset.is_finite() { 0.0 } else if flags & 2 != 0 { offset / f64::from(rate) } else { offset };
+            let accessor = (self.api.create)(track);
+            (!accessor.is_null()).then_some((accessor, offset))
+        }
+    }
+
+    /// From where to where in the song, s, there are items.
+    pub fn span(&self, rate: u32) -> Option<(f64, f64)> {
+        let (a, late) = self.open(rate)?;
+        // SAFETY: just opened, on the main thread.
+        let (from, to) = unsafe {
+            let span = ((self.api.start)(a) + late, (self.api.end)(a) + late);
+            (self.api.destroy)(a);
+            span
+        };
+        (from.is_finite() && to.is_finite() && to > from).then_some((from, to))
+    }
+
+    /// The items' sound from song sample `from` at `rate`, its two channels' mean, silence between
+    /// items; as many of `n` samples as fit into `budget`, at least one chunk. Slices that follow
+    /// each other are read as one; [`Self::close`] when done.
+    pub fn read(&self, from: i64, rate: u32, n: usize, budget: std::time::Duration) -> Option<Vec<f32>> {
+        let t = std::time::Instant::now();
+        if !self.on_main() {
+            return None;
+        }
+        if !self.reading().as_ref().is_some_and(|r| r.next == from && r.rate == rate) {
+            self.close();
+            let (accessor, late) = self.open(rate)?;
+            *self.reading() = Some(Reading { accessor, late, next: from, rate });
+        }
+        let mut reading = self.reading();
+        let r = reading.as_mut()?;
+        let mut out = Vec::with_capacity(n.min(1 << 18));
+        let mut chunk = vec![0.0f64; 2 * CHUNK];
+        while out.len() < n && (out.is_empty() || t.elapsed() < budget) {
+            let k = CHUNK.min(n - out.len());
+            chunk.fill(0.0);
+            // SAFETY: the accessor is open; `chunk` holds two channels of `k`.
+            let got = unsafe { (self.api.samples)(r.accessor, rate as c_int, 2, r.next as f64 / f64::from(rate) - r.late, k as c_int, chunk.as_mut_ptr()) };
+            if got < 0 {
+                return None;
+            }
+            r.next += k as i64;
+            out.extend(chunk[..2 * k].chunks_exact(2).map(|c| if got == 0 { 0.0 } else { (0.5 * (c[0] + c[1])) as f32 }));
+        }
+        Some(out)
+    }
+
+    /// Lets the reader go. Does nothing off the main thread.
+    pub fn close(&self) {
+        if self.on_main() {
+            if let Some(r) = self.reading().take() {
+                // SAFETY: opened by us, on the main thread.
+                unsafe { (self.api.destroy)(r.accessor) };
+            }
+        }
+    }
+}
+
+impl Drop for TrackItems {
+    fn drop(&mut self) {
+        self.close();
+        if let Host::Vst3(h) = self.host {
+            // (Off the main thread the reference is left: a leak, not a crash.)
+            if self.on_main() {
+                // SAFETY: the reference `query_interface` gave us.
+                unsafe { ((**h.cast::<*const HostVtable>()).release)(h) };
+            }
+        }
+    }
+}

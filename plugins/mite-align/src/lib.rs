@@ -3,8 +3,10 @@
 //! track; one ALIGN press in any of them listens to all while the song plays and puts each in
 //! its place, against the overheads. The places are fixed and saved.
 
+use std::ffi::c_void;
 use std::sync::Arc;
 
+use mite_plugin::reaper::TrackItems;
 use nih_plug::prelude::*;
 
 pub mod dsp;
@@ -48,7 +50,11 @@ impl Plugin for MiteAlign {
     const SAMPLE_ACCURATE_AUTOMATION: bool = false;
 
     type SysExMessage = ();
-    type BackgroundTask = ();
+    type BackgroundTask = kit::Job;
+
+    fn task_executor(&mut self) -> TaskExecutor<Self> {
+        Box::new(|job| job())
+    }
 
     fn filter_state(state: &mut PluginState) {
         mite_plugin::state::migrate(state, params::STATE_VERSION, &[]);
@@ -88,17 +94,58 @@ impl Plugin for MiteAlign {
     }
 }
 
+/// The host lets this instance read its track.
+fn meet(context: *const c_void, items: Option<TrackItems>, main: MainThread<MiteAlign>) {
+    if let (Some(items), false) = (items, context.is_null()) {
+        // SAFETY: `Arc::as_ptr` of the member the live instance keeps.
+        unsafe { &*context.cast::<Member>() }.set_host(Some(Arc::new(items)), Some(main));
+    }
+}
+
+fn part(context: *const c_void) {
+    if !context.is_null() {
+        // SAFETY: as in `meet`.
+        unsafe { &*context.cast::<Member>() }.set_host(None, None);
+    }
+}
+
 impl ClapPlugin for MiteAlign {
     const CLAP_ID: &'static str = "io.github.ansabic.mitefx.align";
     const CLAP_DESCRIPTION: Option<&'static str> = Some("The microphones of one source lined up in time, polarity and phase");
     const CLAP_MANUAL_URL: Option<&'static str> = Some(Self::URL);
     const CLAP_SUPPORT_URL: Option<&'static str> = Some("https://github.com/ansabic/MiteFX/issues");
     const CLAP_FEATURES: &'static [ClapFeature] = &[ClapFeature::AudioEffect, ClapFeature::Stereo, ClapFeature::Mono, ClapFeature::Utility];
+
+    fn clap_extension_context(&self) -> *const c_void {
+        Arc::as_ptr(&self.member).cast()
+    }
+
+    fn clap_host(context: *const c_void, host: *const c_void, main: MainThread<Self>) {
+        // SAFETY: a live host past `init`; let go in `clap_host_gone`.
+        meet(context, unsafe { TrackItems::from_clap(host) }, main);
+    }
+
+    fn clap_host_gone(context: *const c_void) {
+        part(context);
+    }
 }
 
 impl Vst3Plugin for MiteAlign {
     const VST3_CLASS_ID: [u8; 16] = *b"MiteFX-Align0001";
     const VST3_SUBCATEGORIES: &'static [Vst3SubCategory] = &[Vst3SubCategory::Fx, Vst3SubCategory::Tools];
+
+    fn vst3_extension_context(&self) -> *const c_void {
+        Arc::as_ptr(&self.member).cast()
+    }
+
+    fn vst3_host(context: *const c_void, host: *mut c_void, main: MainThread<Self>) {
+        // SAFETY: the host's own context; let go in `vst3_host_gone`.
+        meet(context, unsafe { TrackItems::from_vst3(host) }, main);
+    }
+
+    fn vst3_host_gone(context: *const c_void) {
+        part(context);
+    }
 }
 
 nih_export_clap!(MiteAlign);
