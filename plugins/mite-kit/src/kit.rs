@@ -24,6 +24,7 @@ use mite_dsp::strikes;
 use serde::{Deserialize, Serialize};
 
 use crate::cut::{Cut, SongGain};
+use crate::follow::{apart, follow, unread, Piece, Seg};
 use crate::dsp::{block_len, centre, kernel_len, MAX_SHIFT_MS};
 use crate::roles::{resolve, Is, Role};
 
@@ -61,11 +62,15 @@ pub struct Mic {
     /// A drum's own hits, and what is done with the rest.
     #[serde(skip_serializing_if = "Cut::is_default")]
     pub cut: Cut,
+    /// What its track played when it was read: what was found is in this order of things
+    /// ([`crate::follow`]). Empty: not known, everything is taken to be where it was.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub read: Vec<Piece>,
 }
 
 impl Default for Mic {
     fn default() -> Self {
-        Self { role: Role::Auto, shift_ms: 0.0, inverted: false, turned: true, phase: Vec::new(), found: None, cut: Cut::default() }
+        Self { role: Role::Auto, shift_ms: 0.0, inverted: false, turned: true, phase: Vec::new(), found: None, cut: Cut::default(), read: Vec::new() }
     }
 }
 
@@ -81,6 +86,8 @@ impl Mic {
             phase(&mut f.phase);
         }
         self.cut = std::mem::take(&mut self.cut).checked();
+        self.read.retain(|p| [p.at, p.len, p.from].iter().all(|v| v.abs() < 1e6) && p.len > 0.0 && (1e-3..1e3).contains(&p.rate));
+        self.read.truncate(MOST_PIECES);
         self
     }
 
@@ -112,6 +119,9 @@ impl Mic {
     }
 }
 
+/// More pieces than any track has; a file may say it.
+const MOST_PIECES: usize = 50_000;
+
 /// A track's own sound as the project has it, before the effects. Asked on the main thread only.
 pub trait Items: Send + Sync {
     /// Whether this is the main thread.
@@ -128,6 +138,14 @@ pub trait Items: Send + Sync {
     fn plays_at(&self, _rate: u32) {}
     /// The project has something to save.
     fn changed(&self) {}
+    /// What the track plays now, stretch by stretch; `None`: it cannot be said.
+    fn layout(&self) -> Option<Vec<Piece>> {
+        None
+    }
+    /// A number that changes with every edit of the project.
+    fn edits(&self) -> Option<i32> {
+        None
+    }
     /// From where to where in the song, s, there is anything.
     fn span(&self, rate: u32) -> Option<(f64, f64)>;
     /// Mono, from song sample `from` at `rate`: as many of `n` samples as fit into `budget`.
@@ -151,6 +169,12 @@ impl Items for mite_plugin::reaper::TrackItems {
     }
     fn changed(&self) {
         self.mark_changed();
+    }
+    fn layout(&self) -> Option<Vec<Piece>> {
+        self.layout()
+    }
+    fn edits(&self) -> Option<i32> {
+        self.edits()
     }
     fn span(&self, rate: u32) -> Option<(f64, f64)> {
         self.span(rate)
@@ -325,6 +349,9 @@ pub struct Member {
     on_main: Mutex<Option<OnMain>>,
     /// The project it is in ([`Items::project`]).
     project: AtomicUsize,
+    /// What its track plays now, as last looked at, and the project's edits then.
+    now: Mutex<Option<Arc<Vec<Piece>>>>,
+    edits: Mutex<Option<i32>>,
     /// The host is about to hear that there is something to save.
     telling: AtomicBool,
     /// Its instance was removed: whoever still holds it lets it go.
@@ -333,7 +360,7 @@ pub struct Member {
 
 impl Member {
     pub fn new(kit: &'static Kit) -> Self {
-        Self { kit, mic: Mutex::default(), name: Mutex::default(), excerpts: Mutex::default(), picture: Mutex::default(), playing_at: AtomicU64::new(f64::NAN.to_bits()), gain: Handover::new(), rate: AtomicF32::new(48_000.0), kernel: Handover::new(), recording: Handover::new(), items: Mutex::default(), on_main: Mutex::default(), project: AtomicUsize::new(0), telling: AtomicBool::new(false), gone: AtomicBool::new(false) }
+        Self { kit, mic: Mutex::default(), name: Mutex::default(), excerpts: Mutex::default(), picture: Mutex::default(), playing_at: AtomicU64::new(f64::NAN.to_bits()), gain: Handover::new(), rate: AtomicF32::new(48_000.0), kernel: Handover::new(), recording: Handover::new(), items: Mutex::default(), on_main: Mutex::default(), project: AtomicUsize::new(0), now: Mutex::default(), edits: Mutex::default(), telling: AtomicBool::new(false), gone: AtomicBool::new(false) }
     }
 
     pub fn mic(&self) -> Mic {
@@ -374,14 +401,63 @@ impl Member {
             if (mic.shift_ms, mic.inverted, mic.turned, &mic.phase) != (was.shift_ms, was.inverted, was.turned, &was.phase) {
                 self.kernel.send(mic.kernel_set(rate));
             }
-            if mic.cut != was.cut {
-                self.gain.send(Box::new(mic.cut.gain(rate)));
+            if mic.cut != was.cut || mic.read != was.read {
+                self.gain.send(Box::new(self.gain_of(&mic, rate)));
             }
             drop(mic);
             self.kit.changed();
             return true;
         }
         false
+    }
+
+    /// Where what was read is now; `None`: not known, so it is where it was.
+    fn segs_of(&self, mic: &Mic) -> Option<Vec<Seg>> {
+        let now = lock(&self.now).clone()?;
+        (!mic.read.is_empty()).then(|| follow(&mic.read, &now))
+    }
+
+    pub fn segs(&self) -> Option<Vec<Seg>> {
+        self.segs_of(&lock(&self.mic))
+    }
+
+    fn gain_of(&self, mic: &Mic, rate: f32) -> Option<SongGain> {
+        if !mic.cut.acts() {
+            return None;
+        }
+        mic.cut.gain_along(rate, self.segs_of(mic).as_deref())
+    }
+
+    /// Looks where the track's items are, and takes the cut along. Main thread; elsewhere it does
+    /// nothing.
+    pub fn look(&self) {
+        let Some(items) = self.items().filter(|i| i.on_main()) else { return };
+        items.plays_at(self.rate.load() as u32);
+        let edits = items.edits();
+        let Some(new) = items.layout() else { return };
+        *lock(&self.edits) = edits;
+        {
+            let mut now = lock(&self.now);
+            if now.as_ref().is_some_and(|n| **n == new) {
+                return;
+            }
+            *now = Some(Arc::new(new));
+        }
+        // (Sent under the lock, as in `put`.)
+        let mic = lock(&self.mic);
+        if mic.cut.acts() && !mic.read.is_empty() {
+            self.gain.send(Box::new(self.gain_of(&mic, self.rate.load())));
+        }
+        drop(mic);
+        self.kit.changed();
+    }
+
+    /// [`Self::look`], if the project was edited since. (`anyway`: a script may not count as one.)
+    fn look_again(&self, anyway: bool) {
+        let Some(edits) = self.items().filter(|i| i.on_main()).map(|i| i.edits()) else { return };
+        if anyway || edits.is_none() || edits != *lock(&self.edits) {
+            self.look();
+        }
     }
 
     /// The kernel and the gain for a new rate; what was on its way is out of date. Not on the
@@ -391,7 +467,7 @@ impl Member {
         self.rate.store(rate);
         drop(self.kernel.take());
         drop(self.gain.take());
-        (mic.kernel_set(rate), Box::new(mic.cut.gain(rate)))
+        (mic.kernel_set(rate), Box::new(self.gain_of(&mic, rate)))
     }
 
     pub fn name(&self) -> String {
@@ -407,8 +483,13 @@ impl Member {
     /// What the host gives, from its first call to its last (main thread).
     pub fn set_host(&self, items: Option<Arc<dyn Items>>, on_main: Option<OnMain>) {
         *lock(&self.items) = items;
+        let there = on_main.is_some();
         *lock(&self.on_main) = on_main;
         self.look_up_project();
+        if there {
+            self.look();
+            self.kit.keep_looking();
+        }
     }
 
     /// (Off the main thread, or while the host does not know: what was known stays.)
@@ -505,6 +586,8 @@ pub struct Kit {
     /// Every mic as recorded, to compare (never in a render).
     pub as_recorded: AtomicBool,
     undo: Mutex<(Vec<Step>, Vec<Step>)>,
+    /// Someone looks where the items are.
+    looking: Mutex<bool>,
 }
 
 impl Default for Kit {
@@ -513,6 +596,7 @@ impl Default for Kit {
     }
 }
 
+const LOOK_EVERY: Duration = Duration::from_millis(200);
 /// Before the first look, s, and the least heard before it may end by itself.
 const FIRST_LOOK_S: f32 = 5.0;
 const ENOUGH_S: f32 = 10.0;
@@ -528,7 +612,63 @@ impl Kit {
             run: Mutex::new(None),
             as_recorded: AtomicBool::new(false),
             undo: Mutex::new((Vec::new(), Vec::new())),
+            looking: Mutex::new(false),
         }
+    }
+
+    /// Follows the items of every mic from now on, until none is left: a look on the main thread
+    /// every [`LOOK_EVERY`], which asks no more than whether anything was edited.
+    fn keep_looking(&'static self) {
+        let mut looking = lock(&self.looking);
+        if *looking {
+            return;
+        }
+        *looking = mite_core::background::spawn("mite-kit-items", move || {
+            // (Lit while a look is on its way; one that is thrown away puts it out too.)
+            struct OnItsWay(Arc<AtomicBool>);
+            impl Drop for OnItsWay {
+                fn drop(&mut self) {
+                    self.0.store(false, Ordering::Release);
+                }
+            }
+            let on_its_way = Arc::new(AtomicBool::new(false));
+            for turn in 0usize.. {
+                std::thread::sleep(LOOK_EVERY);
+                let ways: Vec<OnMain> = self.members.all().iter().filter(|m| !m.is_gone()).filter_map(|m| lock(&m.on_main).clone()).collect();
+                if ways.is_empty() {
+                    let mut looking = lock(&self.looking);
+                    // (One may have come just now.)
+                    if self.members.all().iter().all(|m| lock(&m.on_main).is_none()) {
+                        *looking = false;
+                        return;
+                    }
+                    continue;
+                }
+                if on_its_way.swap(true, Ordering::AcqRel) {
+                    continue;
+                }
+                let guard = OnItsWay(on_its_way.clone());
+                ways[turn % ways.len()](Box::new(move || {
+                    let _guard = guard;
+                    self.members.all().iter().filter(|m| !m.is_gone()).for_each(|m| m.look_again(turn % 10 == 0));
+                }));
+            }
+        });
+    }
+
+    /// What the edits since ALIGN ask of the user, if anything.
+    pub fn asks(&self, me: &Arc<Member>) -> Option<String> {
+        let mics: Vec<(Arc<Member>, Is, Vec<Seg>)> = self.mics(me).into_iter().filter(|(_, is)| *is != Is::Leave).filter_map(|(m, is)| m.segs().map(|s| (m, is, s))).collect();
+        let (refs, closes): (Vec<_>, Vec<_>) = mics.iter().partition(|m| m.1 == Is::Reference);
+        let alone: Vec<&&(Arc<Member>, Is, Vec<Seg>)> = closes.iter().filter(|c| refs.iter().any(|r| apart(&c.2, &r.2))).collect();
+        // (All of them against the reference: it is the reference that moved.)
+        let who = if alone.len() > 1 && alone.len() == closes.len() { refs.first() } else { alone.first().copied() };
+        if let Some((m, ..)) = who {
+            let name: String = m.name().chars().take(24).collect();
+            return Some(format!("{} moved without the others: press Align", if name.is_empty() { "A mic" } else { &name }));
+        }
+        let new = closes.iter().any(|(m, is, s)| is.is_drum() && m.mic().cut.acts() && unread(s) > 0.05);
+        new.then(|| "Some of this is new or changed since Align, and not cut: press Align".to_owned())
     }
 
     pub fn changed(&self) {
@@ -663,7 +803,8 @@ impl Kit {
             let m = member.upgrade()?;
             let rec = Arc::new(Recording::new(m.rate.load()));
             m.recording.send(Box::new(rec.clone()));
-            Some(Take { member, is, rec })
+            let layout = lock(&m.now).as_deref().cloned();
+            Some(Take { member, is, rec, layout })
         }).collect();
         let of = takes.iter().filter(|t| matches!(t.is, Is::Close(_))).count();
         self.say(Progress { stage: Stage::Waiting, of, ..Progress::default() });
@@ -712,9 +853,15 @@ impl Kit {
         let mut takes = Vec::new();
         for (k, (m, is)) in asked.iter().enumerate() {
             let mut whole = Vec::with_capacity(n);
+            let mut layout = None;
             while spans[k].is_some() && whole.len() < n {
                 let (at, left) = (from + whole.len() as i64, n - whole.len());
-                let part = ask(on_main, stop, m, move |i| i.read(at, rate as u32, left, READ_BUDGET)).filter(|p| !p.is_empty())?;
+                // (Its items at the very moment the reader takes them.)
+                let first = whole.is_empty();
+                let (items, part) = ask(on_main, stop, m, move |i| Some((if first { i.layout() } else { None }, i.read(at, rate as u32, left, READ_BUDGET)?))).filter(|p| !p.1.is_empty())?;
+                if first {
+                    layout = items;
+                }
                 whole.extend(part);
                 let read = (k as f32 + whole.len() as f32 / n as f32) / asked.len() as f32;
                 let read = (read * 100.0).floor() / 100.0;
@@ -722,7 +869,7 @@ impl Kit {
                     self.say(Progress { stage: Stage::Reading, read, of: asked.len() - 1, ..Progress::default() });
                 }
             }
-            takes.push(Take { member: m.clone(), is: is.clone(), rec: Arc::new(Recording::read_already(rate, from, whole)) });
+            takes.push(Take { member: m.clone(), is: is.clone(), rec: Arc::new(Recording::read_already(rate, from, whole)), layout });
         }
         Some(takes)
     }
@@ -818,6 +965,12 @@ impl Kit {
         if let Some(struck) = &struck {
             self.cut_drums(struck);
         }
+        // (A cut that was not found anew stays in the order it was found in.)
+        for t in takes.iter().filter(|t| !t.rec.is_empty()) {
+            if let (Some(m), Some(l)) = (t.member.upgrade(), &t.layout) {
+                m.set(|mic| if !mic.cut.ready() { mic.read.clone_from(l) });
+            }
+        }
         if open == 0 { "Every mic is in its place" } else if whole_song { "Not every mic is sure: the amber ones are for you to take or leave" } else { "Not every mic is sure: play a part where each drum is struck often" }
     }
 
@@ -826,7 +979,11 @@ impl Kit {
     fn cut_drums(&self, struck: &Struck<'_>) {
         let drums = struck.heard.iter().filter_map(|h| h.2).max().map_or(0, |d| d + 1);
         let cuts: Vec<Option<Cut>> = (0..drums).map(|d| {
-            let its: Vec<Cut> = struck.heard.iter().filter(|h| h.2 == Some(d)).filter_map(|h| h.0.member.upgrade()).map(|m| m.mic().cut).collect();
+            let its: Vec<Cut> = struck.heard.iter().filter(|h| h.2 == Some(d)).filter_map(|h| Some((h.0.member.upgrade()?.mic(), h.0.layout.as_ref()))).map(|(mut mic, now)| {
+                let segs = now.filter(|_| !mic.read.is_empty()).map(|now| follow(&mic.read, now));
+                mic.cut.go_along(segs.as_deref());
+                mic.cut
+            }).collect();
             its.iter().find(|c| c.ready()).or(its.first()).cloned()
         }).collect();
         for (t, x, drum) in &struck.heard {
@@ -836,6 +993,7 @@ impl Kit {
                 if let Some(cut) = &cuts[*drum] {
                     mic.cut.clone_from(cut);
                 }
+                mic.read = t.layout.clone().unwrap_or_default();
                 mic.cut.found(&struck.found, x, *drum, t.is.is_tom(), struck.from, struck.rate);
             });
         }
@@ -903,6 +1061,8 @@ struct Take {
     member: Weak<Member>,
     is: Is,
     rec: Arc<Recording>,
+    /// What the track played then.
+    layout: Option<Vec<Piece>>,
 }
 
 /// The rate the reference was heard at.

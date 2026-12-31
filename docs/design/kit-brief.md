@@ -131,4 +131,15 @@ Each was shown by a failing test first (`tests/together.rs`, `mite-dsp/tests/str
 - **Flams:** a clear, softer stroke up to 80 ms before the loud one is kept (from 15 ms on; closer it is the same hit). On the three songs: 8 snare strokes more (3 + 5 + 0), every tom hit and score as before.
 - **Smaller:** two mics of "Other" are two sources; a playback offset in samples counts at the song's rate, not the files' (0.09 ms on 48 samples); "07 Tom 1" is the first tom; undo skips clicks that changed nothing; a run that breaks lets ALIGN go.
 
-**Open:** items moved after ALIGN keep the old cut until it is pressed again, so a moved hit can be silent, and nothing says so. The waveforms are not saved with the project.
+**Open:** the waveforms are not saved with the project.
+
+## Items that move (2026-12-31, user: "can't plugin follow item moves dynamically"; plan agreed)
+
+- **What was found stays where it was read; the items say where that is now.** Each mic keeps what its track played at ALIGN (`Mic::read`: item, file, where in both, rate). `follow.rs` finds every stretch of today's items in it: the same item first, then what is where it was, then whatever had this sound. The gain is asked for at the old time, so a hit's ring, its dips and a split in the middle of it all go along. Move, split, trim, delete, copy, another play rate, loops, sections.
+- **Never a guess.** A sound that was not read, an item reversed or with other stretch markers, a take recorded since: it passes whole, and the header says to press Align. A mic moved against the reference is named there. Nothing is aligned by itself.
+- **A copy is the same hit:** a click on one turns both over, until the next ALIGN makes them two.
+- **When it looks:** every 0.2 s it asks REAPER's edit counter; every 2 s it looks anyway (a script may leave no undo point). On the main thread.
+- **Renders:** REAPER begins one with a reset only, no initialize: VST3 on the main thread, so it looks there and then; CLAP on the audio thread, where it cannot. Checked in a private REAPER, rendered files: VST3 right in the same instant as the edit; CLAP right 0.5 s after an edit with an undo point, 2.5 s after one without, wrong before that.
+- **States from before** know no items: as they were, until the next ALIGN.
+
+**Open:** nih-plug tells a plugin it renders only in `initialize`, which REAPER (with no audio device, at least) skips: then "As recorded" is rendered too, and the other plugins' offline waiting does not start. It needs a change in the fork.

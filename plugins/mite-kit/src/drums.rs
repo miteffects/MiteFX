@@ -22,6 +22,7 @@ use mite_ui::widgets::knob::{Knob, KnobKind};
 use mite_ui::{Align, DrawCx, MouseButton, ParamHost, TextStyle, UiEvent};
 
 use crate::cut::{Cut, DIPS_MOST, KEEP_DB, LENGTH, OFTEN_DB, SILENT_DB};
+use crate::follow::Seg;
 use crate::kit::{Member, Picture, PEAK_S};
 use crate::roles::Is;
 
@@ -42,6 +43,8 @@ pub const X1: f64 = 876.0;
 const LANE_MAX: f64 = 172.0;
 /// The lowest level drawn, dB under the track's loudest.
 const RANGE_DB: f32 = 54.0;
+/// The longest song drawn, s.
+const LONGEST_S: f64 = 4.0 * 3600.0;
 /// The closest look, s across.
 const CLOSEST_S: f64 = 0.25;
 /// Marks of what is left out crowd a long view: only from this near on, s across.
@@ -102,7 +105,13 @@ struct Lane {
     drum: String,
     cut: Cut,
     picture: Arc<Picture>,
-    /// The gain at every peak.
+    /// Where its items went since they were read.
+    segs: Option<Vec<Seg>>,
+    /// The hits where they are now, in order: when, and which.
+    hits: Vec<(f64, usize)>,
+    /// From here on, s, every [`PEAK_S`]: the peaks (none: not known) and the gain, as it is now.
+    from: f64,
+    peaks: Vec<f32>,
     gain: Vec<f32>,
     loudest: f32,
     /// (DIPS is for toms.)
@@ -114,6 +123,7 @@ struct Lane {
 enum Hot {
     None,
     Switch(usize),
+    /// Of a lane, one of [`Lane::hits`].
     Hit(usize, usize),
     Lane,
     Dial(usize),
@@ -137,6 +147,21 @@ pub struct Drums {
     pan: Option<Pan>,
     /// Where the playhead was last looked at.
     at: f64,
+}
+
+/// The peaks where their items are now: `n` from `from` s on.
+fn moved(picture: &Picture, segs: &[Seg], from: f64, n: usize) -> Vec<f32> {
+    let mut out = vec![0.0f32; n];
+    for s in segs.iter().filter(|s| s.was.is_some()) {
+        let (a, b) = (((s.from - from) / PEAK_S).ceil().max(0.0) as usize, (((s.to - from) / PEAK_S) as usize).min(n));
+        for (k, o) in out.iter_mut().enumerate().take(b).skip(a) {
+            let was = |k: usize| s.was_at(from + k as f64 * PEAK_S).map_or(0, |w| ((w - picture.from) / PEAK_S).round().max(0.0) as usize);
+            // (Every peak it goes through, at more than its old speed.)
+            let (x, y) = (was(k), was(k + 1));
+            *o = picture.peaks.get(x..y.max(x + 1).min(picture.peaks.len())).unwrap_or_default().iter().copied().fold(*o, f32::max);
+        }
+    }
+    out
 }
 
 fn clock(t: f64, step: f64) -> String {
@@ -164,36 +189,60 @@ impl Drums {
             // (A mic with nothing on its track says nothing of its drum.)
             members.sort_by_key(|m| !m.mic().cut.ready());
             let member = &members[0];
-            let (cut, picture) = (member.mic().cut, member.picture());
+            let (cut, picture, segs) = (member.mic().cut, member.picture(), member.segs());
             let kept = old.iter().position(|l| l.drum == is.label()).map(|i| old.swap_remove(i));
             let mut lane = kept.unwrap_or_else(|| Lane {
-                mics: Vec::new(), tom: is.is_tom(), name: String::new(), drum: String::new(), cut: Cut::default(), picture: Arc::default(), gain: Vec::new(), loudest: 0.0,
+                mics: Vec::new(), tom: is.is_tom(), name: String::new(), drum: String::new(), cut: Cut::default(), picture: Arc::default(), segs: None, hits: Vec::new(), from: 0.0, peaks: Vec::new(), gain: Vec::new(), loudest: 0.0,
                 dials: (0..if is.is_tom() { 4 } else { 3 }).map(|k| Knob::new(DIALS[k], LABELS[k], if k == 0 { KnobKind::Bipolar } else { KnobKind::Unipolar }, Point::ZERO, 46.0)).collect(),
                 drawn: RefCell::new(None),
             });
             // (A drum of one mic goes by its track's name.)
             lane.name = if members.len() == 1 { member.name() } else { is.label().to_owned() };
             is.label().clone_into(&mut lane.drum);
-            if lane.cut != cut || !Arc::ptr_eq(&lane.picture, &picture) || lane.gain.is_empty() {
+            if lane.cut != cut || !Arc::ptr_eq(&lane.picture, &picture) || lane.segs != segs || lane.gain.is_empty() {
                 // (A saved project knows its hits, not its waveforms: the hits stand for them.)
-                let (from, n) = if picture.peaks.is_empty() { (cut.from, ((cut.to - cut.from) / PEAK_S) as usize) } else { (picture.from, picture.peaks.len()) };
-                lane.gain = vec![1.0; n];
-                if let Some(g) = cut.gain((1.0 / PEAK_S) as f32) {
+                let (from, n) = match &segs {
+                    Some(s) => {
+                        let (a, b) = (s.first().map_or(0.0, |s| s.from), s.iter().map(|s| s.to).fold(0.0, f64::max));
+                        (a, ((b - a).clamp(0.0, LONGEST_S) / PEAK_S) as usize)
+                    }
+                    None if picture.peaks.is_empty() => (cut.from, ((cut.to - cut.from) / PEAK_S) as usize),
+                    None => (picture.from, picture.peaks.len()),
+                };
+                (lane.from, lane.gain) = (from, vec![1.0; n]);
+                if let Some(g) = cut.gain_along((1.0 / PEAK_S) as f32, segs.as_deref()) {
                     g.fill((from / PEAK_S).round() as i64, &mut lane.gain);
                 }
+                lane.peaks = match &segs {
+                    Some(s) if !picture.peaks.is_empty() => moved(&picture, s, from, n),
+                    _ => picture.peaks.clone(),
+                };
+                lane.hits = cut.placed(segs.as_deref());
                 lane.loudest = picture.peaks.iter().copied().fold(0.0, f32::max);
-                (lane.cut, lane.picture) = (cut, picture);
+                (lane.cut, lane.picture, lane.segs) = (cut, picture, segs);
                 *lane.drawn.borrow_mut() = None;
             }
             lane.mics = members;
             self.lanes.push(lane);
         }
-        let ready = || self.lanes.iter().filter(|l| l.cut.to > l.cut.from);
-        let song = (ready().map(|l| l.cut.from).fold(f64::MAX, f64::min), ready().map(|l| l.cut.to).fold(0.0, f64::max));
+        let ready = || self.lanes.iter().filter(|l| l.cut.to > l.cut.from && !l.gain.is_empty());
+        let song = (ready().map(|l| l.from).fold(f64::MAX, f64::min), ready().map(|l| l.from + l.gain.len() as f64 * PEAK_S).fold(0.0, f64::max));
         let song = if song.1 > song.0 { song } else { (0.0, 0.0) };
         if song != self.song {
+            // (An item moved at the song's end does not take the user from where they look.)
+            let whole = self.view == self.song || self.song.1 <= self.song.0;
             self.song = song;
-            self.view = song;
+            if whole || song.1 <= song.0 {
+                self.view = song;
+            } else {
+                self.move_view(self.view.0, self.view.1 - self.view.0);
+            }
+        }
+        // (What the pointer was on may be gone.)
+        if let Hot::Hit(i, _) | Hot::Switch(i) = self.hot {
+            if self.lanes.get(i).is_none_or(|l| matches!(self.hot, Hot::Hit(_, k) if k >= l.hits.len())) {
+                self.hot = Hot::None;
+            }
         }
         let rects: Vec<Rect> = (0..self.lanes.len()).map(|i| self.lane(i)).collect();
         for (lane, r) in self.lanes.iter_mut().zip(rects) {
@@ -221,26 +270,32 @@ impl Drums {
         self.x.0 + (t - self.view.0) / self.per_px().max(1e-9)
     }
 
-    /// Which of the lane's hits have a mark in this view.
+    /// Which of the lane's [`Lane::hits`] have a mark in this view.
     fn marks(&self, lane: &Lane) -> Vec<usize> {
         let (cut, near) = (&lane.cut, self.view.1 - self.view.0 < MARKS_S);
-        let seen: Vec<usize> = (0..cut.hits.len()).filter(|k| (self.view.0..=self.view.1).contains(&cut.hits[*k].at)).collect();
-        let kept = seen.iter().filter(|k| cut.kept(&cut.hits[**k])).count();
+        let of = |k: usize| &cut.hits[lane.hits[k].1];
+        let seen: Vec<usize> = (0..lane.hits.len()).filter(|k| (self.view.0..=self.view.1).contains(&lane.hits[*k].0)).collect();
+        let kept = seen.iter().filter(|k| cut.kept(of(**k))).count();
         let crowded = kept as f64 * MARK_PX > self.x.1 - self.x.0;
         seen.into_iter().filter(|k| {
-            let h = &cut.hits[*k];
+            let h = of(*k);
             cut.unsure(h) || h.hand.is_some() || near || !crowded && cut.kept(h)
         }).collect()
     }
 
     /// The middle of lane `i`'s mark of its hit `k` (tests and tools).
     pub fn mark_point(&self, i: usize, k: usize) -> Point {
-        Point::new(self.x_of(self.lanes[i].cut.hits[k].at), self.lane(i).y0 + 11.0)
+        Point::new(self.x_of(self.lanes[i].hits[k].0), self.lane(i).y0 + 11.0)
     }
 
     /// Lane `i`'s switch and its dials (tests and tools).
     pub fn control_points(&self, i: usize) -> Vec<Point> {
         std::iter::once(Self::switch(self.lane(i)).center()).chain(self.lanes[i].dials.iter().map(|d| d.center)).collect()
+    }
+
+    /// Where lane `i`'s hits are now, s (tests and tools).
+    pub fn hit_times(&self, i: usize) -> Vec<f64> {
+        self.lanes[i].hits.iter().map(|h| h.0).collect()
     }
 
     pub fn span(&self) -> (f64, f64) {
@@ -260,7 +315,7 @@ impl Drums {
                 return Hot::Dial(k);
             }
             if (self.x.0..self.x.1).contains(&p.x) && lane.cut.ready() {
-                let near = self.marks(lane).into_iter().map(|k| (k, (self.x_of(lane.cut.hits[k].at) - p.x).abs())).min_by(|a, b| a.1.total_cmp(&b.1));
+                let near = self.marks(lane).into_iter().map(|k| (k, (self.x_of(lane.hits[k].0) - p.x).abs())).min_by(|a, b| a.1.total_cmp(&b.1));
                 return match near {
                     Some((k, d)) if d <= REACH_PX => Hot::Hit(i, k),
                     _ => Hot::Lane,
@@ -280,7 +335,7 @@ impl Drums {
     /// Turns a hit over, on every mic of its drum.
     fn turn(&self, i: usize, k: usize) {
         let lane = &self.lanes[i];
-        let hit = lane.cut.hits[k];
+        let hit = lane.cut.hits[lane.hits[k].1];
         let keep = !lane.cut.kept(&hit);
         self.me.kit.mark(&self.me);
         for m in &lane.mics {
@@ -308,13 +363,13 @@ impl Drums {
     }
 
     fn paths(&self, lane: &Lane, height: f64) -> [BezPath; 2] {
-        let from = if lane.picture.peaks.is_empty() { lane.cut.from } else { lane.picture.from };
+        let from = lane.from;
         let half = 0.5 * height - 24.0;
         let y = |v: f32| {
             let db = 20.0 * (v / lane.loudest.max(1e-9)).max(1e-9).log10();
             half * f64::from((1.0 + db / RANGE_DB).clamp(0.0, 1.0))
         };
-        let peaks = &lane.picture.peaks;
+        let peaks = &lane.peaks;
         let n = (self.x.1 - self.x.0) as usize;
         let mut tops = [Vec::with_capacity(n + 1), Vec::with_capacity(n + 1)];
         for px in 0..=n {
@@ -413,8 +468,8 @@ impl Drums {
             }
         }
         for k in self.marks(lane) {
-            let h = &lane.cut.hits[k];
-            let c = Point::new(self.x_of(h.at), r.y0 + 11.0);
+            let (at, h) = (lane.hits[k].0, &lane.cut.hits[lane.hits[k].1]);
+            let c = Point::new(self.x_of(at), r.y0 + 11.0);
             let (kept, unsure, hot) = (lane.cut.kept(h), lane.cut.unsure(h), self.hot == Hot::Hit(i, k));
             let ink = if unsure { theme.warn } else if kept { theme.accent } else { theme.text_mid };
             if hot {
@@ -439,7 +494,7 @@ impl Drums {
             Hot::Switch(_) => say("Cut: only this drum's own hits sound, or the track as recorded"),
             Hot::Hit(i, k) => {
                 let cut = &self.lanes[i].cut;
-                let h = &cut.hits[k];
+                let h = &cut.hits[self.lanes[i].hits[k].1];
                 say(match (cut.kept(h), cut.unsure(h)) {
                     (true, false) => "A hit of this drum · click: leave it out",
                     (true, true) => "Kept, but not sure it is this drum · click: leave it out",
@@ -512,7 +567,7 @@ impl Drums {
             UiEvent::PointerUp { pos, .. } => {
                 let Some(pan) = self.pan.take() else { return false };
                 if let (false, Hot::Hit(i, k)) = (pan.moved, self.hot) {
-                    if i < self.lanes.len() && k < self.lanes[i].cut.hits.len() {
+                    if i < self.lanes.len() && k < self.lanes[i].hits.len() {
                         self.turn(i, k);
                     }
                 }

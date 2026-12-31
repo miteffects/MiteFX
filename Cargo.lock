@@ -1548,6 +1548,7 @@ dependencies = [
  "mite-ui",
  "nih_plug",
  "raw-window-handle 0.6.2",
+ "serde",
  "serde_json",
 ]
 

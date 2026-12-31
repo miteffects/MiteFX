@@ -119,6 +119,8 @@ pub struct AlignView {
     /// The Drums page, and whether it is shown.
     pub drums: Drums,
     cutting: bool,
+    /// What the edits since ALIGN ask for.
+    asks: Option<String>,
 }
 
 impl AlignView {
@@ -126,7 +128,7 @@ impl AlignView {
         let toggles = vec![FooterToggle { id: BYPASS.id, glyph: ToggleGlyph::Bypass, words: "Bypass: this mic as recorded, at the same latency" }];
         let footer = Footer::new(BOTTOM, (WIDTH, HEIGHT), toggles, Vec::new());
         let drums = Drums::new(me.clone(), Rect::new(0.0, TOP, WIDTH, BOTTOM));
-        let mut v = Self { drums, cutting: false, me, seen: None, rows: Vec::new(), drum: String::new(), view: (-4.0, 16.0), scroll: 0, hot: Hot::None, drag: None, menu: None, footer };
+        let mut v = Self { drums, cutting: false, asks: None, me, seen: None, rows: Vec::new(), drum: String::new(), view: (-4.0, 16.0), scroll: 0, hot: Hot::None, drag: None, menu: None, footer };
         v.refresh();
         v
     }
@@ -147,6 +149,7 @@ impl AlignView {
         let mut old = std::mem::take(&mut self.rows);
         let mics = self.me.kit.mics(&self.me);
         self.drums.refresh(&mics);
+        self.asks = self.me.kit.asks(&self.me);
         // The drum shown, else the first that has a picture.
         let has = |d: &str| mics.iter().any(|(m, _)| m.excerpts().iter().any(|e| e.drum == d));
         if !has(&self.drum) {
@@ -503,13 +506,13 @@ impl View for AlignView {
         draw_title(cx, 48.0, 14.0, "Kit");
         let p = kit.progress();
         let text = match p.stage {
-            Stage::Idle => p.said.to_owned(),
+            Stage::Idle => self.asks.clone().unwrap_or_else(|| p.said.to_owned()),
             Stage::Waiting => "Play the song, where every drum is struck".to_owned(),
             Stage::Listening => format!("Listening, {:.0} s · {} of {} mics sure", p.seconds, p.sure, p.of),
             Stage::Reading => format!("Reading the song, {:.0} %", p.read * 100.0),
             Stage::Working => "Working it out…".to_owned(),
         };
-        cx.text.draw(cx.scene, &text, 0.5 * (PAGES[1].x1 + COMPARE.x0), 16.0, TextStyle::BODY.sized(12.5), if p.stage == Stage::Idle { theme.text_mid } else { theme.text_strong }, Align::Center);
+        cx.text.draw(cx.scene, &text, 0.5 * (PAGES[1].x1 + COMPARE.x0), 16.0, TextStyle::BODY.sized(12.5), if p.stage != Stage::Idle { theme.text_strong } else if self.asks.is_some() { theme.warn } else { theme.text_mid }, Align::Center);
         let busy = p.stage != Stage::Idle;
         for (k, label) in ["Timing", "Drums"].into_iter().enumerate() {
             let ink = mite_ui::paint::icon_button(cx.scene, theme, PAGES[k], theme.panel_control, self.hot == Hot::Page(k), self.cutting == (k == 1), theme.accent);

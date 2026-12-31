@@ -46,6 +46,11 @@ impl<T> Registry<T> {
         self.live().iter().find(|(_, w)| std::ptr::eq(w.as_ptr(), Arc::as_ptr(item))).map(|&(n, _)| n)
     }
 
+    /// Every live instance.
+    pub fn all(&self) -> Vec<Arc<T>> {
+        self.live().iter().filter_map(|(_, w)| w.upgrade()).collect()
+    }
+
     /// Every live instance but `me`, by number.
     pub fn others(&self, me: &Arc<T>) -> Vec<(u32, Arc<T>)> {
         let mut out: Vec<(u32, Arc<T>)> = self

@@ -97,6 +97,8 @@ impl AlignEngine {
         self.conv.reset();
         self.dry.iter_mut().for_each(|d| d.fill(0.0));
         self.dry_pos = 0;
+        // (A cut that has come is the one to begin with, not one to fade to.)
+        self.gains();
         self.recut.reset(1.0);
         self.fresh = true;
     }

@@ -12,6 +12,7 @@ use nih_plug::prelude::*;
 pub mod cut;
 pub mod dsp;
 pub mod editor;
+pub mod follow;
 pub mod kit;
 pub mod params;
 pub mod presets;
@@ -85,6 +86,7 @@ impl Plugin for MiteKit {
     }
 
     fn initialize(&mut self, _layout: &AudioIOLayout, config: &BufferConfig, context: &mut impl InitContext<Self>) -> bool {
+        self.member.look();
         self.engine.prepare(config.sample_rate);
         self.engine.set_offline(config.process_mode == ProcessMode::Offline);
         context.set_latency_samples(dsp::latency(config.sample_rate) as u32);
@@ -92,6 +94,9 @@ impl Plugin for MiteKit {
     }
 
     fn reset(&mut self) {
+        // (A render in REAPER begins with this and nothing else, VST3 on the main thread: with the
+        // items as they are now. On the audio thread it does nothing.)
+        nih_plug::util::permit_alloc(|| self.member.look());
         self.engine.reset();
     }
 

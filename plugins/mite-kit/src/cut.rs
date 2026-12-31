@@ -4,6 +4,8 @@
 use mite_dsp::strikes::{Curve, Dip, Heard, Stretch};
 use serde::{Deserialize, Serialize};
 
+use crate::follow::Seg;
+
 /// How far the KEEP dial moves the line, dB; LENGTH, times; DIPS, times.
 pub const KEEP_DB: f32 = 24.0;
 pub const LENGTH: (f32, f32) = (0.25, 4.0);
@@ -18,6 +20,8 @@ const MOST: usize = 20_000;
 const SAME_S: f64 = 0.03;
 /// Where what was read ends, the track opens over this, s.
 const EDGE_S: f64 = 0.01;
+/// Before and after an item its gain comes and goes over this, s, where another one sounds.
+const JOIN_S: f64 = 0.003;
 
 /// One hit the drum may have been struck at.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
@@ -153,6 +157,32 @@ impl Cut {
         (self.from, self.to) = (song(0).max(0.0), song(x.len()).max(0.0));
     }
 
+    /// [`Self::gain`], with the items gone where `segs` say; `None`: they are where they were.
+    pub fn gain_along(&self, rate: f32, segs: Option<&[Seg]>) -> Option<SongGain> {
+        let mut g = self.gain(rate)?;
+        g.places = segs.map(|s| Places::new(s, &g, rate));
+        Some(g)
+    }
+
+    /// The hits where they are now, each with its number; one that was copied more than once.
+    pub fn placed(&self, segs: Option<&[Seg]>) -> Vec<(f64, usize)> {
+        let hits = || self.hits.iter().enumerate();
+        let Some(segs) = segs else { return hits().map(|(k, h)| (h.at, k)).collect() };
+        let mut out: Vec<(f64, usize)> = segs.iter().filter(|s| s.was.is_some()).flat_map(|s| {
+            let from = self.hits.partition_point(|h| h.at < s.was.unwrap_or(0.0) - 0.02);
+            hits().skip(from).take_while(|(_, h)| s.was_at(s.to).is_some_and(|w| h.at < w)).filter_map(|(k, h)| s.now_at(h.at).map(|t| (t, k)))
+        }).collect();
+        out.sort_by(|a, b| a.0.total_cmp(&b.0));
+        out
+    }
+
+    /// Takes the hits along to where they are now: what was said of them is asked for there.
+    pub fn go_along(&mut self, segs: Option<&[Seg]>) {
+        if segs.is_some() {
+            self.hits = self.placed(segs).into_iter().take(MOST).map(|(at, k)| Hit { at, ..self.hits[k] }).collect();
+        }
+    }
+
     /// The gain it comes to at `rate`; `None`: the track passes as it is.
     pub fn gain(&self, rate: f32) -> Option<SongGain> {
         if !self.acts() {
@@ -166,7 +196,7 @@ impl Cut {
         }).collect();
         let under: Vec<Dip> = self.under.iter().map(|u| Dip { at: n(u.at), db: u.db.clone() }).collect();
         let floor = if self.bleed <= SILENT_DB { 0.0 } else { 10f32.powf(self.bleed / 20.0) };
-        Some(SongGain { floor, curve: Curve::new(&hits, &under, self.dips, rate), from: n(self.from) as i64, to: n(self.to) as i64, edge: ((EDGE_S * r) as i64).max(1) })
+        Some(SongGain { floor, curve: Curve::new(&hits, &under, self.dips, rate), from: n(self.from) as i64, to: n(self.to) as i64, edge: ((EDGE_S * r) as i64).max(1), places: None })
     }
 }
 
@@ -178,11 +208,97 @@ pub struct SongGain {
     from: i64,
     to: i64,
     edge: i64,
+    places: Option<Places>,
+}
+
+/// A stretch of the song in samples: where it was, how fast it goes through that, and the gain at
+/// its two ends.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Place {
+    from: i64,
+    to: i64,
+    was: Option<f64>,
+    slope: f64,
+    ends: (f32, f32),
+}
+
+/// Where the items are now, in order.
+#[derive(Debug, Clone, PartialEq)]
+struct Places {
+    all: Vec<Place>,
+    /// The latest end so far.
+    ends: Vec<i64>,
+    join: i64,
+}
+
+impl Places {
+    fn new(segs: &[Seg], gain: &SongGain, rate: f32) -> Self {
+        let r = f64::from(rate);
+        let mut all: Vec<Place> = segs.iter().map(|s| {
+            let (from, to) = ((s.from * r).round() as i64, (s.to * r).round() as i64);
+            // (At one speed, whole samples stay whole.)
+            let was = s.was.map(|w| if (s.slope - 1.0).abs() < 1e-9 { (w * r - (s.from * r - from as f64)).round() } else { w * r });
+            Place { from, to, was, slope: s.slope, ends: (1.0, 1.0) }
+        }).filter(|p| p.to > p.from).collect();
+        for p in &mut all {
+            p.ends = (gain.of_place(p, p.from), gain.of_place(p, p.to - 1));
+        }
+        let mut last = i64::MIN;
+        let ends = all.iter().map(|p| { last = last.max(p.to); last }).collect();
+        Self { all, ends, join: ((JOIN_S * r) as i64).max(1) }
+    }
 }
 
 impl SongGain {
-    /// The gain at song samples `from..from + out.len()`. Allocation-free.
+    /// The gain at song samples `from..from + out.len()`, the items as they are now: what is new
+    /// passes, and so does what comes where no item is. Allocation-free.
     pub fn fill(&self, from: i64, out: &mut [f32]) {
+        const PART: usize = 64;
+        let Some(places) = &self.places else { return self.fill_as_read(from, out) };
+        for (k, out) in out.chunks_mut(PART).enumerate() {
+            let from = from.saturating_add((k * PART) as i64);
+            let to = from.saturating_add(out.len() as i64);
+            let mut on_item = [false; PART];
+            out.fill(0.0);
+            let near = places.all.partition_point(|p| p.from < to.saturating_add(places.join));
+            for k in (0..near).rev() {
+                if places.ends[k] <= from.saturating_sub(places.join) {
+                    break;
+                }
+                let p = &places.all[k];
+                let mut its = [1.0f32; PART];
+                if let (Some(was), true) = (p.was, p.from < to && p.to > from) {
+                    if p.slope == 1.0 {
+                        self.fill_as_read(was as i64 + (from - p.from), &mut its[..out.len()]);
+                    } else {
+                        its.iter_mut().zip(from..to).for_each(|(g, n)| *g = self.of_place(p, n));
+                    }
+                }
+                for (i, n) in (from..to).enumerate() {
+                    let g = if n < p.from {
+                        p.ends.0 * (1.0 - (p.from - n) as f32 / places.join as f32).max(0.0)
+                    } else if n >= p.to {
+                        p.ends.1 * (1.0 - (n - p.to + 1) as f32 / places.join as f32).max(0.0)
+                    } else {
+                        on_item[i] = true;
+                        its[i]
+                    };
+                    out[i] = out[i].max(g);
+                }
+            }
+            out.iter_mut().zip(&on_item).filter(|(_, on)| !**on).for_each(|(g, _)| *g = 1.0);
+        }
+    }
+
+    fn of_place(&self, p: &Place, n: i64) -> f32 {
+        let Some(was) = p.was else { return 1.0 };
+        let mut g = [1.0];
+        self.fill_as_read((was + (n - p.from) as f64 * p.slope).round() as i64, &mut g);
+        g[0]
+    }
+
+    /// The gain at song samples `from..from + out.len()` as the song was read.
+    fn fill_as_read(&self, from: i64, out: &mut [f32]) {
         self.curve.fill(from, out);
         out.iter_mut().for_each(|g| *g = self.floor + (1.0 - self.floor) * *g);
         let last = from.saturating_add(out.len() as i64);
