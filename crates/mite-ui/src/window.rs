@@ -217,6 +217,13 @@ struct UiWindow {
     pointer: Cell<Point>,
 }
 
+/// Runs the view's code; `None` if it panicked (the panic hook has logged it). Let through, a panic
+/// ends baseview's window thread, the editor freezes, and closing it resumes the panic in the
+/// host, which it takes down (a user's REAPER, 2026-12-31).
+fn contained<T>(f: impl FnOnce() -> T) -> Option<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).ok()
+}
+
 fn handler_error(e: impl std::error::Error + 'static) -> HandlerError {
     HandlerError::from_boxed(Box::new(e))
 }
@@ -308,8 +315,8 @@ impl UiWindow {
         let mut st = self.state.borrow_mut();
         let State { view, host, typing, .. } = &mut *st;
         // A press or the wheel sets a value being typed first.
-        let typed = matches!(event, UiEvent::PointerDown { .. } | UiEvent::DoubleClick { .. } | UiEvent::Wheel { .. }) && typing.commit(view.as_mut(), host.as_ref());
-        let changed = view.event(&event, host.as_ref()) || typed;
+        let typed = matches!(event, UiEvent::PointerDown { .. } | UiEvent::DoubleClick { .. } | UiEvent::Wheel { .. }) && contained(|| typing.commit(view.as_mut(), host.as_ref())).unwrap_or(false);
+        let changed = contained(|| view.event(&event, host.as_ref())).unwrap_or(false) || typed;
         drop(st);
         if changed {
             self.dirty.set(true);
@@ -359,7 +366,7 @@ impl UiWindow {
         let mut st = self.state.borrow_mut();
         let State { view, host, typing, cursor, .. } = &mut *st;
         let mods = mods(event.modifiers);
-        let used = typing.key(view.as_mut(), host.as_ref(), *cursor, key, mods) || view.event(&UiEvent::KeyDown { key, mods }, host.as_ref());
+        let used = contained(|| typing.key(view.as_mut(), host.as_ref(), *cursor, key, mods) || view.event(&UiEvent::KeyDown { key, mods }, host.as_ref())).unwrap_or(false);
         drop(st);
         if !used {
             return EventStatus::Ignored;
@@ -489,7 +496,12 @@ impl UiWindow {
         logical.reset();
         let (zoom, offset) = self.layout(*logical_size);
         let size = if self.fluid { *logical_size } else { self.design };
-        view.draw(&mut DrawCx { scene: logical, theme, text, host: host.as_ref(), size, fx });
+        if contained(|| view.draw(&mut DrawCx { scene: logical, theme, text, host: host.as_ref(), size, fx })).is_none() {
+            // The last picture stays; not tried again before something happens.
+            self.dirty.set(false);
+            // (No error: baseview closes the window on one.)
+            return Ok(());
+        }
         let transform = Affine::scale(*scale) * Affine::translate(offset.to_vec2()) * Affine::scale(zoom);
         // Resize grip: three short diagonals in the bottom-right corner, in window logical px.
         let (w, h) = *logical_size;
@@ -632,7 +644,7 @@ impl WindowHandler for UiWindow {
             self.next_animation.set(next);
             let mut st = self.state.borrow_mut();
             let State { view, host, .. } = &mut *st;
-            animate = view.tick(host.as_ref());
+            animate = contained(|| view.tick(host.as_ref())).unwrap_or(false);
         }
         if self.dirty.get() || animate {
             if let Err(e) = self.render() {

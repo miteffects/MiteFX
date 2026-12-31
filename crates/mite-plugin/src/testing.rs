@@ -197,9 +197,8 @@ impl ClapInstance {
         self.extension::<clap_plugin_latency>(CLAP_EXT_LATENCY).map_or(0, |ext| unsafe { (ext.get.expect("get"))(self.plugin) })
     }
 
-    /// Tells the plugin whether the host renders offline (CLAP's render extension); it takes
-    /// effect at the next [`activate`](Self::activate), as hosts set it before activating.
-    /// Whether the plugin took it.
+    /// Tells the plugin whether the host renders offline (CLAP's render extension), before an
+    /// [`activate`](Self::activate) or, as REAPER does, without one. Whether the plugin took it.
     pub fn set_render_offline(&mut self, offline: bool) -> bool {
         let mode = if offline { CLAP_RENDER_OFFLINE } else { CLAP_RENDER_REALTIME };
         // SAFETY: the plugin is alive; `set` takes a mode.

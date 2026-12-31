@@ -124,6 +124,10 @@ impl Plugin for MiteMultiband {
         true
     }
 
+    fn process_mode_changed(&mut self, mode: ProcessMode) {
+        self.engine.set_offline(mode == ProcessMode::Offline);
+    }
+
     fn reset(&mut self) {
         self.engine.reset(&self.params.settings());
     }

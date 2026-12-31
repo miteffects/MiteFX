@@ -1034,6 +1034,8 @@ Done and verified on Linux:
 - **nih-plug fork:** we pin the fork `miteffects/nih-plug`, branch `mitefx`, which fixes two CLAP state bugs:
   - the untrusted state length could abort the host;
   - parameter values were not rescanned after a state load.
+  - and (2026-12-31) tells a plugin of an offline render the host begins without activating it again: `Plugin::process_mode_changed`, on the audio thread. Every plugin with a `set_offline` implements it.
+- **An editor's panic stays in the editor** (2026-12-31): `mite-ui` catches what a view's `event`, `draw` and `tick` throw and keeps the last picture; let through, it took REAPER down when the window closed.
 - **Design:** third-pass tokens (`mitefx-tokens/3`) and `docs/design/interaction.md` are wired in.
 
 **Platforms by choice (2026-12-28, user: "not every build needs to be for building executable on each platform"):** a push is checked on Linux only; Windows and macOS checks, and the public downloads, are started by hand for the platforms chosen (README, "Releases"). macOS is always a release of its own, after the Windows and Linux one (2026-12-29): GitHub often has no Mac, and waiting for one held up the others. CI runs: tests, clippy, bundles, clap-validator and pluginval strictness 10 (GUI tests skipped: hosted runners have no GPU). Since 2026-10-22 it bundles and validates every plugin (Mite Gain and Mite EQ), not only Mite Gain.

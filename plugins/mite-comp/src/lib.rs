@@ -98,6 +98,10 @@ impl Plugin for MiteComp {
         true
     }
 
+    fn process_mode_changed(&mut self, mode: ProcessMode) {
+        self.engine.set_offline(mode == ProcessMode::Offline);
+    }
+
     fn reset(&mut self) {
         let settings = self.params.settings(None);
         let output = self.output();

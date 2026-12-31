@@ -129,6 +129,10 @@ impl Plugin for MiteEq {
         true
     }
 
+    fn process_mode_changed(&mut self, mode: ProcessMode) {
+        self.engine.set_offline(mode == ProcessMode::Offline);
+    }
+
     fn reset(&mut self) {
         let settings = self.settings();
         self.engine.set_output(self.output());

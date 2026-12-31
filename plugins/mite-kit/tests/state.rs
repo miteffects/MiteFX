@@ -51,3 +51,30 @@ fn a_saved_state_carries_the_current_version() {
         json!(STATE_VERSION.to_string())
     );
 }
+
+/// REAPER begins a render without activating the plugin again: it hears of it all the same, and
+/// "As recorded" is not rendered.
+#[test]
+fn a_render_begun_without_an_activation_is_aligned() {
+    let mut plugin = instance();
+    let mut state: Value = serde_json::from_slice(&plugin.save()).expect("JSON");
+    state["fields"]["mic"] = json!(r#"{"role":"Leave","inverted":true}"#);
+    assert!(plugin.load(&serde_json::to_vec(&state).expect("JSON")));
+    plugin.activate(48_000.0, 4096);
+    mite_kit::kit::KIT.as_recorded.store(true, std::sync::atomic::Ordering::Relaxed);
+    let mut play = |plugin: &mut ClapInstance| {
+        let mut x = vec![vec![0.5f32; 4096]; 2];
+        plugin.process(&mut x, &[]);
+        x[0][4095]
+    };
+    let live = play(&mut plugin);
+    plugin.set_render_offline(true);
+    let unprompted = play(&mut plugin);
+    plugin.reset();
+    let rendered = play(&mut plugin);
+    plugin.set_render_offline(false);
+    plugin.reset();
+    let after = play(&mut plugin);
+    mite_kit::kit::KIT.as_recorded.store(false, std::sync::atomic::Ordering::Relaxed);
+    assert!([(live, 0.5), (unprompted, -0.5), (rendered, -0.5), (after, 0.5)].iter().all(|(a, b)| (a - b).abs() < 1e-3), "{live} {unprompted} {rendered} {after}");
+}

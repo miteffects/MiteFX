@@ -142,4 +142,10 @@ Each was shown by a failing test first (`tests/together.rs`, `mite-dsp/tests/str
 - **Renders:** REAPER begins one with a reset only, no initialize: VST3 on the main thread, so it looks there and then; CLAP on the audio thread, where it cannot. Checked in a private REAPER, rendered files: VST3 right in the same instant as the edit; CLAP right 0.5 s after an edit with an undo point, 2.5 s after one without, wrong before that.
 - **States from before** know no items: as they were, until the next ALIGN.
 
-**Open:** nih-plug tells a plugin it renders only in `initialize`, which REAPER (with no audio device, at least) skips: then "As recorded" is rendered too, and the other plugins' offline waiting does not start. It needs a change in the fork.
+- **"As recorded" is not rendered:** the fork tells a plugin of an offline render that begins without an activation (`process_mode_changed`). REAPER did that to the CLAP: it rendered the kit unaligned and uncut with the switch on; the VST3 was right before too (REAPER with its dummy audio device, rendered files).
+
+**Open:** a CLAP rendered in the same instant as an edit has the old places (REAPER sets a CLAP's render mode at the first render only, so that cannot be the moment to look).
+
+## The crash (2026-12-31, user: "lciked as recorded and everything went to shit")
+
+The Drums page moved over a song that begins at 12.73 s: `clamp(start, end - (end - start))`, and the difference rounds to just before `start`, on which `clamp` panics. The window's thread ended, the editor stood still, and closing it resumed the panic in REAPER, which aborted. "As recorded" was only the click after it. Reproduced in a private REAPER (items moved while the page is dragged): the old build takes it down, the new one does not; `mite-ui` now contains a view's panic in every editor (the last picture stays), and that alone kept REAPER up through 36 of them.

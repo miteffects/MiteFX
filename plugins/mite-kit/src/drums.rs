@@ -328,7 +328,9 @@ impl Drums {
     fn move_view(&mut self, from: f64, span: f64) {
         let whole = self.song.1 - self.song.0;
         let span = span.clamp(CLOSEST_S.min(whole), whole);
-        let from = from.clamp(self.song.0, self.song.1 - span);
+        // (Not `clamp`: of the whole song, `end - (end - start)` may round to just before `start`,
+        // and it panics on that.)
+        let from = from.min(self.song.1 - span).max(self.song.0);
         self.view = (from, from + span);
     }
 
@@ -593,5 +595,33 @@ impl Drums {
             }
             _ => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mite_ui::Modifiers;
+
+    /// (2026-12-31: it took REAPER down.) Wherever in the song the drums begin, the whole of it
+    /// can be looked at: `end - (end - start)` is not always `start`.
+    #[test]
+    fn the_whole_song_can_be_looked_at_wherever_it_begins() {
+        let kit: &'static crate::kit::Kit = Box::leak(Box::default());
+        let mut d = Drums::new(Arc::new(Member::new(kit)), Rect::new(0.0, 74.0, 1100.0, 584.0));
+        let mut rounded = 0;
+        for k in 0..20_000 {
+            let from = 12.730_881_701_776_67 + f64::from(k) * 0.013_773_1;
+            d.song = (from, from + 180.0 + f64::from(k % 977) * 0.317_31);
+            let whole = d.song.1 - d.song.0;
+            rounded += usize::from(d.song.1 - whole < d.song.0);
+            d.move_view(d.song.0 - 1.0, whole);
+            assert!(d.view.0 >= d.song.0 && d.view.1 > d.view.0);
+            for lines in [2.0, -9.0, -9.0] {
+                d.event(&UiEvent::Wheel { pos: (500.0, 200.0).into(), lines, mods: Modifiers::default() });
+            }
+            assert!(d.view.0 >= d.song.0 && (d.view.1 - d.song.1).abs() < 1e-6);
+        }
+        assert!(rounded > 100, "the case is not met: {rounded}");
     }
 }

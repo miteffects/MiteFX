@@ -109,6 +109,10 @@ impl Plugin for MitePitch {
         true
     }
 
+    fn process_mode_changed(&mut self, mode: ProcessMode) {
+        self.engine.set_offline(mode == ProcessMode::Offline);
+    }
+
     fn reset(&mut self) {
         self.engine.reset();
     }

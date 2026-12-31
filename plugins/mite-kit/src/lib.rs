@@ -93,6 +93,10 @@ impl Plugin for MiteKit {
         true
     }
 
+    fn process_mode_changed(&mut self, mode: ProcessMode) {
+        self.engine.set_offline(mode == ProcessMode::Offline);
+    }
+
     fn reset(&mut self) {
         // (A render in REAPER begins with this and nothing else, VST3 on the main thread: with the
         // items as they are now. On the audio thread it does nothing.)

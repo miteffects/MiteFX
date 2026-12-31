@@ -664,7 +664,7 @@ impl View for AlignView {
                     let (lo, hi) = (-40.0, 70.0);
                     let new = if mods.shift { span } else { (span * 0.8f64.powf(f64::from(lines))).clamp(2.0, hi - lo) };
                     let from = if mods.shift { a - f64::from(lines) * 0.1 * span } else { at - (at - a) / span * new };
-                    let from = from.clamp(lo, hi - new);
+                    let from = from.min(hi - new).max(lo);
                     self.view = (from, from + new);
                 } else {
                     let last = self.rows.len().saturating_sub(self.shown());
