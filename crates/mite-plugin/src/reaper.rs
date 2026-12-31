@@ -3,6 +3,7 @@
 //! Everything is for the main thread only and says so by refusing elsewhere.
 
 use std::ffi::{c_char, c_int, c_void, CStr};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::thread::ThreadId;
 
@@ -49,6 +50,7 @@ struct Api {
     samples: unsafe extern "C" fn(*mut c_void, c_int, c_int, f64, c_int, *mut f64) -> c_int,
     track_value: unsafe extern "C" fn(*mut c_void, *const c_char) -> f64,
     files: Option<Files>,
+    dirty: Option<unsafe extern "C" fn(*mut c_void)>,
 }
 
 /// The way from a track to its items' files.
@@ -85,6 +87,7 @@ impl Api {
                 samples: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, c_int, c_int, f64, c_int, *mut f64) -> c_int>(f(c"GetAudioAccessorSamples")?),
                 track_value: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *const c_char) -> f64>(f(c"GetMediaTrackInfo_Value")?),
                 files: files(),
+                dirty: f(c"MarkProjectDirty").map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void)>(p)),
             })
         }
     }
@@ -96,6 +99,8 @@ pub struct TrackItems {
     api: Api,
     main: ThreadId,
     reading: Mutex<Option<Reading>>,
+    /// The rate the song plays at (0: not said).
+    song_rate: AtomicU32,
 }
 
 /// A reader kept open from slice to slice. (Opened anew it starts up to a sample of the file's
@@ -139,7 +144,7 @@ impl TrackItems {
                 (table.release)(host);
                 return None;
             };
-            Some(Self { host: Host::Vst3(host), api, main: std::thread::current().id(), reading: Mutex::new(None) })
+            Some(Self { host: Host::Vst3(host), api, main: std::thread::current().id(), reading: Mutex::new(None), song_rate: AtomicU32::new(0) })
         }
     }
 
@@ -162,7 +167,7 @@ impl TrackItems {
                 return None;
             }
             let context = std::mem::transmute::<*mut c_void, ClapContext>(context);
-            Some(Self { host: Host::Clap { host, context }, api: Api::load(|name| get(name.as_ptr()))?, main: std::thread::current().id(), reading: Mutex::new(None) })
+            Some(Self { host: Host::Clap { host, context }, api: Api::load(|name| get(name.as_ptr()))?, main: std::thread::current().id(), reading: Mutex::new(None), song_rate: AtomicU32::new(0) })
         }
     }
 
@@ -178,17 +183,43 @@ impl TrackItems {
     /// The track, asked anew each time, so that it is one that exists; `None` off the main thread
     /// or on no track (an item's own effects).
     fn track(&self) -> Option<*mut c_void> {
+        self.parent(1)
+    }
+
+    /// What the instance is in: 1, a track; 3, a project.
+    fn parent(&self, which: u8) -> Option<*mut c_void> {
         if !self.on_main() {
             return None;
         }
         // SAFETY: on the main thread, with the live host.
-        let track = unsafe {
+        let parent = unsafe {
             match self.host {
-                Host::Vst3(h) => ((**h.cast::<*const HostVtable>()).get_reaper_parent)(h, 1),
-                Host::Clap { host, context } => context(host, 1),
+                Host::Vst3(h) => ((**h.cast::<*const HostVtable>()).get_reaper_parent)(h, u32::from(which)),
+                Host::Clap { host, context } => context(host, c_int::from(which)),
             }
         };
-        (!track.is_null()).then_some(track)
+        (!parent.is_null()).then_some(parent)
+    }
+
+    /// A number for the project (the tab) the instance is in, to tell it from the others open; 0
+    /// off the main thread or when REAPER does not say.
+    pub fn project(&self) -> usize {
+        self.parent(3).map_or(0, |p| p as usize)
+    }
+
+    /// Tells REAPER the project has something to save. (It sees parameters change, nothing else.)
+    /// Does nothing off the main thread.
+    pub fn mark_changed(&self) {
+        if let (Some(project), Some(dirty)) = (self.parent(3), self.api.dirty) {
+            // SAFETY: on the main thread, a project that exists.
+            unsafe { dirty(project) };
+        }
+    }
+
+    /// The rate the song plays at: a playback offset given in samples is in these, whatever rate
+    /// the files are read at.
+    pub fn plays_at(&self, rate: u32) {
+        self.song_rate.store(rate, Ordering::Relaxed);
     }
 
     /// The sample rate of the track's files: the first item's that has one. Read at that rate the
@@ -209,12 +240,13 @@ impl TrackItems {
     /// the effects hear it); `None` off the main thread or on no track (an item's own effects).
     fn open(&self, rate: u32) -> Option<(*mut c_void, f64)> {
         let track = self.track()?;
+        let song = match self.song_rate.load(Ordering::Relaxed) { 0 => rate, r => r };
         // SAFETY: on the main thread, a track that exists.
         unsafe {
             let value = |name: &CStr| (self.api.track_value)(track, name.as_ptr());
             // Bit 0: off; bit 1: in samples.
             let (flags, offset) = (value(c"I_PLAY_OFFSET_FLAG") as i64, value(c"D_PLAY_OFFSET"));
-            let offset = if flags & 1 != 0 || !offset.is_finite() { 0.0 } else if flags & 2 != 0 { offset / f64::from(rate) } else { offset };
+            let offset = if flags & 1 != 0 || !offset.is_finite() { 0.0 } else if flags & 2 != 0 { offset / f64::from(song) } else { offset };
             let accessor = (self.api.create)(track);
             (!accessor.is_null()).then_some((accessor, offset))
         }

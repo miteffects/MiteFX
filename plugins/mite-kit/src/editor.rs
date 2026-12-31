@@ -214,6 +214,11 @@ impl AlignView {
         [Point::new(self.x_of(0.0), r.center().y), Self::role_rect(r).center(), Self::button(r, 0).center()]
     }
 
+    /// The middle of choice `k` in the open list (tests and tools).
+    pub fn menu_point(&self, k: usize) -> Option<Point> {
+        self.menu.as_ref().and_then(|(_, d)| d.item_rects().get(k).map(|r| r.center()))
+    }
+
     fn hot_at(&self, p: Point) -> Hot {
         if ALIGN.contains(p) {
             return Hot::Align;
@@ -534,7 +539,13 @@ impl View for AlignView {
                 DropdownEvent::Picked(i) => {
                     let m = m.clone();
                     self.menu = None;
+                    let is = |v: &Self| v.me.kit.mics(&v.me).into_iter().find(|(x, _)| Arc::ptr_eq(x, &m)).map(|(_, is)| is);
+                    let was = is(self);
                     self.change(&m, |mic| mic.role = ROLES[i]);
+                    // (The hits were another drum's: no lane would show what is cut.)
+                    if is(self) != was {
+                        m.set(|mic| mic.cut.forget());
+                    }
                 }
                 DropdownEvent::Closed => self.menu = None,
             }
@@ -660,7 +671,7 @@ impl View for AlignView {
                 true
             }
             UiEvent::KeyDown { key: Key::Character(c), mods } if mods.ctrl && matches!(c, 'z' | 'Z' | 'y' | 'Y') => {
-                if self.drag.is_none() {
+                if self.drag.is_none() && !(self.cutting && self.drums.is_held()) {
                     self.me.kit.undo(&self.me, matches!(c, 'y' | 'Y') || mods.shift);
                 }
                 true

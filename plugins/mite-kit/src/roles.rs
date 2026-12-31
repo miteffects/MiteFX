@@ -95,7 +95,10 @@ fn guess(name: &str) -> Guess {
     if starts("snare") || is(&["snr", "sn", "sd"]) {
         return Guess::Close("Snare".into());
     }
-    let digit = w.iter().find(|x| x.starts_with(|c: char| c.is_ascii_digit())).map(|d| format!(" {d}")).unwrap_or_default();
+    // (The number after the drum's word: "07 Tom 1" is the first tom, not the seventh.)
+    let number = |x: &&String| x.starts_with(|c: char| c.is_ascii_digit());
+    let word = w.iter().position(|x| ["tom", "rack", "floor"].iter().any(|s| x.starts_with(s))).unwrap_or(0);
+    let digit = w[word.min(w.len())..].iter().find(number).or_else(|| w.iter().find(number)).map(|d| format!(" {d}")).unwrap_or_default();
     if starts("floor") {
         return Guess::Close(format!("Floor tom{digit}"));
     }
@@ -154,6 +157,7 @@ mod tests {
     fn names_say_what_a_mic_is() {
         assert_eq!(auto(&["KICK IN", "KICK SUB", "SNARE TOP", "SNARE SIDE", "RACK 1", "Rack2", "FLOOR", "OH L", "OH R", "OH C", "OH SIDE", "Room L", "BASS"]),
             ["Kick", "Kick", "Snare", "Snare", "Tom 1", "Tom 2", "Floor tom", "Leave alone", "Leave alone", "Reference", "Leave alone", "Leave alone", "Leave alone"]);
+        assert_eq!(auto(&["OH", "07 Tom 1", "e609 RACK 2", "09-Floor", "10 Floor 2", "Tom", ""]), ["Reference", "Tom 1", "Tom 2", "Floor tom 09", "Floor tom 2", "Tom", "Leave alone"], "tracks with a number of their own");
         assert_eq!(auto(&["OH L", "OH R", "sn_top"]), ["Reference", "Reference", "Snare"], "a plain pair");
     }
 

@@ -119,3 +119,16 @@ Asked for by the user in place of Mite Cut ("not a good one"): every mic of the 
 - **Kick and snare** (2026-12-30, asked for by the user): one lane a drum, its mics cut as one. Off until switched on, and BLEED (what is left between hits) begins at −10 dB: they sound so often that hats and room would come and go with silence between. Toms: silence, as before.
 - **By character** ("so we could capture sidesticks as well"): one fingerprint found 13 of 290 clear snare hits in Necu, whose verse is played on the rim. The snare now has up to five: hits its own mics stand out in and no other drum is loud in (learned from hits together with the kick, one took 12 kicks away), alike among themselves (0.93; 0.90 to 0.95 do the same), each judged loud or soft among its own kind. Clear hits found: Necu 289/290 with all 17 sidesticks, prozori_novi 317/317, blejo 135/135; kick 467/467, 295/295, 231/246 (the 15 are its softest). Toms and kick keep one: more of them brought false tom hits.
 - The user, 2026-12-30: "feeling really great". Mite Cut is removed.
+
+## Review (2026-12-31)
+
+Each was shown by a failing test first (`tests/together.rs`, `mite-dsp/tests/strikes.rs`) or in a private REAPER, old plugin against new.
+
+- **A project is a kit of its own.** Every open tab's instances are in one list: ALIGN in one tab re-aligned the mics of the other. REAPER says which project an instance is in (parent 3); undo keeps to it too.
+- **The host is told there is something to save** (`MarkProjectDirty`): nothing here is a parameter, so REAPER closed an aligned project without asking.
+- **One cut a drum, truly:** a mic that joined a cut drum later stayed uncut under a lane that said Cut. It takes the drum's cut, hits said by hand included. A mic picked to be something else drops its cut, which no lane showed any more. A drum whose first mic has nothing on its track has its lane.
+- **A dial turned before the first ALIGN** no longer switches a kick's or snare's cut on, with silence between.
+- **Flams:** a clear, softer stroke up to 80 ms before the loud one is kept (from 15 ms on; closer it is the same hit). On the three songs: 8 snare strokes more (3 + 5 + 0), every tom hit and score as before.
+- **Smaller:** two mics of "Other" are two sources; a playback offset in samples counts at the song's rate, not the files' (0.09 ms on 48 samples); "07 Tom 1" is the first tom; undo skips clicks that changed nothing; a run that breaks lets ALIGN go.
+
+**Open:** items moved after ALIGN keep the old cut until it is pressed again, so a moved hit can be silent, and nothing says so. The waveforms are not saved with the project.

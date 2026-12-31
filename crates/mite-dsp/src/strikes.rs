@@ -71,6 +71,9 @@ const GAP_DB: f32 = 5.0;
 const UNSURE_DB: f32 = 3.0;
 /// Two hits of one drum closer than this are one, s.
 const ONE_HIT_S: f32 = 0.08;
+/// But a clear, softer one before the loud one is a flam's first stroke, if it begins this much
+/// earlier, s.
+const SAME_S: f32 = 0.015;
 /// A tom's track opens this long before its hit, over this long, s.
 const EARLY_S: f32 = 0.004;
 const OPEN_S: f32 = 0.003;
@@ -512,8 +515,13 @@ pub fn listen(mics: &[Mic<'_>], drums: usize, varied: &[usize], fs: f32, stop: &
         }).filter(|s| s.own_db > -UNSURE_DB && s.level_db > -30.0).collect();
         // One hit is the loudest event of a cluster.
         let copy = found.clone();
-        found.retain(|s| !copy.iter().any(|o| o.at != s.at && o.at.abs_diff(s.at) < hz(ONE_HIT_S) && (o.own_db > 0.0) >= (s.own_db > 0.0) && o.level_db > s.level_db));
+        let louder = |s: &Strike| copy.iter().any(|o| o.at != s.at && o.at.abs_diff(s.at) < hz(ONE_HIT_S) && (o.own_db > 0.0) >= (s.own_db > 0.0) && o.level_db > s.level_db);
+        found.retain(|s| !louder(s));
         let line = cut_level(&found.iter().filter(|s| s.own_db > 0.0).map(|s| s.score_db).collect::<Vec<_>>());
+        // (A flam's soft first stroke is no echo of the loud one: it came before.)
+        let first = |s: &&Strike| s.own_db >= CLEAR_DB && s.score_db > line && louder(s) && !copy.iter().any(|o| o.at < s.at && s.at - o.at < hz(ONE_HIT_S) && o.level_db > s.level_db);
+        found.extend(copy.iter().filter(first));
+        found.sort_unstable_by_key(|s| s.at);
         for s in &mut found {
             s.over_db = s.own_db.min(s.score_db - line);
             s.kept = s.over_db > 0.0;
@@ -525,6 +533,9 @@ pub fn listen(mics: &[Mic<'_>], drums: usize, varied: &[usize], fs: f32, stop: &
         for s in &mut found {
             s.at = own[d].iter().map(|m| onset(mics[*m].audio, s.at, fs)).min().unwrap_or(s.at);
         }
+        // (What seemed a first stroke and begins where the loud one does is the loud one.)
+        let copy = found.clone();
+        found.retain(|s| !copy.iter().any(|o| o.at.abs_diff(s.at) < hz(SAME_S) && o.level_db > s.level_db));
         // Its own bands, over time, for the ends.
         let m = own[d][0];
         let tone = &prints[j][m * FEATURES + BANDS..(m + 1) * FEATURES];

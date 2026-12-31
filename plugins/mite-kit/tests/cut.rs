@@ -16,7 +16,7 @@ const START: i64 = 96_000;
 /// Its lane on the page: after the kick's and the snare's.
 const TOM_LANE: usize = 2;
 
-fn tom(rig: &Rig) -> &Member {
+fn tom(rig: &Rig) -> &std::sync::Arc<Member> {
     &rig.members[TOM]
 }
 

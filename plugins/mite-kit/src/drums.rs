@@ -160,7 +160,9 @@ impl Drums {
                 None => kit.push((is, vec![member.clone()])),
             }
         }
-        for (is, members) in kit {
+        for (is, mut members) in kit {
+            // (A mic with nothing on its track says nothing of its drum.)
+            members.sort_by_key(|m| !m.mic().cut.ready());
             let member = &members[0];
             let (cut, picture) = (member.mic().cut, member.picture());
             let kept = old.iter().position(|l| l.drum == is.label()).map(|i| old.swap_remove(i));
@@ -393,7 +395,7 @@ impl Drums {
         }
         cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, theme.line, None, &Line::new((0.0, r.y1), (r.x1, r.y1)));
         if !lane.cut.ready() {
-            let say = if lane.cut.to > lane.cut.from { "Not struck in this song" } else { "Press Align: it finds this drum's hits" };
+            let say = if lane.cut.to > lane.cut.from { "Not struck in this song" } else if !self.me.reads_items() { "Found where the song can be read without playing it: in REAPER" } else { "Press Align: it finds this drum's hits" };
             cx.text.draw(cx.scene, say, 0.5 * (self.x.0 + self.x.1), mid - 8.0, TextStyle::BODY.sized(12.5), theme.text_mid, Align::Center);
             return;
         }

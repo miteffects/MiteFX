@@ -170,3 +170,29 @@ fn a_sidestick_is_the_snare_too() {
         assert_eq!(kept(&h, d + 2).len(), hits.len(), "tom {d}");
     }
 }
+
+/// The soft first stroke of a flam, just before the loud one, belongs to the hit.
+#[test]
+fn a_flam_keeps_its_first_stroke() {
+    let mut k = kit(true);
+    let ahead = [0.035f32, 0.05, 0.07];
+    // One snare (drum 1) and one high tom (drum 2) flam each, clear of the other drums.
+    let snare: Vec<(f32, f32)> = ahead.iter().zip([6.0f32, 12.0, 16.0]).map(|(a, t)| (t - a, 0.25)).collect();
+    let tom: Vec<(f32, f32)> = ahead.iter().zip([3.25f32, 11.25, 15.25]).map(|(a, t)| (t - a, 0.25)).collect();
+    let first = [drum(190.0, 0.08, 1.0, &snare, 12), drum(130.0, 0.25, 0.25, &tom, 13)];
+    for (x, g) in k.tracks.iter_mut().zip([[0.05, 0.03], [1.0, 0.05], [0.35, 1.0], [0.2, 0.06], [0.5, 0.4]]) {
+        x.iter_mut().enumerate().for_each(|(i, v)| *v += 0.5 * (g[0] * first[0][i] + g[1] * first[1][i]));
+    }
+    let h = hear(&k);
+    for d in 0..4 {
+        assert!(kept(&h, d).windows(2).all(|w| w[1] - w[0] > (0.015 * FS) as usize), "drum {d}: one hit twice");
+    }
+    for (d, strokes) in [(1, &snare), (2, &tom)] {
+        let c = h.curve(&k.tracks[d], d, &kept(&h, d));
+        for (at, _) in strokes {
+            let mut g = [0.0f32; 960];
+            c.fill((at * FS) as i64 + 48, &mut g);
+            assert!(g.iter().all(|g| *g > 0.5), "drum {d}, the first stroke at {at}: {:?}", h.strikes.iter().filter(|s| s.drum == d && (s.at as f32 / FS - at).abs() < 0.1).collect::<Vec<_>>());
+        }
+    }
+}

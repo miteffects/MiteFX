@@ -120,6 +120,14 @@ pub trait Items: Send + Sync {
     fn file_rate(&self) -> Option<u32> {
         None
     }
+    /// The project it is in: one number each, 0: not known.
+    fn project(&self) -> usize {
+        0
+    }
+    /// The rate the song plays at.
+    fn plays_at(&self, _rate: u32) {}
+    /// The project has something to save.
+    fn changed(&self) {}
     /// From where to where in the song, s, there is anything.
     fn span(&self, rate: u32) -> Option<(f64, f64)>;
     /// Mono, from song sample `from` at `rate`: as many of `n` samples as fit into `budget`.
@@ -134,6 +142,15 @@ impl Items for mite_plugin::reaper::TrackItems {
     }
     fn file_rate(&self) -> Option<u32> {
         self.file_rate()
+    }
+    fn project(&self) -> usize {
+        self.project()
+    }
+    fn plays_at(&self, rate: u32) {
+        self.plays_at(rate);
+    }
+    fn changed(&self) {
+        self.mark_changed();
     }
     fn span(&self, rate: u32) -> Option<(f64, f64)> {
         self.span(rate)
@@ -306,21 +323,48 @@ pub struct Member {
     /// Its track's items and the way to the main thread, in a host that gives them.
     items: Mutex<Option<Arc<dyn Items>>>,
     on_main: Mutex<Option<OnMain>>,
+    /// The project it is in ([`Items::project`]).
+    project: AtomicUsize,
+    /// The host is about to hear that there is something to save.
+    telling: AtomicBool,
     /// Its instance was removed: whoever still holds it lets it go.
     gone: AtomicBool,
 }
 
 impl Member {
     pub fn new(kit: &'static Kit) -> Self {
-        Self { kit, mic: Mutex::default(), name: Mutex::default(), excerpts: Mutex::default(), picture: Mutex::default(), playing_at: AtomicU64::new(f64::NAN.to_bits()), gain: Handover::new(), rate: AtomicF32::new(48_000.0), kernel: Handover::new(), recording: Handover::new(), items: Mutex::default(), on_main: Mutex::default(), gone: AtomicBool::new(false) }
+        Self { kit, mic: Mutex::default(), name: Mutex::default(), excerpts: Mutex::default(), picture: Mutex::default(), playing_at: AtomicU64::new(f64::NAN.to_bits()), gain: Handover::new(), rate: AtomicF32::new(48_000.0), kernel: Handover::new(), recording: Handover::new(), items: Mutex::default(), on_main: Mutex::default(), project: AtomicUsize::new(0), telling: AtomicBool::new(false), gone: AtomicBool::new(false) }
     }
 
     pub fn mic(&self) -> Mic {
         lock(&self.mic).clone()
     }
 
-    /// Changes the mic's settings; the audio thread gets what they come to.
-    pub fn set(&self, change: impl FnOnce(&mut Mic)) {
+    /// Changes the mic's settings; the audio thread gets what they come to, and the host hears
+    /// that the project has something to save.
+    pub fn set(self: &Arc<Self>, change: impl FnOnce(&mut Mic)) {
+        if self.put(change) {
+            self.tell();
+        }
+    }
+
+    /// None of this is a parameter, so the host would close the project without asking.
+    fn tell(self: &Arc<Self>) {
+        let Some(on_main) = lock(&self.on_main).clone() else { return };
+        if !self.telling.swap(true, Ordering::AcqRel) {
+            let me = Arc::downgrade(self);
+            on_main(Box::new(move || {
+                let Some(me) = me.upgrade() else { return };
+                me.telling.store(false, Ordering::Release);
+                if let Some(i) = me.items().filter(|i| i.on_main()) {
+                    i.changed();
+                }
+            }));
+        }
+    }
+
+    /// Whether `change` changed anything.
+    fn put(&self, change: impl FnOnce(&mut Mic)) -> bool {
         let mut mic = lock(&self.mic);
         let was = mic.clone();
         change(&mut mic);
@@ -335,7 +379,9 @@ impl Member {
             }
             drop(mic);
             self.kit.changed();
+            return true;
         }
+        false
     }
 
     /// The kernel and the gain for a new rate; what was on its way is out of date. Not on the
@@ -354,6 +400,7 @@ impl Member {
 
     pub fn set_name(&self, name: &str) {
         name.clone_into(&mut lock(&self.name));
+        self.look_up_project();
         self.kit.changed();
     }
 
@@ -361,6 +408,21 @@ impl Member {
     pub fn set_host(&self, items: Option<Arc<dyn Items>>, on_main: Option<OnMain>) {
         *lock(&self.items) = items;
         *lock(&self.on_main) = on_main;
+        self.look_up_project();
+    }
+
+    /// (Off the main thread, or while the host does not know: what was known stays.)
+    fn look_up_project(&self) {
+        if let Some(p) = self.items().filter(|i| i.on_main()).map(|i| i.project()).filter(|p| *p != 0) {
+            self.project.store(p, Ordering::Release);
+        }
+    }
+
+    /// Whether the two are in one project, as far as the host says. (Every open project's
+    /// instances are in one list.)
+    fn is_with(&self, other: &Self) -> bool {
+        let (a, b) = (self.project.load(Ordering::Acquire), other.project.load(Ordering::Acquire));
+        a == b || a == 0 || b == 0
     }
 
     /// The instance goes. (An open editor holds its mics, so the list alone would not notice.)
@@ -401,7 +463,8 @@ impl Member {
 
     pub fn load(&self, json: &str) {
         let mic = serde_json::from_str::<Mic>(json).unwrap_or_default().checked();
-        self.set(|m| *m = mic);
+        // (The project's own words: nothing new to save.)
+        self.put(|m| *m = mic);
     }
 }
 
@@ -487,7 +550,7 @@ impl Kit {
 
     /// `me` and every other mic, with what each is: the reference first, then drum by drum.
     pub fn mics(&self, me: &Arc<Member>) -> Vec<(Arc<Member>, Is)> {
-        let mut all: Vec<Arc<Member>> = std::iter::once(me.clone()).chain(self.members.others(me).into_iter().map(|(_, m)| m).filter(|m| !m.is_gone())).collect();
+        let mut all: Vec<Arc<Member>> = std::iter::once(me.clone()).chain(self.members.others(me).into_iter().map(|(_, m)| m).filter(|m| !m.is_gone() && m.is_with(me))).collect();
         // (By name, then by number: the order must not depend on who asks.)
         all.sort_by_cached_key(|m| (m.name(), self.members.number(m)));
         let is = resolve(&all.iter().map(|m| (m.mic().role, m.name())).collect::<Vec<_>>());
@@ -515,9 +578,17 @@ impl Kit {
         let step = {
             let mut u = lock(&self.undo);
             let (from, to) = { let (a, b) = &mut *u; if redo { (b, a) } else { (a, b) } };
-            let Some(step) = from.pop() else { return };
-            to.push(now);
-            step
+            loop {
+                // (Another project's steps wait for it.)
+                let here = |s: &Step| s.iter().any(|(m, _)| m.upgrade().is_some_and(|m| m.is_with(me)));
+                let Some(k) = from.iter().rposition(here) else { return };
+                let step = from.remove(k);
+                // (A click that changed nothing is no step.)
+                if step.iter().any(|(m, mic)| m.upgrade().is_some_and(|m| m.mic() != *mic)) {
+                    to.push(now);
+                    break step;
+                }
+            }
         };
         for (m, mic) in step {
             if let Some(m) = m.upgrade() {
@@ -554,13 +625,21 @@ impl Kit {
         let on_main = lock(&me.on_main).clone().filter(|_| mics.iter().all(|(m, is)| *is == Is::Leave || lock(&m.items).is_some()));
         *lock(&self.progress) = Progress { stage: if on_main.is_some() { Stage::Reading } else { Stage::Waiting }, of: closes, ..Progress::default() };
         let mics: Vec<(Weak<Member>, Is)> = mics.into_iter().map(|(m, is)| (Arc::downgrade(&m), is)).collect();
-        if mite_core::background::spawn("mite-kit", { let stop = stop.clone(); move || self.run(mics, on_main, &stop) }) {
+        if mite_core::background::spawn("mite-kit", { let stop = stop.clone(); move || self.run_to_its_end(mics, on_main, &stop) }) {
             *run = Some(stop);
         } else {
             *lock(&self.progress) = Progress::default();
         }
         drop(run);
         self.changed();
+    }
+
+    /// (A run that breaks must not leave ALIGN lit for good.)
+    fn run_to_its_end(&'static self, mics: Vec<(Weak<Member>, Is)>, on_main: Option<OnMain>, stop: &AtomicBool) {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.run(mics, on_main, stop))).is_err() {
+            *lock(&self.run) = None;
+            self.say(Progress { said: "Something went wrong here: press Align again", ..Progress::default() });
+        }
     }
 
     /// The worker of one run.
@@ -615,7 +694,8 @@ impl Kit {
         let asked: Vec<&(Weak<Member>, Is)> = mics.iter().filter(|(_, is)| *is != Is::Leave).collect();
         let mut rates: Vec<u32> = Vec::new();
         for (m, _) in &asked {
-            rates.extend(ask(on_main, stop, m, |i| Some(i.file_rate()))?.filter(|r| FILE_RATES.contains(r)));
+            let plays_at = m.upgrade().map_or(0, |m| m.rate.load() as u32);
+            rates.extend(ask(on_main, stop, m, move |i| { i.plays_at(plays_at); Some(i.file_rate()) })?.filter(|r| FILE_RATES.contains(r)));
         }
         // What most of them are at.
         let many = |r: u32| rates.iter().filter(|x| **x == r).count();
@@ -741,12 +821,23 @@ impl Kit {
         if open == 0 { "Every mic is in its place" } else if whole_song { "Not every mic is sure: the amber ones are for you to take or leave" } else { "Not every mic is sure: play a part where each drum is struck often" }
     }
 
-    /// Every drum's mics get its hits.
+    /// Every drum's mics get its hits, and one cut: the first's that has one. (One Mite Kit may
+    /// have come to a drum already cut.)
     fn cut_drums(&self, struck: &Struck<'_>) {
+        let drums = struck.heard.iter().filter_map(|h| h.2).max().map_or(0, |d| d + 1);
+        let cuts: Vec<Option<Cut>> = (0..drums).map(|d| {
+            let its: Vec<Cut> = struck.heard.iter().filter(|h| h.2 == Some(d)).filter_map(|h| h.0.member.upgrade()).map(|m| m.mic().cut).collect();
+            its.iter().find(|c| c.ready()).or(its.first()).cloned()
+        }).collect();
         for (t, x, drum) in &struck.heard {
             let (Some(m), Some(drum)) = (t.member.upgrade(), drum) else { continue };
             m.set_picture(Arc::new(Picture::new(x, struck.from, struck.rate)));
-            m.set(|mic| mic.cut.found(&struck.found, x, *drum, t.is.is_tom(), struck.from, struck.rate));
+            m.set(|mic| {
+                if let Some(cut) = &cuts[*drum] {
+                    mic.cut.clone_from(cut);
+                }
+                mic.cut.found(&struck.found, x, *drum, t.is.is_tom(), struck.from, struck.rate);
+            });
         }
         self.changed();
     }
@@ -838,7 +929,8 @@ fn work_out(takes: &[Take]) -> Vec<Option<align::Placement>> {
             Is::Reference => align::Role::Reference,
             Is::Leave => align::Role::Stay,
             Is::Close(d) => {
-                let k = drums.iter().position(|x| x == d).unwrap_or_else(|| {
+                // (Two of "Other" are two sources.)
+                let k = drums.iter().position(|x| x == d && t.is.is_drum()).unwrap_or_else(|| {
                     drums.push(d);
                     drums.len() - 1
                 });

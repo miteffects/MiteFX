@@ -100,6 +100,11 @@ impl Cut {
         self.to > self.from && !self.hits.is_empty()
     }
 
+    /// The mic is on another drum now, or on none: what was found is not its own. The dials stay.
+    pub fn forget(&mut self) {
+        *self = Self { on: true, keep: self.keep, length: self.length, dips: self.dips, bleed: self.bleed, ..Self::default() };
+    }
+
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }
@@ -120,8 +125,13 @@ impl Cut {
     /// Takes what was heard on `x` (a mic on `drum`), which starts `from` samples into the song;
     /// what the user said of a hit stays, and so do the dials. `rare`: a tom.
     pub fn found(&mut self, heard: &Heard, x: &[f32], drum: usize, rare: bool, from: i64, rate: f32) {
-        if !rare && self.is_default() {
-            (self.on, self.bleed) = (false, OFTEN_DB);
+        // (Found for the first time: until then its switch does nothing, so nobody asked yet. A dial
+        // may have been turned.)
+        if !rare && self.to <= self.from {
+            self.on = false;
+            if self.bleed <= SILENT_DB {
+                self.bleed = OFTEN_DB;
+            }
         }
         let song = |n: usize| round((from + n as i64) as f64 / f64::from(rate), 1e5);
         let mut open = Vec::new();
