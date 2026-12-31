@@ -9,12 +9,9 @@
 //! thread swaps them in with a crossfade and hands the old ones back to be freed there. Switching
 //! it moves the latency: behind the dip, as the lookahead and the clip stage.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::thread::JoinHandle;
-use std::time::Duration;
 
-use mite_core::{request_line, Handover, HistoryTap, RequestReader, RequestWriter, SpectrumTap};
+use mite_core::{request_line, Bell, Handover, HistoryTap, RequestReader, RequestWriter, SpectrumTap, Worker};
 use mite_dsp::auto_gain::{AutoGain, AutoLink};
 use mite_dsp::conv::{Convolver, KernelLayout, KernelSet};
 use mite_dsp::output::{balance, DryDelay};
@@ -101,13 +98,10 @@ fn design_split(req: &SplitRequest) -> SplitKernels {
     SplitKernels { request: *req, sets: std::array::from_fn(|b| Some(Box::new(KernelSet::new(req.block, KernelLayout::Shared, std::slice::from_ref(&kernels[b]), req.len / 2)))) }
 }
 
-/// The designer thread: designs for the latest request, hands it over, frees what came back.
-fn run_designer(mut requests: RequestReader<SplitRequest>, kernels: Arc<Handover<SplitKernels>>, stop: Arc<AtomicBool>) {
-    while !stop.load(Ordering::Relaxed) {
-        requests.serve(|req| kernels.send(Box::new(design_split(req))));
-        kernels.collect();
-        std::thread::sleep(Duration::from_millis(2));
-    }
+/// The designer's turn: designs for the latest request, hands it over, frees what came back.
+fn design_turn(requests: &mut RequestReader<SplitRequest>, kernels: &Handover<SplitKernels>) {
+    requests.serve(|req| kernels.send(Box::new(design_split(req))));
+    kernels.collect();
 }
 
 /// Where a switch that moves the latency stands.
@@ -200,17 +194,7 @@ pub struct ShapeEngine {
     last_request: Option<SplitRequest>,
     installed: Option<SplitRequest>,
     spare: Option<Box<SplitKernels>>,
-    stop: Arc<AtomicBool>,
-    designer: Option<JoinHandle<()>>,
-}
-
-impl Drop for ShapeEngine {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        if let Some(t) = self.designer.take() {
-            let _ = t.join();
-        }
-    }
+    designer: Worker,
 }
 
 impl ShapeEngine {
@@ -220,18 +204,18 @@ impl ShapeEngine {
         if let Some(a) = &mut self.auto_link {
             a.set_offline(offline);
         }
-        self.requests.set_offline(offline && self.designer.is_some());
+        self.requests.set_offline(offline && self.designer.runs());
     }
 
     /// Allocates and starts the kernel designer; call off the audio thread.
     pub fn new(sample_rate: f32, s: &ShapeSettings) -> Self {
-        let kernels = Arc::new(Handover::new());
-        let stop = Arc::new(AtomicBool::new(false));
-        let (requests, reader) = request_line(SplitRequest::new(s.crossovers, sample_rate));
-        let designer = {
-            let (kernels, stop) = (kernels.clone(), stop.clone());
-            std::thread::Builder::new().name("mite-shape-split".into()).spawn(move || run_designer(reader, kernels, stop)).ok()
-        };
+        let bell = Bell::new();
+        let kernels = Arc::new(Handover::calling(&bell));
+        let (requests, mut reader) = request_line(SplitRequest::new(s.crossovers, sample_rate), &bell);
+        let designer = Worker::start("mite-shape-split", &bell, {
+            let kernels = kernels.clone();
+            move || move || design_turn(&mut reader, &kernels)
+        });
         let mut e = Self {
             auto_link: None,
             auto: LinearSmoother::new_s_curve(1.0),
@@ -268,7 +252,6 @@ impl ShapeEngine {
             last_request: None,
             installed: None,
             spare: None,
-            stop,
             designer,
         };
         e.prepare(sample_rate, s, &Output::default());

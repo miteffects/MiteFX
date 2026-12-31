@@ -16,6 +16,8 @@ use std::sync::atomic::{AtomicPtr, AtomicU64, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 use std::sync::Arc;
 
+use crate::worker::Bell;
+
 /// Slots for values the audio thread has retired and the worker has not freed yet.
 const RETIRE_SLOTS: usize = 8;
 
@@ -27,6 +29,8 @@ const RETIRE_SLOTS: usize = 8;
 pub struct Handover<T> {
     next: AtomicPtr<T>,
     retired: [AtomicPtr<T>; RETIRE_SLOTS],
+    /// Rung when a value comes back.
+    bell: Option<Bell>,
 }
 
 // SAFETY: values move between threads only as owned boxes through atomic pointer swaps; each
@@ -42,7 +46,14 @@ impl<T> Default for Handover<T> {
 
 impl<T> Handover<T> {
     pub fn new() -> Self {
-        Self { next: AtomicPtr::new(ptr::null_mut()), retired: std::array::from_fn(|_| AtomicPtr::new(ptr::null_mut())) }
+        Self { next: AtomicPtr::new(ptr::null_mut()), retired: std::array::from_fn(|_| AtomicPtr::new(ptr::null_mut())), bell: None }
+    }
+
+    /// One whose [`retire`](Self::retire) calls the worker, which sleeps otherwise.
+    pub fn calling(bell: &Bell) -> Self {
+        let mut h = Self::new();
+        h.bell = Some(bell.clone());
+        h
     }
 
     /// Worker: offers `value`, replacing (and freeing) one the audio thread has not taken yet.
@@ -81,6 +92,9 @@ impl<T> Handover<T> {
         let p = Box::into_raw(value);
         for slot in &self.retired {
             if slot.compare_exchange(ptr::null_mut(), p, Ordering::AcqRel, Ordering::Relaxed).is_ok() {
+                if let Some(b) = &self.bell {
+                    b.ring();
+                }
                 return Ok(());
             }
         }
@@ -161,6 +175,7 @@ pub struct RequestWriter<T> {
     seq: u64,
     done: Arc<AtomicU64>,
     offline: bool,
+    bell: Bell,
 }
 
 /// The worker's half of a [`request_line`].
@@ -172,11 +187,11 @@ pub struct RequestReader<T> {
 /// How long an offline [`RequestWriter::write`] waits at most (a worker that never started).
 const OFFLINE_WAIT: Duration = Duration::from_secs(10);
 
-/// Numbered design requests, audio thread → worker. Allocates here only.
-pub fn request_line<T: Copy + Send>(initial: T) -> (RequestWriter<T>, RequestReader<T>) {
+/// Numbered design requests, audio thread → the worker of `bell`. Allocates here only.
+pub fn request_line<T: Copy + Send>(initial: T, bell: &Bell) -> (RequestWriter<T>, RequestReader<T>) {
     let (w, r) = triple_buffer((0, initial));
     let done = Arc::new(AtomicU64::new(0));
-    (RequestWriter { line: w, seq: 0, done: done.clone(), offline: false }, RequestReader { line: r, done })
+    (RequestWriter { line: w, seq: 0, done: done.clone(), offline: false, bell: bell.clone() }, RequestReader { line: r, done })
 }
 
 impl<T: Copy> RequestWriter<T> {
@@ -191,6 +206,7 @@ impl<T: Copy> RequestWriter<T> {
     pub fn write(&mut self, value: T) {
         self.seq += 1;
         self.line.write((self.seq, value));
+        self.bell.ring();
         if self.offline {
             let start = Instant::now();
             while self.done.load(Ordering::Acquire) < self.seq && start.elapsed() < OFFLINE_WAIT {
@@ -237,7 +253,7 @@ mod tests {
     #[test]
     fn an_offline_request_returns_once_its_design_is_waiting() {
         let h = Arc::new(Handover::<u32>::new());
-        let (mut w, mut r) = request_line(0u32);
+        let (mut w, mut r) = request_line(0u32, &Bell::new());
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let worker = {
             let (h, stop) = (h.clone(), stop.clone());

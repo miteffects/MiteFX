@@ -20,12 +20,9 @@
 //! latency, band solo, output gain and balance, then bypass (also latency-aligned). Blocks run
 //! in chunks of at most [`CHUNK`] samples.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::thread::JoinHandle;
-use std::time::Duration;
 
-use mite_core::{request_line, Handover, RequestReader, RequestWriter, SpectrumTap};
+use mite_core::{request_line, Bell, Handover, RequestReader, RequestWriter, SpectrumTap, Worker};
 use mite_dsp::auto_gain::{whole, AutoGain, AutoLink, Measured, Sample, PARTS};
 use mite_dsp::conv::{Convolver, KernelSet};
 use mite_dsp::eq::{BandProcessor, BandSettings, DetectSource, Placement};
@@ -197,22 +194,18 @@ fn design_correction(req: &CorrectionRequest) -> Correction {
         .partitioned(CORRECTION_BLOCK_48K * ratio)
 }
 
-/// The kernel-design thread: designs whatever was requested last (convolution kernels and the
+/// The kernel designer's turn: designs whatever was requested last (convolution kernels and the
 /// Zero Latency correction), hands it over, and frees what the audio thread retired.
-fn run_designer(
-    mut requests: RequestReader<DesignRequest>,
-    kernels: Arc<Handover<KernelSet>>,
-    mut corrections_in: RequestReader<CorrectionRequest>,
-    corrections: Arc<Handover<Correction>>,
-    stop: Arc<AtomicBool>,
+fn design_turn(
+    requests: &mut RequestReader<DesignRequest>,
+    kernels: &Handover<KernelSet>,
+    corrections_in: &mut RequestReader<CorrectionRequest>,
+    corrections: &Handover<Correction>,
 ) {
-    while !stop.load(Ordering::Relaxed) {
-        requests.serve(|req| kernels.send(Box::new(design_kernel(req))));
-        corrections_in.serve(|req| corrections.send(Box::new(design_correction(req))));
-        kernels.collect();
-        corrections.collect();
-        std::thread::sleep(Duration::from_millis(2));
-    }
+    requests.serve(|req| kernels.send(Box::new(design_kernel(req))));
+    corrections_in.serve(|req| corrections.send(Box::new(design_correction(req))));
+    kernels.collect();
+    corrections.collect();
 }
 
 /// Where a mode or resolution change is.
@@ -290,8 +283,7 @@ pub struct EqEngine {
     last_request: Option<DesignRequest>,
     /// Kernels the handover had no room to take back yet (retried every block).
     pending: [Option<Box<KernelSet>>; 4],
-    stop: Arc<AtomicBool>,
-    designer: Option<JoinHandle<()>>,
+    designer: Worker,
     /// The spectral stage.
     stft: Stft,
     spectral: SpectralBands,
@@ -340,19 +332,16 @@ impl EqEngine {
     /// Allocates and starts the kernel-design thread; call off the audio thread.
     pub fn new(sample_rate: f32, settings: &[BandSettings; BANDS], out_db: f32) -> Self {
         let sr = f64::from(sample_rate);
-        let kernels = Arc::new(Handover::new());
-        let stop = Arc::new(AtomicBool::new(false));
+        let bell = Bell::new();
+        let kernels = Arc::new(Handover::calling(&bell));
         let initial = DesignRequest { mode: PhaseMode::LinearPhase, bands: *settings, sample_rate: sr, len: kernel_len(2, sr), block: LP_BLOCK_48K };
-        let (requests, reader) = request_line(initial);
-        let corrections = Arc::new(Handover::new());
-        let (correction_requests, correction_reader) = request_line(CorrectionRequest { bands: *settings, sample_rate: sr, mono: false });
-        let designer = {
-            let (kernels, corrections, stop) = (kernels.clone(), corrections.clone(), stop.clone());
-            std::thread::Builder::new()
-                .name("mite-eq-kernels".into())
-                .spawn(move || run_designer(reader, kernels, correction_reader, corrections, stop))
-                .ok()
-        };
+        let (requests, mut reader) = request_line(initial, &bell);
+        let corrections = Arc::new(Handover::calling(&bell));
+        let (correction_requests, mut correction_reader) = request_line(CorrectionRequest { bands: *settings, sample_rate: sr, mono: false }, &bell);
+        let designer = Worker::start("mite-eq-kernels", &bell, {
+            let (kernels, corrections) = (kernels.clone(), corrections.clone());
+            move || move || design_turn(&mut reader, &kernels, &mut correction_reader, &corrections)
+        });
         let mut engine = Self {
             bands: (0..BANDS).map(|_| BandProcessor::new(sr, FREQ.smoothing_ms)).collect(),
             out_gain: LinearSmoother::new(1.0),
@@ -368,7 +357,6 @@ impl EqEngine {
             requests,
             last_request: None,
             pending: Default::default(),
-            stop,
             designer,
             stft: Stft::new(16),
             spectral: SpectralBands::new(BANDS, 16, sr),
@@ -422,7 +410,7 @@ impl EqEngine {
         if let Some(a) = &mut self.auto_link {
             a.set_offline(offline);
         }
-        let offline = offline && self.designer.is_some();
+        let offline = offline && self.designer.runs();
         self.requests.set_offline(offline);
         self.correction_requests.set_offline(offline);
     }
@@ -1091,15 +1079,6 @@ fn monotone_at(v: impl Fn(usize) -> f64, lo: usize, hi: usize, pos: f64) -> f64 
     (2.0 * t3 - 3.0 * t2 + 1.0) * p0 + (t3 - 2.0 * t2 + t) * m0 + (-2.0 * t3 + 3.0 * t2) * p1 + (t3 - t2) * m1
 }
 
-impl Drop for EqEngine {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        if let Some(t) = self.designer.take() {
-            let _ = t.join();
-        }
-    }
-}
-
 fn push_mono(tap: &SpectrumTap, channels: &[&mut [f32]]) {
     match channels {
         [l, r, ..] => tap.push(l.iter().zip(r.iter()).map(|(a, b)| 0.5 * (a + b))),
@@ -1111,6 +1090,7 @@ fn push_mono(tap: &SpectrumTap, channels: &[&mut [f32]]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
     use mite_dsp::eq::BandType;
     use std::f64::consts::PI;
 

@@ -1,6 +1,6 @@
 //! What an installed CLAP plugin costs with a saved state: loading, memory and threads per instance,
 //! the audio thread's time (mean, 99th percentile, worst block), in silence, and what its own
-//! threads burn while nothing happens. One process per plugin and state, so memory is its own.
+//! threads burn while nothing happens (and how often they wake). One process per plugin and state, so memory is its own.
 //!
 //! `cargo run --profile fasttest -p mite-plugin --example cost_probe -- <fs> <block> <bundle.clap> <clap id> [state.json]`
 
@@ -15,6 +15,13 @@ fn usage() -> (f64, usize, f64) {
     let threads = std::fs::read_dir("/proc/self/task").map_or(0, Iterator::count);
     let sched: f64 = std::fs::read_dir("/proc/self/task").into_iter().flatten().flatten().filter_map(|t| read(&format!("{}/schedstat", t.path().display())).split_whitespace().next()?.parse::<f64>().ok()).sum();
     (kb / 1024.0, threads, sched / 1e9)
+}
+
+/// How often this process's threads have gone to sleep so far, but for this one.
+fn naps() -> u64 {
+    let me = std::process::id().to_string();
+    let of = |t: std::fs::DirEntry| -> Option<u64> { std::fs::read_to_string(t.path().join("status")).ok()?.lines().find_map(|l| l.strip_prefix("voluntary_ctxt_switches:"))?.trim().parse().ok() };
+    std::fs::read_dir("/proc/self/task").into_iter().flatten().flatten().filter(|t| t.file_name().to_string_lossy() != me).filter_map(of).sum()
 }
 
 fn main() {
@@ -76,11 +83,13 @@ fn main() {
     let more: Vec<ClapInstance> = (0..4).map(|_| { let mut q = make(); run(&mut q, 1.0, false); q }).collect();
     std::thread::sleep(Duration::from_millis(500));
     let (m5, th5, c0) = usage();
+    let n0 = naps();
     std::thread::sleep(Duration::from_secs(2));
+    let wakes = (naps() - n0) as f64 / 2.0 / 5.0;
     let idle = (usage().2 - c0) / 2.0 / 5.0 * 100.0;
     drop(more);
     std::thread::sleep(Duration::from_millis(500));
     let (_, th_after, _) = usage();
     let name = args.get(4).map_or("default".into(), |s| std::path::Path::new(s).file_stem().unwrap_or_default().to_string_lossy().into_owned());
-    println!("{:26} {load:6.1} {create:7.1} | {:6.1} {:6.1} {:3} {:3} {:3} | {avg:6.2} {:6.2} {:6.2} {:6.2} | {idle:6.3}", format!("{} {name}", so.file_stem().unwrap_or_default().to_string_lossy()), m1 - m0, (m5 - m1) / 4.0, th1 - th0, th5 - th0, th_after - th0, play[play.len() * 99 / 100], play[play.len() - 1], mean(&quiet));
+    println!("{:26} {load:6.1} {create:7.1} | {:6.1} {:6.1} {:3} {:3} {:3} | {avg:6.2} {:6.2} {:6.2} {:6.2} | {idle:6.3} {wakes:5.0}/s", format!("{} {name}", so.file_stem().unwrap_or_default().to_string_lossy()), m1 - m0, (m5 - m1) / 4.0, th1 - th0, th5 - th0, th_after - th0, play[play.len() * 99 / 100], play[play.len() - 1], mean(&quiet));
 }

@@ -14,11 +14,13 @@ pub mod registry;
 pub mod snapshots;
 pub mod telemetry;
 pub mod undo;
+pub mod worker;
 
 pub use param::{manifest, BoolSpec, ChoiceSpec, DialCurve, ParamDisplay, ParamScale, ParamSpec};
 pub use param_id::ParamId;
 pub use registry::Registry;
 pub use undo::History;
+pub use worker::{Bell, Worker};
 pub use handover::{request_line, triple_buffer, Handover, RequestReader, RequestWriter, TripleReader, TripleWriter};
 pub use telemetry::{HistoryTap, SpectrumTap};
 pub use telemetry::{AtomicF32, StereoMeter};

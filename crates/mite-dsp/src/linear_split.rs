@@ -6,12 +6,9 @@
 //! The owner switches into it behind a mute: [`LinearSplit::install`] until it says yes, then
 //! [`LinearSplit::update`] and [`LinearSplit::process`] per stretch.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::thread::JoinHandle;
-use std::time::Duration;
 
-use mite_core::{request_line, Handover, RequestReader, RequestWriter};
+use mite_core::{request_line, Bell, Handover, RequestWriter, Worker};
 
 use crate::conv::{Convolver, KernelLayout, KernelSet};
 use crate::crossover::{linear_phase_kernels, Layout};
@@ -58,14 +55,6 @@ fn design<const B: usize>(r: &Request) -> Kernels<B> {
     Kernels { request: *r, sets: std::array::from_fn(|b| Some(Box::new(KernelSet::new(r.block, KernelLayout::Shared, std::slice::from_ref(&kernels[b]), r.len / 2)))) }
 }
 
-fn work<const B: usize>(mut requests: RequestReader<Request>, kernels: &Handover<Kernels<B>>, stop: &AtomicBool) {
-    while !stop.load(Ordering::Relaxed) {
-        requests.serve(|r| kernels.send(Box::new(design(r))));
-        kernels.collect();
-        std::thread::sleep(Duration::from_millis(2));
-    }
-}
-
 pub struct LinearSplit<const B: usize> {
     sample_rate: f32,
     convs: Vec<Convolver>,
@@ -77,31 +66,24 @@ pub struct LinearSplit<const B: usize> {
     installed: Option<Request>,
     /// A set whose old kernels are still fading out.
     spare: Option<Box<Kernels<B>>>,
-    stop: Arc<AtomicBool>,
-    designer: Option<JoinHandle<()>>,
-}
-
-impl<const B: usize> Drop for LinearSplit<B> {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        if let Some(t) = self.designer.take() {
-            let _ = t.join();
-        }
-    }
+    designer: Worker,
 }
 
 impl<const B: usize> LinearSplit<B> {
     /// Allocates and starts the designer, called `name`; call [`Self::prepare`] before use.
     pub fn new(name: &str) -> Self {
         assert!(B >= 1 && B <= MAX + 1);
-        let kernels = Arc::new(Handover::new());
-        let stop = Arc::new(AtomicBool::new(false));
-        let (requests, reader) = request_line(Self::request(&[None; MAX][..B - 1], 48_000.0));
-        let designer = {
-            let (kernels, stop) = (kernels.clone(), stop.clone());
-            std::thread::Builder::new().name(name.into()).spawn(move || work(reader, &kernels, &stop)).ok()
-        };
-        Self { sample_rate: 48_000.0, convs: Vec::new(), bands: Vec::new(), kernels, requests, asked: None, installed: None, spare: None, stop, designer }
+        let bell = Bell::new();
+        let kernels = Arc::new(Handover::calling(&bell));
+        let (requests, mut reader) = request_line(Self::request(&[None; MAX][..B - 1], 48_000.0), &bell);
+        let designer = Worker::start(name, &bell, {
+            let kernels = kernels.clone();
+            move || move || {
+                reader.serve(|r| kernels.send(Box::new(design(r))));
+                kernels.collect();
+            }
+        });
+        Self { sample_rate: 48_000.0, convs: Vec::new(), bands: Vec::new(), kernels, requests, asked: None, installed: None, spare: None, designer }
     }
 
     fn request(crossovers: &[Option<f32>], sample_rate: f32) -> Request {
@@ -131,7 +113,7 @@ impl<const B: usize> LinearSplit<B> {
 
     /// Whether the host renders offline (then a move of a crossover waits for its kernels).
     pub fn set_offline(&mut self, offline: bool) {
-        self.requests.set_offline(offline && self.designer.is_some());
+        self.requests.set_offline(offline && self.designer.runs());
     }
 
     /// Clears the sound, not the kernels.

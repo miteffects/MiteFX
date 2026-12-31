@@ -22,10 +22,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use mite_core::{request_line, triple_buffer, AtomicF32, RequestReader, RequestWriter, TripleReader, TripleWriter};
+use mite_core::{request_line, triple_buffer, AtomicF32, Bell, RequestReader, RequestWriter, TripleReader, TripleWriter, Worker};
 use crate::loudness::KWeighting;
 
 /// The sound is kept and judged in pieces this long, ms.
@@ -412,6 +411,8 @@ fn from_text(text: &str) -> Option<Vec<u8>> {
 /// What the parameters (the state), the editor, the engine and its worker share.
 pub struct AutoGain {
     ring: Mutex<Option<Arc<Ring>>>,
+    /// Calls the worker, once there is one.
+    bell: Mutex<Option<Bell>>,
     sample: Mutex<Option<Arc<Sample>>>,
     /// Counts a control's moves, and samples replaced from outside (a state loaded).
     touches: AtomicU32,
@@ -422,7 +423,7 @@ pub struct AutoGain {
 
 impl Default for AutoGain {
     fn default() -> Self {
-        Self { ring: Mutex::new(None), sample: Mutex::new(None), touches: AtomicU32::new(0), loads: AtomicU32::new(0), offsets_db: std::array::from_fn(|_| AtomicF32::new(0.0)) }
+        Self { ring: Mutex::new(None), bell: Mutex::new(None), sample: Mutex::new(None), touches: AtomicU32::new(0), loads: AtomicU32::new(0), offsets_db: std::array::from_fn(|_| AtomicF32::new(0.0)) }
     }
 }
 
@@ -434,6 +435,13 @@ impl AutoGain {
     /// The editor moved a control that changes the loudness.
     pub fn touch(&self) {
         self.touches.fetch_add(1, Ordering::Release);
+        self.call();
+    }
+
+    fn call(&self) {
+        if let Some(b) = &*lock(&self.bell) {
+            b.ring();
+        }
     }
 
     pub fn touches(&self) -> u32 {
@@ -481,6 +489,7 @@ impl AutoGain {
         *lock(&self.sample) = sample;
         self.set_offsets(db);
         self.loads.fetch_add(1, Ordering::Release);
+        self.call();
     }
 }
 
@@ -501,22 +510,22 @@ pub struct AutoLink<S: Measured> {
     untouched: usize,
     waited: usize,
     late: bool,
-    stop: Arc<AtomicBool>,
-    worker: Option<JoinHandle<()>>,
+    worker: Worker,
 }
 
 impl<S: Measured> AutoLink<S> {
     /// Allocates and starts the worker. `s`: any settings, until the first block brings its own.
     pub fn new(shared: Arc<AutoGain>, rate: f32, s: &S) -> Self {
-        let (requests, reader) = request_line(*s);
+        let bell = Bell::new();
+        let (requests, reader) = request_line(*s, &bell);
         let (answer, answers) = triple_buffer(*s);
-        let stop = Arc::new(AtomicBool::new(false));
-        let worker = {
-            let (shared, stop) = (shared.clone(), stop.clone());
-            std::thread::Builder::new().name("mite-auto-gain".into()).spawn(move || work(&shared, reader, answer, &stop)).ok()
-        };
+        *lock(&shared.bell) = Some(bell.clone());
+        let worker = Worker::start("mite-auto-gain", &bell, {
+            let shared = shared.clone();
+            move || work(shared, reader, answer)
+        });
         let touches = shared.touches();
-        let mut link = Self { shared, recorder: Recorder::new(Arc::new(Ring::new(rate))), requests, asked: None, answers, answered: None, offline: false, touches, untouched: usize::MAX / 2, waited: 0, late: false, stop, worker };
+        let mut link = Self { shared, recorder: Recorder::new(Arc::new(Ring::new(rate))), requests, asked: None, answers, answered: None, offline: false, touches, untouched: usize::MAX / 2, waited: 0, late: false, worker };
         link.prepare(rate);
         link
     }
@@ -532,7 +541,7 @@ impl<S: Measured> AutoLink<S> {
     /// Offline, a change of settings waits for its makeup (a render is the same every time).
     pub fn set_offline(&mut self, offline: bool) {
         self.offline = offline;
-        self.requests.set_offline(offline && self.worker.is_some());
+        self.requests.set_offline(offline && self.worker.runs());
     }
 
     /// One block's input and settings. Lock- and allocation-free.
@@ -577,15 +586,6 @@ impl<S: Measured> AutoLink<S> {
     }
 }
 
-impl<S: Measured> Drop for AutoLink<S> {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        if let Some(w) = self.worker.take() {
-            let _ = w.join();
-        }
-    }
-}
-
 /// The excerpt's answers: at once, near enough until the whole sample's.
 #[derive(Default)]
 struct Quick {
@@ -614,13 +614,14 @@ impl Quick {
     }
 }
 
-fn work<S: Measured>(shared: &AutoGain, mut requests: RequestReader<S>, mut answered: TripleWriter<S>, stop: &AtomicBool) {
+/// The worker: its state, and the turn it does each time it is called.
+fn work<S: Measured>(shared: Arc<AutoGain>, mut requests: RequestReader<S>, mut answered: TripleWriter<S>) -> impl FnMut() {
     let mut settings: Option<S> = None;
     let (mut touches, mut loads) = (shared.touches.load(Ordering::Acquire), shared.loads.load(Ordering::Acquire));
     let mut moved: Option<Instant> = None;
     let mut quick = Quick::default();
     let watch: Rc<dyn Fn() -> bool> = Rc::new(requests.watch());
-    let mut answer = |s: &S, loads: u32| {
+    let mut answer = move |shared: &AutoGain, s: &S, loads: u32| {
         let Some(sample) = lock(&shared.sample).clone() else {
             if shared.loads.load(Ordering::Acquire) == loads {
                 shared.set_offsets([0.0; PARTS]);
@@ -651,7 +652,8 @@ fn work<S: Measured>(shared: &AutoGain, mut requests: RequestReader<S>, mut answ
             quick.learn(db);
         }
     };
-    while !stop.load(Ordering::Relaxed) {
+    move || {
+        let shared = &*shared;
         let mut again = false;
         let l = shared.loads.load(Ordering::Acquire);
         if l != loads {
@@ -672,13 +674,12 @@ fn work<S: Measured>(shared: &AutoGain, mut requests: RequestReader<S>, mut answ
         }
         requests.serve(|s| {
             settings = Some(*s);
-            answer(s, loads);
+            answer(shared, s, loads);
             again = false;
         });
         if let Some(s) = settings.filter(|_| again) {
-            answer(&s, loads);
+            answer(shared, &s, loads);
         }
-        std::thread::sleep(Duration::from_millis(3));
     }
 }
 

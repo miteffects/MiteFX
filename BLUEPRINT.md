@@ -109,6 +109,7 @@ MiteFX/
 | Help strip, dropdown lists, icon buttons, glass panels, glow | `mite_ui::widgets::{Help, Dropdown}`, `mite_ui::paint::{icon_button, glass_panel, glow_stroke}` |
 | Footer: toggles (bypass is a power button: lit while the plugin works, amber and struck through while bypassed), dials with name and value, latency, dropdown buttons | `mite_ui::widgets::Footer`, `widgets::footer::draw_dropdown_button` |
 | Per-slice history telemetry (levels, GR) | `mite_core::HistoryTap` (Comp records one per 5 ms) |
+| A thread for heavy work that sleeps until called, and is joined with its owner (never one that polls) | `mite_core::{Worker, Bell}` with `request_line` and `Handover::calling` (2026-12-31) |
 | Sleeping in silence (an effect calls `asleep` before a block and `heard` after it; `docs/design/performance-plan.md`) | `mite_plugin::rest::Rest` (15 effects, 2026-12-31) |
 | Drawing that history: columns, grid, level lanes, GR from the top | `mite_ui::widgets::history` (`HistoryLane`; Comp and Limit, 2026-11-03) |
 | Loudness (BS.1770-4 / R128: M, S, I, LRA) and true peak | `mite_dsp::loudness` (Limit, 2026-11-03) |
