@@ -11,6 +11,7 @@ pub mod gates;
 pub mod matrix;
 mod params;
 pub mod reaper;
+pub mod rest;
 pub mod state;
 pub mod testing;
 

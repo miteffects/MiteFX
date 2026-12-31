@@ -67,6 +67,8 @@ pub struct MiteDeEss {
     shared: Arc<DeEssShared>,
     /// The latency last reported to the host, samples.
     reported_latency: u32,
+    /// Sleeps when nothing comes in or goes out.
+    rest: mite_plugin::rest::Rest,
 }
 
 impl Default for MiteDeEss {
@@ -74,7 +76,8 @@ impl Default for MiteDeEss {
         let params = Arc::new(DeEssParams::default());
         let engine = DeEssEngine::new(48_000.0, &params.settings(), params.out_gain.value());
         let shared = Arc::new(DeEssShared::with_stores(params.snapshots.clone(), params.preset.clone(), params.gr_range.clone()));
-        Self { params, engine, shared, reported_latency: 0 }
+        let rest = mite_plugin::rest::Rest::new(params.clone(), mite_plugin::rest::MEMORY_S);
+        Self { params, engine, shared, reported_latency: 0, rest }
     }
 }
 
@@ -110,6 +113,7 @@ impl Plugin for MiteDeEss {
     }
 
     fn initialize(&mut self, _layout: &AudioIOLayout, config: &BufferConfig, context: &mut impl InitContext<Self>) -> bool {
+        self.rest.prepare(config);
         self.engine.prepare(config.sample_rate, &self.params.settings(), self.params.out_gain.value());
         self.shared.sample_rate.store(config.sample_rate);
         self.reported_latency = self.engine.latency() as u32;
@@ -118,11 +122,18 @@ impl Plugin for MiteDeEss {
         true
     }
 
+    fn process_mode_changed(&mut self, mode: ProcessMode) {
+        self.rest.set_offline(mode == ProcessMode::Offline);
+    }
+
     fn reset(&mut self) {
         self.engine.reset(&self.params.settings(), self.params.out_gain.value());
     }
 
-    fn process(&mut self, buffer: &mut Buffer, _aux: &mut AuxiliaryBuffers, context: &mut impl ProcessContext<Self>) -> ProcessStatus {
+    fn process(&mut self, buffer: &mut Buffer, aux: &mut AuxiliaryBuffers, context: &mut impl ProcessContext<Self>) -> ProcessStatus {
+        if self.rest.asleep(buffer, aux) {
+            return ProcessStatus::Normal;
+        }
         let s = self.params.settings();
         self.engine.process(buffer.as_slice(), &s, self.params.out_gain.value(), &self.shared.history, Some([&self.shared.spectrum, &self.shared.output]), Some(&self.shared.gains));
         // Lookahead switched (behind a dip): tell the host.
@@ -132,6 +143,7 @@ impl Plugin for MiteDeEss {
             context.set_latency_samples(latency);
             self.shared.latency.store(latency as f32);
         }
+        self.rest.heard(buffer);
         ProcessStatus::Normal
     }
 }

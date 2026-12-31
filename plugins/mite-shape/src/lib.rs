@@ -67,6 +67,8 @@ pub struct MiteShape {
     shared: Arc<ShapeShared>,
     /// The latency last reported to the host, samples.
     reported_latency: u32,
+    /// Sleeps when nothing comes in or goes out.
+    rest: mite_plugin::rest::Rest,
 }
 
 impl MiteShape {
@@ -96,7 +98,8 @@ impl Default for MiteShape {
         shared.focus_mode = params.focus_mode.clone();
         shared.auto = params.auto.clone();
         let shared = Arc::new(shared);
-        Self { params, engine, shared, reported_latency: 0 }
+        let rest = mite_plugin::rest::Rest::new(params.clone(), mite_plugin::rest::MEMORY_S);
+        Self { params, engine, shared, reported_latency: 0, rest }
     }
 }
 
@@ -132,6 +135,7 @@ impl Plugin for MiteShape {
     }
 
     fn initialize(&mut self, _layout: &AudioIOLayout, config: &BufferConfig, context: &mut impl InitContext<Self>) -> bool {
+        self.rest.prepare(config);
         let settings = self.params.settings();
         // A render waits for every Linear Phase design (playback takes them as they come).
         self.engine.set_offline(config.process_mode != ProcessMode::Realtime);
@@ -144,6 +148,7 @@ impl Plugin for MiteShape {
     }
 
     fn process_mode_changed(&mut self, mode: ProcessMode) {
+        self.rest.set_offline(mode == ProcessMode::Offline);
         self.engine.set_offline(mode == ProcessMode::Offline);
     }
 
@@ -153,7 +158,10 @@ impl Plugin for MiteShape {
         self.engine.reset(&settings, &output);
     }
 
-    fn process(&mut self, buffer: &mut Buffer, _aux: &mut AuxiliaryBuffers, context: &mut impl ProcessContext<Self>) -> ProcessStatus {
+    fn process(&mut self, buffer: &mut Buffer, aux: &mut AuxiliaryBuffers, context: &mut impl ProcessContext<Self>) -> ProcessStatus {
+        if self.rest.asleep(buffer, aux) {
+            return ProcessStatus::Normal;
+        }
         let settings = self.params.settings();
         let output = self.output();
         self.engine.process(buffer.as_slice(), &settings, &output, &self.shared.history, Some([&self.shared.spectrum, &self.shared.post]));
@@ -164,6 +172,7 @@ impl Plugin for MiteShape {
             context.set_latency_samples(latency);
             self.shared.latency.store(latency as f32);
         }
+        self.rest.heard(buffer);
         ProcessStatus::Normal
     }
 }

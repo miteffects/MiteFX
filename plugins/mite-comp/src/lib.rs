@@ -17,6 +17,8 @@ pub struct MiteComp {
     shared: Arc<CompShared>,
     /// The latency last reported to the host, samples.
     reported_latency: u32,
+    /// Sleeps when nothing comes in or goes out.
+    rest: mite_plugin::rest::Rest,
 }
 
 impl MiteComp {
@@ -38,7 +40,8 @@ impl Default for MiteComp {
         shared.focus_mode = params.focus_mode.clone();
         shared.auto = params.auto.clone();
         let shared = Arc::new(shared);
-        Self { params, engine, shared, reported_latency: 0 }
+        let rest = mite_plugin::rest::Rest::new(params.clone(), mite_plugin::rest::MEMORY_S);
+        Self { params, engine, shared, reported_latency: 0, rest }
     }
 }
 
@@ -88,6 +91,7 @@ impl Plugin for MiteComp {
     }
 
     fn initialize(&mut self, _layout: &AudioIOLayout, config: &BufferConfig, context: &mut impl InitContext<Self>) -> bool {
+        self.rest.prepare(config);
         let settings = self.params.settings(None);
         self.engine.set_offline(config.process_mode != ProcessMode::Realtime);
         self.engine.prepare(config.sample_rate, &settings, &self.output());
@@ -99,6 +103,7 @@ impl Plugin for MiteComp {
     }
 
     fn process_mode_changed(&mut self, mode: ProcessMode) {
+        self.rest.set_offline(mode == ProcessMode::Offline);
         self.engine.set_offline(mode == ProcessMode::Offline);
     }
 
@@ -109,6 +114,9 @@ impl Plugin for MiteComp {
     }
 
     fn process(&mut self, buffer: &mut Buffer, aux: &mut AuxiliaryBuffers, context: &mut impl ProcessContext<Self>) -> ProcessStatus {
+        if self.rest.asleep(buffer, aux) {
+            return ProcessStatus::Normal;
+        }
         let settings = self.params.settings(self.shared.audition());
         let output = self.output();
         let mut key: [&[f32]; 2] = [&[], &[]];
@@ -128,6 +136,7 @@ impl Plugin for MiteComp {
             context.set_latency_samples(latency);
             self.shared.latency.store(latency as f32);
         }
+        self.rest.heard(buffer);
         ProcessStatus::Normal
     }
 }

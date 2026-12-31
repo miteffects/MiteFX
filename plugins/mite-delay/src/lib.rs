@@ -16,6 +16,8 @@ pub struct MiteDelay {
     engine: DelayEngine,
     matrix: mite_plugin::matrix::MatrixRunner,
     shared: Arc<DelayShared>,
+    /// Sleeps when nothing comes in or goes out.
+    rest: mite_plugin::rest::Rest,
 }
 
 impl Default for MiteDelay {
@@ -23,7 +25,8 @@ impl Default for MiteDelay {
         let params = Arc::new(DelayParams::default());
         let engine = DelayEngine::new(48_000.0, &params.settings(DEFAULT_TEMPO), &params.output());
         let shared = Arc::new(DelayShared::with_stores(params.snapshots.clone(), params.preset.clone()));
-        Self { params, engine, matrix: Default::default(), shared }
+        let rest = mite_plugin::rest::Rest::new(params.clone(), mite_plugin::rest::MEMORY_S);
+        Self { params, engine, matrix: Default::default(), shared, rest }
     }
 }
 
@@ -68,6 +71,7 @@ impl Plugin for MiteDelay {
     }
 
     fn initialize(&mut self, _layout: &AudioIOLayout, config: &BufferConfig, context: &mut impl InitContext<Self>) -> bool {
+        self.rest.prepare(config);
         self.engine.prepare(config.sample_rate, &self.params.settings(self.tempo()), &self.params.output());
         self.shared.sample_rate.store(config.sample_rate);
         self.matrix.prepare(config.sample_rate, config.max_buffer_size as usize);
@@ -75,12 +79,19 @@ impl Plugin for MiteDelay {
         true
     }
 
+    fn process_mode_changed(&mut self, mode: ProcessMode) {
+        self.rest.set_offline(mode == ProcessMode::Offline);
+    }
+
     fn reset(&mut self) {
         self.engine.reset(&self.params.settings(self.tempo()), &self.params.output());
         self.matrix.reset();
     }
 
-    fn process(&mut self, buffer: &mut Buffer, _aux: &mut AuxiliaryBuffers, context: &mut impl ProcessContext<Self>) -> ProcessStatus {
+    fn process(&mut self, buffer: &mut Buffer, aux: &mut AuxiliaryBuffers, context: &mut impl ProcessContext<Self>) -> ProcessStatus {
+        if self.rest.asleep(buffer, aux) {
+            return ProcessStatus::KeepAlive;
+        }
         let t = context.transport();
         let host_tempo = t.tempo.filter(|v| v.is_finite() && *v > 0.0);
         if let Some(bpm) = host_tempo {
@@ -94,6 +105,7 @@ impl Plugin for MiteDelay {
             let (settings, out) = if offsets.iter().any(|o| *o != 0.0) { params.modulated(tempo, offsets) } else { (params.settings(tempo), params.output()) };
             engine.process(sub, &settings, &out, &shared.history, Some([&shared.spectrum, &shared.wet]));
         });
+        self.rest.heard(buffer);
         // Echoes ring on after the input stops.
         ProcessStatus::KeepAlive
     }

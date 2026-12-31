@@ -20,6 +20,8 @@ pub struct MiteEq {
     shared: Arc<EqShared>,
     /// The latency last reported to the host, samples.
     reported_latency: u32,
+    /// Sleeps when nothing comes in or goes out.
+    rest: mite_plugin::rest::Rest,
 }
 
 impl MiteEq {
@@ -59,7 +61,8 @@ impl Default for MiteEq {
         shared.auto = params.auto.clone();
         let shared = Arc::new(shared);
         INSTANCES.register(&shared);
-        Self { params, engine, shared, reported_latency: 0 }
+        let rest = mite_plugin::rest::Rest::new(params.clone(), mite_plugin::rest::MEMORY_S);
+        Self { params, engine, shared, reported_latency: 0, rest }
     }
 }
 
@@ -115,6 +118,7 @@ impl Plugin for MiteEq {
     }
 
     fn initialize(&mut self, _layout: &AudioIOLayout, config: &BufferConfig, context: &mut impl InitContext<Self>) -> bool {
+        self.rest.prepare(config);
         let settings = self.settings();
         self.set_mode();
         self.engine.set_output(self.output());
@@ -130,6 +134,7 @@ impl Plugin for MiteEq {
     }
 
     fn process_mode_changed(&mut self, mode: ProcessMode) {
+        self.rest.set_offline(mode == ProcessMode::Offline);
         self.engine.set_offline(mode == ProcessMode::Offline);
     }
 
@@ -140,6 +145,9 @@ impl Plugin for MiteEq {
     }
 
     fn process(&mut self, buffer: &mut Buffer, aux: &mut AuxiliaryBuffers, context: &mut impl ProcessContext<Self>) -> ProcessStatus {
+        if self.rest.asleep(buffer, aux) {
+            return ProcessStatus::Normal;
+        }
         let settings = self.settings();
         self.set_mode();
         self.engine.set_output(self.output());
@@ -190,6 +198,7 @@ impl Plugin for MiteEq {
             context.set_latency_samples(latency);
             self.shared.latency.store(latency as f32);
         }
+        self.rest.heard(buffer);
         ProcessStatus::Normal
     }
 }

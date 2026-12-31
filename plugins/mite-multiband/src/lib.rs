@@ -56,6 +56,8 @@ pub struct MiteMultiband {
     engine: MbEngine,
     shared: Arc<MbShared>,
     reported_latency: u32,
+    /// Sleeps when nothing comes in or goes out.
+    rest: mite_plugin::rest::Rest,
 }
 
 impl Default for MiteMultiband {
@@ -66,7 +68,8 @@ impl Default for MiteMultiband {
         let mut shared = MbShared::with_stores(params.snapshots.clone(), params.preset.clone(), params.gr_range.clone());
         shared.auto = params.auto.clone();
         let shared = Arc::new(shared);
-        Self { params, engine, shared, reported_latency: 0 }
+        let rest = mite_plugin::rest::Rest::new(params.clone(), mite_plugin::rest::MEMORY_S);
+        Self { params, engine, shared, reported_latency: 0, rest }
     }
 }
 
@@ -115,6 +118,7 @@ impl Plugin for MiteMultiband {
     }
 
     fn initialize(&mut self, _layout: &AudioIOLayout, config: &BufferConfig, context: &mut impl InitContext<Self>) -> bool {
+        self.rest.prepare(config);
         self.engine.set_offline(config.process_mode != ProcessMode::Realtime);
         self.engine.prepare(config.sample_rate, &self.params.settings());
         self.shared.sample_rate.store(config.sample_rate);
@@ -125,6 +129,7 @@ impl Plugin for MiteMultiband {
     }
 
     fn process_mode_changed(&mut self, mode: ProcessMode) {
+        self.rest.set_offline(mode == ProcessMode::Offline);
         self.engine.set_offline(mode == ProcessMode::Offline);
     }
 
@@ -133,6 +138,9 @@ impl Plugin for MiteMultiband {
     }
 
     fn process(&mut self, buffer: &mut Buffer, aux: &mut AuxiliaryBuffers, context: &mut impl ProcessContext<Self>) -> ProcessStatus {
+        if self.rest.asleep(buffer, aux) {
+            return ProcessStatus::Normal;
+        }
         let settings = self.params.settings();
         let mut key: [&[f32]; 2] = [&[], &[]];
         let mut key_channels = 0;
@@ -150,6 +158,7 @@ impl Plugin for MiteMultiband {
             context.set_latency_samples(latency);
             self.shared.latency.store(latency as f32);
         }
+        self.rest.heard(buffer);
         ProcessStatus::Normal
     }
 }

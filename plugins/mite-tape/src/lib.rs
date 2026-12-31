@@ -87,6 +87,8 @@ pub struct MiteTape {
     params: Arc<TapeParams>,
     engine: TapeEngine,
     shared: Arc<TapeShared>,
+    /// Sleeps when nothing comes in or goes out.
+    rest: mite_plugin::rest::Rest,
 }
 
 impl Default for MiteTape {
@@ -97,7 +99,8 @@ impl Default for MiteTape {
         let mut shared = TapeShared::with_stores(params.snapshots.clone(), params.preset.clone());
         shared.auto = params.auto.clone();
         let shared = Arc::new(shared);
-        Self { params, engine, shared }
+        let rest = mite_plugin::rest::Rest::new(params.clone(), mite_plugin::rest::MEMORY_S);
+        Self { params, engine, shared, rest }
     }
 }
 
@@ -133,6 +136,7 @@ impl Plugin for MiteTape {
     }
 
     fn initialize(&mut self, _layout: &AudioIOLayout, config: &BufferConfig, context: &mut impl InitContext<Self>) -> bool {
+        self.rest.prepare(config);
         self.engine.set_offline(config.process_mode != ProcessMode::Realtime);
         self.engine.prepare(config.sample_rate, &self.params.settings());
         self.shared.sample_rate.store(config.sample_rate);
@@ -143,6 +147,7 @@ impl Plugin for MiteTape {
     }
 
     fn process_mode_changed(&mut self, mode: ProcessMode) {
+        self.rest.set_offline(mode == ProcessMode::Offline);
         self.engine.set_offline(mode == ProcessMode::Offline);
     }
 
@@ -150,9 +155,13 @@ impl Plugin for MiteTape {
         self.engine.reset(&self.params.settings());
     }
 
-    fn process(&mut self, buffer: &mut Buffer, _aux: &mut AuxiliaryBuffers, _context: &mut impl ProcessContext<Self>) -> ProcessStatus {
+    fn process(&mut self, buffer: &mut Buffer, aux: &mut AuxiliaryBuffers, _context: &mut impl ProcessContext<Self>) -> ProcessStatus {
+        if self.rest.asleep(buffer, aux) {
+            return ProcessStatus::Normal;
+        }
         let s = self.params.settings();
         self.shared.process(&mut self.engine, buffer.as_slice(), &s);
+        self.rest.heard(buffer);
         ProcessStatus::Normal
     }
 }

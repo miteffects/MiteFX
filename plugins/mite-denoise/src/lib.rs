@@ -47,13 +47,16 @@ pub struct MiteDenoise {
     params: Arc<DenoiseParams>,
     engine: DenoiseEngine,
     shared: Arc<DenoiseShared>,
+    /// Sleeps when nothing comes in or goes out.
+    rest: mite_plugin::rest::Rest,
 }
 
 impl Default for MiteDenoise {
     fn default() -> Self {
         let params = Arc::new(DenoiseParams::default());
         let shared = Arc::new(DenoiseShared::with_stores(params.snapshots.clone(), params.preset.clone(), params.profile.clone()));
-        Self { params, engine: DenoiseEngine::new(48_000.0), shared }
+        let rest = mite_plugin::rest::Rest::new(params.clone(), mite_plugin::rest::MEMORY_S);
+        Self { params, engine: DenoiseEngine::new(48_000.0), shared, rest }
     }
 }
 
@@ -89,6 +92,7 @@ impl Plugin for MiteDenoise {
     }
 
     fn initialize(&mut self, _layout: &AudioIOLayout, config: &BufferConfig, context: &mut impl InitContext<Self>) -> bool {
+        self.rest.prepare(config);
         self.engine.prepare(config.sample_rate, self.params.out_gain.value());
         self.shared.sample_rate.store(config.sample_rate);
         let latency = self.engine.latency() as u32;
@@ -97,13 +101,21 @@ impl Plugin for MiteDenoise {
         true
     }
 
+    fn process_mode_changed(&mut self, mode: ProcessMode) {
+        self.rest.set_offline(mode == ProcessMode::Offline);
+    }
+
     fn reset(&mut self) {
         self.engine.reset(self.params.out_gain.value());
     }
 
-    fn process(&mut self, buffer: &mut Buffer, _aux: &mut AuxiliaryBuffers, _context: &mut impl ProcessContext<Self>) -> ProcessStatus {
+    fn process(&mut self, buffer: &mut Buffer, aux: &mut AuxiliaryBuffers, _context: &mut impl ProcessContext<Self>) -> ProcessStatus {
+        if self.rest.asleep(buffer, aux) {
+            return ProcessStatus::Normal;
+        }
         let s = self.params.settings();
         self.engine.process(buffer.as_slice(), &s, self.params.out_gain.value(), &self.shared.profile, &self.shared.tap);
+        self.rest.heard(buffer);
         ProcessStatus::Normal
     }
 }

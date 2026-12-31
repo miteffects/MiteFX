@@ -61,6 +61,7 @@ where
     let design = probe.logical_size();
     let (w, h) = (design.0 * probe.zoom(), design.1 * probe.zoom());
     Some(Box::new(MiteEditor {
+        windows: crate::rest::windows(&params),
         params,
         title,
         accent,
@@ -88,6 +89,7 @@ struct MiteEditor {
     /// Host-provided DPI scale, 0 until the host sets one.
     scale: AtomicF32,
     on_host: Option<Arc<HostSink>>,
+    windows: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Editor for MiteEditor {
@@ -120,7 +122,7 @@ impl Editor for MiteEditor {
             host_resize: Some(self.host_resize.clone()),
         };
         match open_parented(&HostParent(parent), options, (self.make_view)(), Box::new(host)) {
-            Ok(window) => Box::new(EditorHandle { _window: window }),
+            Ok(window) => Box::new(EditorHandle { _window: window, _open: crate::rest::OpenWindow::new(self.windows.clone()) }),
             Err(e) => {
                 nih_error!("MiteFX: could not open the editor window: {e:?}");
                 Box::new(())
@@ -174,6 +176,8 @@ impl Editor for MiteEditor {
 /// handles on the host's GUI thread, which is that thread.
 struct EditorHandle {
     _window: baseview::Window,
+    /// (An instance with a window open never sleeps.)
+    _open: crate::rest::OpenWindow,
 }
 // SAFETY: see above — the handle is created and dropped on the host GUI thread.
 unsafe impl Send for EditorHandle {}

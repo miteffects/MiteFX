@@ -68,7 +68,7 @@ fn main() {
     std::thread::sleep(Duration::from_millis(300));
     let (m1, th1, _) = usage();
     let mut play = run(&mut p, 12.0, false);
-    run(&mut p, 6.0, true);
+    run(&mut p, f64::from(mite_plugin::rest::MEMORY_S) + 14.0, true);
     let quiet = run(&mut p, 3.0, true);
     let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
     let avg = mean(&play);

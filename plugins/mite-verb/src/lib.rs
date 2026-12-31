@@ -14,6 +14,8 @@ pub struct MiteVerb {
     params: Arc<VerbParams>,
     engine: VerbEngine,
     shared: Arc<VerbShared>,
+    /// Sleeps when nothing comes in or goes out.
+    rest: mite_plugin::rest::Rest,
 }
 
 impl Default for MiteVerb {
@@ -21,7 +23,8 @@ impl Default for MiteVerb {
         let params = Arc::new(VerbParams::default());
         let engine = VerbEngine::new(48_000.0, &params.settings(), &params.output());
         let shared = Arc::new(VerbShared::with_stores(params.snapshots.clone(), params.preset.clone()));
-        Self { params, engine, shared }
+        let rest = mite_plugin::rest::Rest::new(params.clone(), mite_plugin::rest::MEMORY_S);
+        Self { params, engine, shared, rest }
     }
 }
 
@@ -57,19 +60,28 @@ impl Plugin for MiteVerb {
     }
 
     fn initialize(&mut self, _layout: &AudioIOLayout, config: &BufferConfig, context: &mut impl InitContext<Self>) -> bool {
+        self.rest.prepare(config);
         self.engine.prepare(config.sample_rate, &self.params.settings(), &self.params.output());
         self.shared.sample_rate.store(config.sample_rate);
         context.set_latency_samples(0);
         true
     }
 
+    fn process_mode_changed(&mut self, mode: ProcessMode) {
+        self.rest.set_offline(mode == ProcessMode::Offline);
+    }
+
     fn reset(&mut self) {
         self.engine.reset(&self.params.settings(), &self.params.output());
     }
 
-    fn process(&mut self, buffer: &mut Buffer, _aux: &mut AuxiliaryBuffers, _context: &mut impl ProcessContext<Self>) -> ProcessStatus {
+    fn process(&mut self, buffer: &mut Buffer, aux: &mut AuxiliaryBuffers, _context: &mut impl ProcessContext<Self>) -> ProcessStatus {
+        if self.rest.asleep(buffer, aux) {
+            return ProcessStatus::KeepAlive;
+        }
         let (settings, out) = (self.params.settings(), self.params.output());
         self.engine.process(buffer.as_slice(), &settings, &out, &self.shared.history, Some([&self.shared.spectrum, &self.shared.wet]));
+        self.rest.heard(buffer);
         // A reverb rings on after its input stops.
         ProcessStatus::KeepAlive
     }

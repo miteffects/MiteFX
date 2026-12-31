@@ -57,6 +57,8 @@ pub struct MiteAnalyzer {
     params: Arc<AnalyzerParams>,
     engine: AnalyzerEngine,
     shared: Arc<AnalyzerShared>,
+    /// Sleeps when nothing comes in or goes out.
+    rest: mite_plugin::rest::Rest,
 }
 
 impl Default for MiteAnalyzer {
@@ -64,7 +66,8 @@ impl Default for MiteAnalyzer {
         let params = Arc::new(AnalyzerParams::default());
         let shared = Arc::new(AnalyzerShared::with_stores(params.snapshots.clone(), params.preset.clone()));
         INSTANCES.register(&shared);
-        Self { params, engine: AnalyzerEngine::new(48_000.0), shared }
+        let rest = mite_plugin::rest::Rest::new(params.clone(), mite_plugin::rest::MEMORY_S);
+        Self { params, engine: AnalyzerEngine::new(48_000.0), shared, rest }
     }
 }
 
@@ -112,9 +115,14 @@ impl Plugin for MiteAnalyzer {
     }
 
     fn initialize(&mut self, _layout: &AudioIOLayout, config: &BufferConfig, _context: &mut impl InitContext<Self>) -> bool {
+        self.rest.prepare(config);
         self.engine.prepare(config.sample_rate);
         self.shared.sample_rate.store(config.sample_rate);
         true
+    }
+
+    fn process_mode_changed(&mut self, mode: ProcessMode) {
+        self.rest.set_offline(mode == ProcessMode::Offline);
     }
 
     fn reset(&mut self) {
@@ -122,6 +130,9 @@ impl Plugin for MiteAnalyzer {
     }
 
     fn process(&mut self, buffer: &mut Buffer, aux: &mut AuxiliaryBuffers, _context: &mut impl ProcessContext<Self>) -> ProcessStatus {
+        if self.rest.asleep(buffer, aux) {
+            return ProcessStatus::Normal;
+        }
         let mut sc: [&[f32]; 2] = [&[], &[]];
         let mut n = 0;
         if let Some(input) = aux.inputs.first_mut() {
@@ -131,6 +142,7 @@ impl Plugin for MiteAnalyzer {
             }
         }
         self.engine.process_with(buffer.as_slice(), (n > 0).then_some(&sc[..n]), &self.shared.tel);
+        self.rest.heard(buffer);
         ProcessStatus::Normal
     }
 }

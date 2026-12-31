@@ -20,6 +20,8 @@ pub struct MiteLimit {
     shared: Arc<LimitShared>,
     /// The latency last reported to the host, samples.
     reported_latency: u32,
+    /// Sleeps when nothing comes in or goes out.
+    rest: mite_plugin::rest::Rest,
 }
 
 impl Default for MiteLimit {
@@ -27,7 +29,8 @@ impl Default for MiteLimit {
         let params = Arc::new(LimitParams::default());
         let engine = LimitEngine::new(48_000.0, &params.settings());
         let shared = Arc::new(LimitShared::with_stores(params.snapshots.clone(), params.preset.clone(), params.display_range.clone(), params.gr_range.clone()));
-        Self { params, engine, shared, reported_latency: 0 }
+        let rest = mite_plugin::rest::Rest::new(params.clone(), mite_plugin::rest::MEMORY_S);
+        Self { params, engine, shared, reported_latency: 0, rest }
     }
 }
 
@@ -63,6 +66,7 @@ impl Plugin for MiteLimit {
     }
 
     fn initialize(&mut self, _layout: &AudioIOLayout, config: &BufferConfig, context: &mut impl InitContext<Self>) -> bool {
+        self.rest.prepare(config);
         let settings = self.params.settings();
         self.engine.prepare(config.sample_rate, &settings);
         self.shared.sample_rate.store(config.sample_rate);
@@ -72,12 +76,19 @@ impl Plugin for MiteLimit {
         true
     }
 
+    fn process_mode_changed(&mut self, mode: ProcessMode) {
+        self.rest.set_offline(mode == ProcessMode::Offline);
+    }
+
     fn reset(&mut self) {
         let settings = self.params.settings();
         self.engine.reset(&settings);
     }
 
-    fn process(&mut self, buffer: &mut Buffer, _aux: &mut AuxiliaryBuffers, context: &mut impl ProcessContext<Self>) -> ProcessStatus {
+    fn process(&mut self, buffer: &mut Buffer, aux: &mut AuxiliaryBuffers, context: &mut impl ProcessContext<Self>) -> ProcessStatus {
+        if self.rest.asleep(buffer, aux) {
+            return ProcessStatus::Normal;
+        }
         let settings = self.params.settings();
         self.engine.process(buffer.as_slice(), &settings, &self.shared.history, &self.shared.loudness);
         // A lookahead, true peak or oversampling change switched the latency behind its dip.
@@ -87,6 +98,7 @@ impl Plugin for MiteLimit {
             context.set_latency_samples(latency);
             self.shared.latency.store(latency as f32);
         }
+        self.rest.heard(buffer);
         ProcessStatus::Normal
     }
 }

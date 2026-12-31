@@ -513,6 +513,42 @@ impl Gates {
         play(&mut fresh()).iter().zip(&again).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max)
     }
 
+    /// Sound, silence longer than any plugin remembers, sound: the largest difference between the
+    /// second sound out of a plugin that slept ([`crate::rest`]) and out of one kept awake by an
+    /// input too small to hear (−174 dBFS); the same between two kept awake, one through a longer
+    /// silence (what runs freely, an LFO or a drift, is elsewhere by then anyway); and how long a
+    /// block of the silence's last second took, µs (asleep, awake).
+    pub fn sleep(&self) -> (f32, f32, [f64; 2]) {
+        const B: usize = 512;
+        let rate = self.sample_rate;
+        let sound = test_signal(rate, rate as usize / B * B);
+        let blocks = ((crate::rest::MEMORY_S + 14.0) * rate as f32) as usize / B;
+        let play = |hum: f32, blocks: usize| -> (Vec<f32>, f64) {
+            let mut p = self.instance(rate);
+            let pass = |p: &mut ClapInstance| -> Vec<f32> {
+                (0..sound[0].len() / B).flat_map(|k| {
+                    let mut b: Vec<Vec<f32>> = sound.iter().map(|c| c[k * B..(k + 1) * B].to_vec()).collect();
+                    p.process(&mut b, &[]);
+                    b.into_iter().flatten()
+                }).collect()
+            };
+            pass(&mut p);
+            let mut took: Vec<f64> = Vec::new();
+            for _ in 0..blocks {
+                let mut b = vec![(0..B).map(|i| if i % 2 == 0 { hum } else { -hum }).collect::<Vec<f32>>(); 2];
+                let t = std::time::Instant::now();
+                p.process(&mut b, &[]);
+                took.push(t.elapsed().as_secs_f64() * 1e6);
+            }
+            let mut end = took.split_off(took.len() - rate as usize / B);
+            end.sort_by(f64::total_cmp);
+            (pass(&mut p), end[end.len() / 2])
+        };
+        let ((a, slept), (b, woke), (c, _)) = (play(0.0, blocks), play(2e-9, blocks), play(2e-9, blocks + 37));
+        let apart = |x: &[f32], y: &[f32]| x.iter().zip(y).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max);
+        (apart(&a, &b), apart(&b, &c), [slept, woke])
+    }
+
     /// With the parameter named `Bypass` on, the output against the input delayed by the
     /// latency reported: the largest difference once settled, dBFS. `None` without the parameter.
     pub fn bypass_null(&self) -> Option<f64> {
@@ -673,6 +709,14 @@ macro_rules! robustness_tests {
             let diff = gates().reset_replay();
             println!("largest difference {diff:e}");
             assert!(diff < 1e-5, "{diff:e}");
+        }
+
+        #[test]
+        fn sleep_in_silence_is_not_heard() {
+            let (diff, free, [slept, woke]) = gates().sleep();
+            println!("largest difference {diff:e} (after a longer silence {free:e}); a silent block {slept:.1} µs asleep, {woke:.1} µs awake");
+            // (1e-3 is 0.03 dB on this signal: the end of a long release.)
+            assert!(diff < 1e-3 + 4.0 * free, "{diff:e}, {free:e} awake");
         }
 
         #[test]

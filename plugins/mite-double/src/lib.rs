@@ -17,6 +17,8 @@ pub struct MiteDouble {
     engine: DoubleEngine,
     shared: Arc<DoubleShared>,
     stereo_in: bool,
+    /// Sleeps when nothing comes in or goes out.
+    rest: mite_plugin::rest::Rest,
 }
 
 impl Default for MiteDouble {
@@ -24,7 +26,8 @@ impl Default for MiteDouble {
         let params = Arc::new(DoubleParams::default());
         let engine = DoubleEngine::new(48_000.0, &params.output());
         let shared = Arc::new(DoubleShared::with_stores(params.snapshots.clone(), params.preset.clone()));
-        Self { params, engine, shared, stereo_in: true }
+        let rest = mite_plugin::rest::Rest::new(params.clone(), mite_plugin::rest::MEMORY_S);
+        Self { params, engine, shared, stereo_in: true, rest }
     }
 }
 
@@ -60,6 +63,7 @@ impl Plugin for MiteDouble {
     }
 
     fn initialize(&mut self, layout: &AudioIOLayout, config: &BufferConfig, context: &mut impl InitContext<Self>) -> bool {
+        self.rest.prepare(config);
         self.stereo_in = layout.main_input_channels.map_or(0, NonZeroU32::get) >= 2;
         self.engine.prepare(config.sample_rate, &self.params.output());
         self.shared.sample_rate.store(config.sample_rate);
@@ -67,13 +71,21 @@ impl Plugin for MiteDouble {
         true
     }
 
+    fn process_mode_changed(&mut self, mode: ProcessMode) {
+        self.rest.set_offline(mode == ProcessMode::Offline);
+    }
+
     fn reset(&mut self) {
         self.engine.reset(&self.params.output());
     }
 
-    fn process(&mut self, buffer: &mut Buffer, _aux: &mut AuxiliaryBuffers, _context: &mut impl ProcessContext<Self>) -> ProcessStatus {
+    fn process(&mut self, buffer: &mut Buffer, aux: &mut AuxiliaryBuffers, _context: &mut impl ProcessContext<Self>) -> ProcessStatus {
+        if self.rest.asleep(buffer, aux) {
+            return ProcessStatus::Normal;
+        }
         let (s, out) = (self.params.settings(), self.params.output());
         self.engine.process(buffer.as_slice(), self.stereo_in, &s, &out, &self.shared.history);
+        self.rest.heard(buffer);
         ProcessStatus::Normal
     }
 }

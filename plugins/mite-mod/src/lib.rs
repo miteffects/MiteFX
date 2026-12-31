@@ -18,6 +18,8 @@ pub struct MiteMod {
     shared: Arc<ModShared>,
     stereo_in: bool,
     reported_latency: u32,
+    /// Sleeps when nothing comes in or goes out.
+    rest: mite_plugin::rest::Rest,
 }
 
 impl Default for MiteMod {
@@ -25,7 +27,8 @@ impl Default for MiteMod {
         let params = Arc::new(ModParams::default());
         let engine = ModEngine::new(48_000.0, &params.settings(), &params.output());
         let shared = Arc::new(ModShared::with_stores(params.snapshots.clone(), params.preset.clone()));
-        Self { params, engine, matrix: Default::default(), shared, stereo_in: true, reported_latency: 0 }
+        let rest = mite_plugin::rest::Rest::new(params.clone(), mite_plugin::rest::MEMORY_S);
+        Self { params, engine, matrix: Default::default(), shared, stereo_in: true, reported_latency: 0, rest }
     }
 }
 
@@ -61,6 +64,7 @@ impl Plugin for MiteMod {
     }
 
     fn initialize(&mut self, layout: &AudioIOLayout, config: &BufferConfig, context: &mut impl InitContext<Self>) -> bool {
+        self.rest.prepare(config);
         self.stereo_in = layout.main_input_channels.map_or(0, NonZeroU32::get) >= 2;
         self.engine.prepare(config.sample_rate, &self.params.settings(), &self.params.output());
         self.matrix.prepare(config.sample_rate, config.max_buffer_size as usize);
@@ -70,12 +74,19 @@ impl Plugin for MiteMod {
         true
     }
 
+    fn process_mode_changed(&mut self, mode: ProcessMode) {
+        self.rest.set_offline(mode == ProcessMode::Offline);
+    }
+
     fn reset(&mut self) {
         self.engine.reset(&self.params.settings(), &self.params.output());
         self.matrix.reset();
     }
 
-    fn process(&mut self, buffer: &mut Buffer, _aux: &mut AuxiliaryBuffers, context: &mut impl ProcessContext<Self>) -> ProcessStatus {
+    fn process(&mut self, buffer: &mut Buffer, aux: &mut AuxiliaryBuffers, context: &mut impl ProcessContext<Self>) -> ProcessStatus {
+        if self.rest.asleep(buffer, aux) {
+            return ProcessStatus::Normal;
+        }
         let t = context.transport();
         let tempo = t.tempo.filter(|v| v.is_finite() && *v > 0.0);
         let transport = Transport { tempo, beats: t.pos_beats(), playing: t.playing };
@@ -93,6 +104,7 @@ impl Plugin for MiteMod {
             self.reported_latency = latency;
             context.set_latency_samples(latency);
         }
+        self.rest.heard(buffer);
         ProcessStatus::Normal
     }
 }
