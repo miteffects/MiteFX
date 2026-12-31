@@ -86,7 +86,9 @@ static PLAYBACK: ARAPlaybackControllerInterface = ARAPlaybackControllerInterface
 
 unsafe extern "C" fn mu_progress(_c: ARAModelUpdateControllerHostRef, _s: ARAAudioSourceHostRef, _st: ARAAnalysisProgressState, _v: f32) {}
 unsafe extern "C" fn mu_source(_c: ARAModelUpdateControllerHostRef, _s: ARAAudioSourceHostRef, _r: *const ARAContentTimeRange, _f: ARAContentUpdateFlags) {}
-unsafe extern "C" fn mu_mod(_c: ARAModelUpdateControllerHostRef, _s: ARAAudioModificationHostRef, _r: *const ARAContentTimeRange, _f: ARAContentUpdateFlags) {}
+unsafe extern "C" fn mu_mod(_c: ARAModelUpdateControllerHostRef, s: ARAAudioModificationHostRef, _r: *const ARAContentTimeRange, _f: ARAContentUpdateFlags) {
+    call(format!("changed {s:p}"));
+}
 unsafe extern "C" fn mu_region(_c: ARAModelUpdateControllerHostRef, _s: ARAPlaybackRegionHostRef, _r: *const ARAContentTimeRange, _f: ARAContentUpdateFlags) {}
 unsafe extern "C" fn mu_data(_c: ARAModelUpdateControllerHostRef) {
     call("data changed".into());
@@ -193,9 +195,17 @@ fn a_document_is_read_bound_archived_and_restored() {
     // The plug-in's edits for the modification: the host hears the document changed.
     let mid = *m.modifications.keys().next().unwrap();
     doc.set_state(mid, "{\"edits\":[1,2,3]}".into(), false);
-    assert!(!CALLS.lock().unwrap().iter().any(|c| c == "data changed"), "not outside notifyModelUpdates");
+    let told = || CALLS.lock().unwrap().iter().filter(|c| c.starts_with("changed")).count();
+    let before = told();
+    assert_eq!(before, 0, "not outside notifyModelUpdates");
     unsafe { dc.i.notifyModelUpdates.unwrap()(dc.r) };
-    assert!(CALLS.lock().unwrap().iter().any(|c| c == "data changed"));
+    assert_eq!(told(), 1, "a host saves only what it was told of");
+    unsafe { dc.i.notifyModelUpdates.unwrap()(dc.r) };
+    assert_eq!(told(), 1, "once");
+    doc.set_state(mid, "{\"edits\":[1,2,3,4]}".into(), false);
+    unsafe { dc.i.notifyModelUpdates.unwrap()(dc.r) };
+    assert_eq!(told(), 2, "and after every edit again");
+    doc.set_state(mid, "{\"edits\":[1,2,3]}".into(), false);
     assert_eq!(unsafe { dc.i.isAudioModificationPreservingAudioSourceSignal.unwrap()(dc.r, md) }, 0);
 
     // Transport requests reach the host.
@@ -265,10 +275,16 @@ fn the_clap_extension_names() {
 /// ARA has a shorter table: what lies behind it is not a function.
 #[test]
 fn a_host_of_an_older_ara_is_not_called_past_the_end_of_its_table() {
+    // (Its own count: the tests run at once and share `CALLS`.)
+    static TOLD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    unsafe extern "C" fn told(_c: ARAModelUpdateControllerHostRef, _m: ARAAudioModificationHostRef, _r: *const ARAContentTimeRange, _f: ARAContentUpdateFlags) {
+        TOLD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
     // SAFETY: never called: that is the test.
     let junk = unsafe { std::mem::transmute::<usize, unsafe extern "C" fn(ARAModelUpdateControllerHostRef)>(0x30) };
     let table: &'static ARAModelUpdateControllerInterface = Box::leak(Box::new(ARAModelUpdateControllerInterface {
         structSize: std::mem::offset_of!(ARAModelUpdateControllerInterface, notifyDocumentDataChanged),
+        notifyAudioModificationContentChanged: Some(told),
         notifyDocumentDataChanged: Some(junk),
         ..MODEL_UPDATE
     }));
@@ -281,6 +297,7 @@ fn a_host_of_an_older_ara_is_not_called_past_the_end_of_its_table() {
     doc.set_state(m, "edited".into(), false);
     // SAFETY: as a host calls it.
     unsafe { dc.i.notifyModelUpdates.expect("notify")(dc.r) };
+    assert_eq!(TOLD.load(std::sync::atomic::Ordering::Relaxed), 1, "what the older host has is still called");
     // (The sound is read on its own thread: not taken away under it.)
     assert!(doc.wait_reads(Duration::from_secs(10)));
 }

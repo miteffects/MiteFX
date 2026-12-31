@@ -9,7 +9,7 @@
 //! Every ARA object handed to the host is an id (never dereferenced by the host); the document
 //! controller and plug-in instance refs are `Arc` pointers.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -166,8 +166,8 @@ fn string(p: *const c_char) -> String {
 
 /// The struct at `p`, as much of it as the host has: every ARA struct begins with its size, and a
 /// host made for an older ARA gives a shorter one. What it lacks is zero (a function: `None`). Read
-/// whole, the end is whatever lies behind it: on Windows REAPER crashed in the first edit's
-/// `notifyDocumentDataChanged`, which its table does not have (2026-12-31).
+/// whole, the end is whatever lies behind it: on Windows REAPER crashed at the first edit, in ARA
+/// 2.3's `notifyDocumentDataChanged`, which its table does not have (2026-12-31).
 ///
 /// # Safety
 /// `p` is a valid ARA struct whose first field is its `structSize`, and `T` may be all zero.
@@ -208,9 +208,10 @@ pub struct Document {
     reads: Mutex<BTreeMap<u64, Arc<ReadJob>>>,
         /// Plug-in instances bound to this document.
     instances: Mutex<Vec<std::sync::Weak<Instance>>>,
-    /// The document's data changed: tell the host in its next `notifyModelUpdates()` (the only
-    /// place ARA allows it).
-    dirty: AtomicBool,
+    /// The modifications changed since the host was last told: it hears of them in its next
+    /// `notifyModelUpdates()` (the only place ARA allows it). A host may save only what it heard
+    /// changed: REAPER left every edit after the first save out of the project (2026-12-31).
+    changed: Mutex<BTreeSet<u64>>,
     /// What one instance worked out for a modification's state (its render, say), for the
     /// others bound to the same document: a player instance takes the editor's render instead of
     /// rendering again. Keyed by modification, with the state it belongs to.
@@ -253,7 +254,7 @@ impl Document {
         };
         if changed {
             self.touch();
-            self.dirty.store(true, Ordering::Release);
+            self.changed.lock().unwrap_or_else(|e| e.into_inner()).insert(modification);
         }
     }
 
@@ -332,18 +333,29 @@ impl Document {
 
     /// The host's `notifyModelUpdates()`: pending notifications go out (model thread).
     fn notify_model_updates(&self) {
-        if !self.dirty.swap(false, Ordering::AcqRel) {
-            return;
-        }
+        let changed = std::mem::take(&mut *self.changed.lock().unwrap_or_else(|e| e.into_inner()));
         let h = self.host.0;
-        if h.modelUpdateControllerInterface.is_null() {
+        if changed.is_empty() || h.modelUpdateControllerInterface.is_null() {
             return;
         }
-        // SAFETY: the host's interface, called from inside its notifyModelUpdates().
-        let mu: ARAModelUpdateControllerInterface = unsafe { of_host(h.modelUpdateControllerInterface) };
-        if let Some(f) = mu.notifyDocumentDataChanged {
-            // SAFETY: as above.
-            unsafe { f(h.modelUpdateControllerHostRef) };
+        // (Nothing locked while the host is called: it may ask back.)
+        let (mods, regions) = {
+            let m = self.lock();
+            let mods: Vec<usize> = changed.iter().filter_map(|id| m.modifications.get(id)).map(|x| x.host_ref).collect();
+            let regions: Vec<usize> = m.regions.values().filter(|r| changed.contains(&r.modification)).map(|r| r.host_ref).collect();
+            (mods, regions)
+        };
+        // SAFETY: the host's interface, called from inside its notifyModelUpdates(), with its own
+        // refs of objects it has not destroyed.
+        unsafe {
+            let mu: ARAModelUpdateControllerInterface = of_host(h.modelUpdateControllerInterface);
+            let all = kARAContentUpdateEverythingChanged as ARAContentUpdateFlags;
+            if let Some(f) = mu.notifyAudioModificationContentChanged {
+                mods.iter().for_each(|r| f(h.modelUpdateControllerHostRef, *r as ARAAudioModificationHostRef, std::ptr::null(), all));
+            }
+            if let Some(f) = mu.notifyPlaybackRegionContentChanged {
+                regions.iter().for_each(|r| f(h.modelUpdateControllerHostRef, *r as ARAPlaybackRegionHostRef, std::ptr::null(), all));
+            }
         }
     }
 
@@ -654,7 +666,7 @@ unsafe extern "C" fn create_document_controller(host: *const ARADocumentControll
     }
     // SAFETY: the host passes a valid host instance.
     let host = Host(unsafe { of_host(host) });
-    let doc = Arc::new(Document { host, model: Mutex::new(Model::default()), version: AtomicU64::new(0), reads: Mutex::new(BTreeMap::new()), instances: Mutex::new(Vec::new()), dirty: AtomicBool::new(false), shared: Mutex::new(BTreeMap::new()) });
+    let doc = Arc::new(Document { host, model: Mutex::new(Model::default()), version: AtomicU64::new(0), reads: Mutex::new(BTreeMap::new()), instances: Mutex::new(Vec::new()), changed: Mutex::new(BTreeSet::new()), shared: Mutex::new(BTreeMap::new()) });
     let r = Arc::into_raw(doc) as ARADocumentControllerRef;
     // The instance struct lives as long as the document (freed in `dc_destroy`).
     let inst = Box::new(ARADocumentControllerInstance { structSize: std::mem::size_of::<ARADocumentControllerInstance>(), documentControllerRef: r, documentControllerInterface: &INTERFACE.0 });

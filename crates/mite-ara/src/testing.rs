@@ -185,7 +185,12 @@ static PLAYBACK: ARAPlaybackControllerInterface = ARAPlaybackControllerInterface
 
 unsafe extern "C" fn mu_progress(_c: ARAModelUpdateControllerHostRef, _s: ARAAudioSourceHostRef, _st: ARAAnalysisProgressState, _v: f32) {}
 unsafe extern "C" fn mu_source(_c: ARAModelUpdateControllerHostRef, _s: ARAAudioSourceHostRef, _r: *const ARAContentTimeRange, _f: ARAContentUpdateFlags) {}
-unsafe extern "C" fn mu_mod(_c: ARAModelUpdateControllerHostRef, _s: ARAAudioModificationHostRef, _r: *const ARAContentTimeRange, _f: ARAContentUpdateFlags) {}
+unsafe extern "C" fn mu_mod(_c: ARAModelUpdateControllerHostRef, _s: ARAAudioModificationHostRef, _r: *const ARAContentTimeRange, _f: ARAContentUpdateFlags) {
+    if !IN_NOTIFY.with(std::cell::Cell::get) {
+        call("VIOLATION: a modification's change told outside notifyModelUpdates".into());
+    }
+    call("modification changed".into());
+}
 unsafe extern "C" fn mu_region(_c: ARAModelUpdateControllerHostRef, _s: ARAPlaybackRegionHostRef, _r: *const ARAContentTimeRange, _f: ARAContentUpdateFlags) {}
 unsafe extern "C" fn mu_data(_c: ARAModelUpdateControllerHostRef) {
     if !IN_NOTIFY.with(std::cell::Cell::get) {

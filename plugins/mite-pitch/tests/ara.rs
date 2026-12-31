@@ -68,7 +68,7 @@ fn a_clip_plays_where_its_region_sits_and_edits_persist_through_the_archive() {
     let moved = edited[n1.start..n1.end].iter().zip(&x[n1.start..n1.end]).map(|(o, v)| (o - v).abs()).fold(0.0f32, f32::max);
     assert!(moved > 0.01, "{moved}");
     host.notify_model_updates();
-    assert!(mite_ara::testing::calls().iter().any(|c| c == "data changed"));
+    assert!(mite_ara::testing::calls().iter().any(|c| c == "modification changed"));
     host.edit_cycle();
     assert_eq!(mite_ara::testing::violations(), Vec::<String>::new(), "ARA's threading rules");
     let archive = host.store(&[md]);
