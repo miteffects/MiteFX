@@ -3,7 +3,9 @@
 //! of three passes, which leaves the plugin's own spikes and drops most of the system's. The audio is
 //! followed by two seconds of silence (tails, denormals). Figures are % of the block's real time.
 //!
-//! `DUMP=<dir>` writes each output (raw stereo f32) to compare builds sample by sample.
+//! `DUMP=<dir>` writes each output (raw stereo f32) to compare builds sample by sample. With
+//! `OFFLINE=1` as in a render: worker threads are waited for, so a build always gives the same
+//! output (and the times mean nothing).
 //!
 //! `cargo run --profile fasttest -p mite-plugin --example block_probe -- <fs> <block> <stereo.f32> <bundle.clap> <clap id> <state.json> [...]`
 
@@ -34,6 +36,9 @@ fn main() {
         for pass in 0..3 {
             let mut p = ClapInstance::new(entry, &t[1]);
             assert!(p.load(&state), "state load failed for {}", t[2]);
+            if std::env::var("OFFLINE").is_ok() {
+                p.set_render_offline(true);
+            }
             p.activate(fs, block as u32);
             for (i, frames) in audio.chunks_exact(2 * block).enumerate() {
                 let mut b = vec![frames.iter().step_by(2).copied().collect::<Vec<f32>>(), frames.iter().skip(1).step_by(2).copied().collect()];

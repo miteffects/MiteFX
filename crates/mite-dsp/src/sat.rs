@@ -200,7 +200,7 @@ const EMPHASIS: [(f32, f32); 2] = [(12.0, 3200.0), (-18.0, 120.0)];
 /// The model's static curve `f(u)`: `f(0) = 0`, smooth, slope 1 at 0 (Rectify: 0, it trades the
 /// fundamental for the octave). Tape and Transformer: their core's anhysteretic curve (what the
 /// loop closes onto); they play their loop ([`Magnet`]).
-#[inline]
+#[inline(always)]
 pub fn curve(model: Model, u: f32) -> f32 {
     if let Some(w) = model.magnet() {
         let p = &MAGNETS[w];
@@ -289,7 +289,7 @@ pub fn knee_db(model: Model) -> f32 {
 }
 
 /// [`CALIBRATION`] with the model's [`knee_db`]: what a band's input is scaled by into the curve.
-#[inline]
+#[inline(always)]
 pub fn calibration(model: Model) -> f32 {
     match model {
         Model::Hard => CALIBRATION * 10.0,
@@ -347,7 +347,7 @@ pub fn recipe(db: &[f32; HARMONICS]) -> Recipe {
 }
 
 /// Harmonic's curve for recipe `a`: the clamp, then the Chebyshev mix. Slope 1 and 0 at 0.
-#[inline]
+#[inline(always)]
 pub fn harmonic(u: f32, a: &Recipe) -> f32 {
     let m = u.abs();
     let x = if m <= 1.0 {
@@ -392,7 +392,7 @@ pub fn harmonic_max_slope(a: &Recipe) -> f32 {
 }
 
 /// [`curve`], with Harmonic's recipe.
-#[inline]
+#[inline(always)]
 pub fn curve_with(model: Model, u: f32, a: &Recipe) -> f32 {
     if model == Model::Harmonic {
         harmonic(u, a)
@@ -413,7 +413,7 @@ const TUBE_S: f32 = 1.025;
 const DIODE_KNEES: (f32, f32) = (0.3, 0.6);
 
 /// The operating point a bias setting (−1…1) gives in silence.
-#[inline]
+#[inline(always)]
 pub fn bias_point(bias: f32) -> f32 {
     bias.clamp(-1.0, 1.0) * BIAS_RANGE
 }
@@ -424,7 +424,7 @@ pub fn bias_point(bias: f32) -> f32 {
 /// memory: the curve is static. It followed the envelope (150 ms release) until 2026-11-24, and
 /// after a loud passage held the point out where the quiet audio after it fell on the curve's flat
 /// part: muted by up to 25 dB for 150 ms, a thump with it (measured, state 5 kept the change).
-#[inline]
+#[inline(always)]
 pub fn operating_point(model: Model, bias: f32, u: f32) -> f32 {
     let bias = bias.clamp(-1.0, 1.0);
     let mut k = 0.0;
@@ -483,9 +483,90 @@ fn play(magnet: &mut Magnet, model: Model, emph: &[(Tilt, Tilt); 2], u0: f32, bi
     }
 }
 
+/// Whether `model`'s curve needs nothing of the sample before (its filters aside), so that
+/// [`play_run`] can take it a stretch at a time. Transformer has a loop to step through.
+fn memoryless(model: Model) -> bool {
+    model.magnet().is_none_or(|w| MAGNETS[w].reversible >= 1.0 && MAGNETS[w].coupling == 0.0)
+}
+
+/// [`play`] over a stretch of driven samples at one bias, for the signals that `run`: the same
+/// arithmetic in the same order for each sample, so the same bits, but a step at a time over all of
+/// them, which the compiler does several samples at once (2026-12-31: the curve was half of a
+/// Tape instance, waiting for each sample before it began the next).
+#[inline(always)]
+fn play_run(magnet: &mut [Magnet; 2], model: Model, emph: &[(Tilt, Tilt); 2], u: &mut [&mut [f32]; 2], run: [bool; 2], bias: f32, recipe: &Recipe) {
+    let Some(w) = model.magnet() else {
+        for (u, _) in u.iter_mut().zip(run).filter(|(_, run)| *run) {
+            // Named one by one: each is a loop of its own with nothing left to decide in it.
+            macro_rules! each {
+                ($($m:ident)*) => { match model {
+                    $(Model::$m => for v in u.iter_mut() { *v = static_lane(Model::$m, *v, bias, recipe); },)*
+                    Model::Tape | Model::Transformer => {}
+                } };
+            }
+            each!(Tube Diode Soft Hard Fold Rectify Harmonic);
+        }
+        return;
+    };
+    let (p, em) = (&MAGNETS[w], &emph[w]);
+    let mut rest = [0.0f32; 2];
+    for c in (0..2).filter(|&c| run[c]) {
+        rest[c] = magnet[c].rest_for(w, bias);
+    }
+    let [a, b] = &mut *magnet;
+    filter_run(&em.0, [&mut a.pre, &mut b.pre], u, run);
+    for c in (0..2).filter(|&c| run[c]) {
+        for v in u[c].iter_mut() {
+            *v = p.h_in * (*v + operating_point(Magnet::model(w), bias, *v));
+        }
+        let h = u[c].last().copied().unwrap_or(0.0);
+        hysteresis::langevin_run(u[c]);
+        if let Some(&m) = u[c].last() {
+            magnet[c].core.h = if h.is_finite() { h } else { 0.0 };
+            magnet[c].core.m = m;
+        }
+        let unity = magnet[c].unity;
+        for v in u[c].iter_mut() {
+            *v = unity * (*v - rest[c]);
+        }
+    }
+    let [a, b] = &mut *magnet;
+    filter_run(&em.1, [&mut a.post, &mut b.post], u, run);
+    for c in (0..2).filter(|&c| run[c]) {
+        for v in u[c].iter_mut() {
+            *v /= CALIBRATION;
+        }
+    }
+}
+
+/// `t` over a stretch of the signals that `run`, both in one pass (each sample waits for the last,
+/// so the two overlap).
+#[inline(always)]
+fn filter_run(t: &Tilt, state: [&mut f32; 2], x: &mut [&mut [f32]; 2], run: [bool; 2]) {
+    let [sa, sb] = state;
+    let [a, b] = x;
+    if run == [true; 2] {
+        let (mut za, mut zb) = (*sa, *sb);
+        for (a, b) in a.iter_mut().zip(b.iter_mut()) {
+            *a = t.process(&mut za, *a);
+            *b = t.process(&mut zb, *b);
+        }
+        (*sa, *sb) = (za, zb);
+    } else {
+        let (s, x) = if run[0] { (sa, a) } else { (sb, b) };
+        if run[0] || run[1] {
+            let mut z = *s;
+            for v in x.iter_mut() {
+                *v = t.process(&mut z, *v);
+            }
+            *s = z;
+        }
+    }
+}
+
 /// A static model's `F` for the driven sample `u0` at bias `bias` (Harmonic with recipe `a`): 0
 /// at 0.
-#[inline]
+#[inline(always)]
 fn static_lane(model: Model, u0: f32, bias: f32, a: &Recipe) -> f32 {
     let k = calibration(model) / CALIBRATION;
     let u = k * u0;
@@ -1006,6 +1087,23 @@ impl Magnet {
         self.rest_at = point;
     }
 
+    /// The rest magnetisation at `bias`; wakes a fresh core there.
+    #[inline(always)]
+    fn rest_for(&mut self, w: usize, bias: f32) -> f32 {
+        let p = &MAGNETS[w];
+        let point = self.point(w, bias);
+        if self.fresh {
+            self.core = Ja::rest(p, p.h_in * point);
+            (self.post, self.fresh) = (0.0, false);
+            self.unity = hysteresis::unity(p);
+            self.set_rest(p, point);
+        }
+        if (point - self.rest_at).abs() > REST_STEP * (1.0 + point.abs()) {
+            self.set_rest(p, point);
+        }
+        self.rest + self.rest_slope * (point - self.rest_at)
+    }
+
     /// `F` for the driven sample `u0` (`g·x`) at bias `bias` (−1…1), through core `w` with its
     /// emphasis `em`: slope 1 for quiet signals, 0 at rest. `_k` (the envelope's coefficients) is
     /// no longer used: the operating point follows the sample, not an envelope.
@@ -1019,19 +1117,8 @@ impl Magnet {
         _k: (f32, f32),
     ) -> f32 {
         let p = &MAGNETS[w];
-        if self.fresh {
-            let point = self.point(w, bias);
-            self.core = Ja::rest(p, p.h_in * point);
-            (self.post, self.fresh) = (0.0, false);
-            self.unity = hysteresis::unity(p);
-            self.set_rest(p, point);
-        }
+        let rest = self.rest_for(w, bias);
         let v = em.0.process(&mut self.pre, u0);
-        let point = self.point(w, bias);
-        if (point - self.rest_at).abs() > REST_STEP * (1.0 + point.abs()) {
-            self.set_rest(p, point);
-        }
-        let rest = self.rest + self.rest_slope * (point - self.rest_at);
         let m = self
             .core
             .step(p, p.h_in * (v + operating_point(Self::model(w), bias, v)));
@@ -1629,6 +1716,9 @@ pub struct Saturator {
     factor: usize,
     /// One channel: no mid or side to speak of.
     mono: bool,
+    /// Every sample through the general loop: what [`play_run`] is tested against.
+    #[cfg(test)]
+    one_by_one: bool,
     /// Boxed (about 100 KB): a host builds and moves the plugin on its own thread's stack, which
     /// is 1 MB on Windows, and every move of an inline copy costs that much stack.
     cores: Box<[Core; 2]>,
@@ -1699,6 +1789,8 @@ impl Saturator {
             fs: f64::from(sample_rate),
             factor: 1,
             mono: false,
+            #[cfg(test)]
+            one_by_one: false,
             cores: Box::new([Core::new(factor), Core::new(factor)]),
             active: 0,
             fade: None,
@@ -2464,8 +2556,34 @@ impl Saturator {
                     // high-rate sample (whose place took an integer division, slow on older
                     // processors; 2026-12-30).
                     let (hi_l, hi_r) = self.hi.split_at_mut(HI_CH);
-                    let hi = [&mut hi_l[..m], &mut hi_r[..m]];
-                    for i in 0..n {
+                    let mut hi = [&mut hi_l[..m], &mut hi_r[..m]];
+                    // Nothing that ties a sample to the one before (feedback), or a stretch to two
+                    // curves or a moving bias: the stretch at once.
+                    let bias = self.lanes.bias[b][0];
+                    let at_once = !lane_fading
+                        && memoryless(models[heard])
+                        && self.lanes.bias[b][..n].iter().all(|&v| v == bias)
+                        && self.lanes.feedback[b][..n].iter().all(|&v| v <= 0.0);
+                    #[cfg(test)]
+                    let at_once = at_once && !self.one_by_one;
+                    if at_once {
+                        for c in (0..n_ch).filter(|&c| run[c]) {
+                            for (i, h) in hi[c].chunks_exact_mut(f).enumerate() {
+                                let g = self.lanes.gain[b][i] * self.lanes.push[b][i];
+                                h.iter_mut().for_each(|v| *v *= g);
+                            }
+                            (fb[c], fb_last[c]) = ([0.0; 2], 0.0);
+                        }
+                        play_run(&mut magnet[heard], models[heard], emph, &mut hi, run, bias, &recipe_now);
+                        for c in (0..n_ch).filter(|&c| run[c]) {
+                            for (i, h) in hi[c].chunks_exact_mut(f).enumerate() {
+                                // (Over a push of 1 is exact.)
+                                let (level, push) = (self.lanes.level[b][i], self.lanes.push[b][i]);
+                                h.iter_mut().for_each(|v| *v = level * *v / push);
+                            }
+                        }
+                    }
+                    for i in if at_once { 0..0 } else { 0..n } {
                         let (g, bias, level) = (self.lanes.gain[b][i], self.lanes.bias[b][i], self.lanes.level[b][i]);
                         // Punch and Body: further into the curve, and back off after it.
                         let push = self.lanes.push[b][i];
@@ -2724,6 +2842,48 @@ mod tests {
         (0..n)
             .map(|i| amp * (std::f64::consts::TAU * (k * i) as f64 / N as f64).sin() as f32)
             .collect()
+    }
+
+    #[test]
+    fn a_stretch_at_once_is_every_sample_by_itself_bit_for_bit() {
+        let n = 6000;
+        let l = noise(n, 5, 0.7);
+        let r: Vec<f32> = tone(n, 0.9, 40).iter().zip(noise(n, 9, 0.1)).map(|(a, b)| a + b).collect();
+        for model in Model::ALL {
+            for (factor, stereo) in [(1, StereoMode::Stereo), (2, StereoMode::Mid), (4, StereoMode::Right), (8, StereoMode::MidSide), (16, StereoMode::Stereo)] {
+                let mut s = SatSettings::default();
+                s.crossovers[0] = Some(700.0);
+                for b in &mut s.bands {
+                    (b.model, b.drive_db, b.stereo, b.bias) = (model, 20.0, stereo, 0.3);
+                }
+                s.bands[1].bias = 0.0;
+                s.bands[1].drive_db = 34.0;
+                let play = |one_by_one: bool| {
+                    let mut s = s.clone();
+                    let mut sat = Saturator::new(FS, factor, &s);
+                    sat.one_by_one = one_by_one;
+                    let (mut a, mut b) = (l.clone(), r.clone());
+                    let (mut da, mut db) = (vec![0.0; n], vec![0.0; n]);
+                    for (k, (((a, b), da), db)) in a.chunks_mut(130).zip(b.chunks_mut(130)).zip(da.chunks_mut(130)).zip(db.chunks_mut(130)).enumerate() {
+                        match k {
+                            // The bias moves, feedback comes and goes, and the model fades away and
+                            // back: into the general loop and out of it again.
+                            10 => s.bands[0].bias = -0.5,
+                            16 => s.bands[1].feedback = 0.4,
+                            22 => s.bands[1].feedback = 0.0,
+                            28 => s.bands[0].model = if model == Model::Soft { Model::Tube } else { Model::Soft },
+                            36 => s.bands[0].model = model,
+                            _ => {}
+                        }
+                        sat.process(&mut [a, b], &mut [da, db], &s);
+                    }
+                    a.iter().chain(&b).map(|v| v.to_bits()).collect::<Vec<u32>>()
+                };
+                let (fast, slow) = (play(false), play(true));
+                let differ = fast.iter().zip(&slow).position(|(a, b)| a != b);
+                assert_eq!(differ, None, "{} at {factor}×, {stereo:?}", model.name());
+            }
+        }
     }
 
     fn noise(n: usize, seed: u32, amp: f32) -> Vec<f32> {

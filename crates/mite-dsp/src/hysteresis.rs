@@ -171,6 +171,21 @@ fn langevin_all(x: f32) -> (f32, f32, f32) {
     }
 }
 
+/// [`langevin`] over a stretch, the same bits: both sides of its branch worked out and one kept, so
+/// the compiler takes several samples at once. Not a number reads as 0, as [`Ja::step`] has it.
+#[inline(always)]
+pub fn langevin_run(x: &mut [f32]) {
+    for v in x {
+        let x = if v.is_finite() { *v } else { 0.0 };
+        let a = x.abs();
+        let (i, u) = cell(a * CELLS as f32);
+        let c = &LANGEVIN[i];
+        let near = (c[0] + u * c[1]) + u * u * (c[2] + u * c[3]);
+        let far = 1.0 - 1.0 / a;
+        *v = (if a < LANGEVIN_TO as f32 { near } else { far }).copysign(x);
+    }
+}
+
 /// `(1 − e^(−x)) / x` for `x ≥ 0`.
 #[inline(always)]
 fn phi(x: f32) -> f32 {
