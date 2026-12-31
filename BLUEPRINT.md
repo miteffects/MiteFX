@@ -1037,6 +1037,10 @@ Done and verified on Linux:
   - the untrusted state length could abort the host;
   - parameter values were not rescanned after a state load.
   - and (2026-12-31) tells a plugin of an offline render the host begins without activating it again: `Plugin::process_mode_changed`, on the audio thread. Every plugin with a `set_offline` implements it.
+  2026-12-31: `GuiContext` is weak (dc01c14): a plugin that keeps it no longer keeps itself alive (Mite EQ stayed in
+  memory after removal). Alternatives looked at the same day: nice-plug, the community successor, has the same state
+  format and parameter hashes but no ARA, host access or CLAP hooks, and since 2026-12-18 no maintainer. We stay on
+  our fork, treat it as our own code, and borrow from nice-plug (ISC) what is useful.
 - **An editor's panic stays in the editor** (2026-12-31): `mite-ui` catches what a view's `event`, `draw` and `tick` throw and keeps the last picture; let through, it took REAPER down when the window closed.
 - **Design:** third-pass tokens (`mitefx-tokens/3`) and `docs/design/interaction.md` are wired in.
 

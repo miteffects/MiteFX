@@ -27,10 +27,10 @@ mite-embed = { path = "crates/mite-embed" }
 # host itself handed to the plugin (VST3 context, CLAP host) with a main-thread runner. See
 # https://github.com/miteffects/nih-plug/commits/mitefx. Only `crates/mite-plugin` and `plugins/*`
 # may use it.
-nih_plug = { git = "https://github.com/miteffects/nih-plug", rev = "9d6d9edcf4d2c46afc42fcc8e2113387b4201a67", features = ["assert_process_allocs"] }
+nih_plug = { git = "https://github.com/miteffects/nih-plug", rev = "dc01c1457f2d25f33cbc23178bc9b63db429e40f", features = ["assert_process_allocs"] }
 # CLAP's C API, for the test host in mite-plugin (the revision nih-plug uses).
 clap-sys = { git = "https://github.com/micahrj/clap-sys.git", rev = "25d7f53fdb6363ad63fbd80049cb7a42a97ac156" }
-nih_plug_xtask = { git = "https://github.com/miteffects/nih-plug", rev = "9d6d9edcf4d2c46afc42fcc8e2113387b4201a67" }
+nih_plug_xtask = { git = "https://github.com/miteffects/nih-plug", rev = "dc01c1457f2d25f33cbc23178bc9b63db429e40f" }
 
 baseview = "0.4.1"
 keyboard-types = "0.8.3"

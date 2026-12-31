@@ -2128,7 +2128,7 @@ dependencies = [
 [[package]]
 name = "nih_plug"
 version = "0.0.0"
-source = "git+https://github.com/miteffects/nih-plug?rev=9d6d9edcf4d2c46afc42fcc8e2113387b4201a67#9d6d9edcf4d2c46afc42fcc8e2113387b4201a67"
+source = "git+https://github.com/miteffects/nih-plug?rev=dc01c1457f2d25f33cbc23178bc9b63db429e40f#dc01c1457f2d25f33cbc23178bc9b63db429e40f"
 dependencies = [
  "anyhow",
  "anymap3",
@@ -2159,7 +2159,7 @@ dependencies = [
 [[package]]
 name = "nih_plug_derive"
 version = "0.1.0"
-source = "git+https://github.com/miteffects/nih-plug?rev=9d6d9edcf4d2c46afc42fcc8e2113387b4201a67#9d6d9edcf4d2c46afc42fcc8e2113387b4201a67"
+source = "git+https://github.com/miteffects/nih-plug?rev=dc01c1457f2d25f33cbc23178bc9b63db429e40f#dc01c1457f2d25f33cbc23178bc9b63db429e40f"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2169,7 +2169,7 @@ dependencies = [
 [[package]]
 name = "nih_plug_xtask"
 version = "0.1.0"
-source = "git+https://github.com/miteffects/nih-plug?rev=9d6d9edcf4d2c46afc42fcc8e2113387b4201a67#9d6d9edcf4d2c46afc42fcc8e2113387b4201a67"
+source = "git+https://github.com/miteffects/nih-plug?rev=dc01c1457f2d25f33cbc23178bc9b63db429e40f#dc01c1457f2d25f33cbc23178bc9b63db429e40f"
 dependencies = [
  "anyhow",
  "cargo_metadata",
