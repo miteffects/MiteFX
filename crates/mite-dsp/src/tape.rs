@@ -456,8 +456,8 @@ struct Head {
     post: [[Tdf2; 7]; 2],
     bias_hp: Coeffs,
     kernel: [f32; LOSS_TAPS],
-    fir: [[f32; LOSS_TAPS]; 2],
-    fir_pos: usize,
+    /// The loss's input, oldest first: the `LOSS_TAPS − 1` samples before this stretch, then it.
+    fir: [[f32; LOSS_TAPS - 1 + CONTROL]; 2],
     core: [Ja; 2],
 }
 
@@ -483,8 +483,7 @@ impl Head {
             post: [[Tdf2::default(); 7]; 2],
             bias_hp: Coeffs::IDENTITY,
             kernel: [0.0; LOSS_TAPS],
-            fir: [[0.0; LOSS_TAPS]; 2],
-            fir_pos: 0,
+            fir: [[0.0; LOSS_TAPS - 1 + CONTROL]; 2],
             core: [Ja::default(); 2],
         }
     }
@@ -493,8 +492,7 @@ impl Head {
         self.os.reset();
         self.pre = [[Tdf2::default(); 3]; 2];
         self.post = [[Tdf2::default(); 7]; 2];
-        self.fir = [[0.0; LOSS_TAPS]; 2];
-        self.fir_pos = 0;
+        self.fir = [[0.0; LOSS_TAPS - 1 + CONTROL]; 2];
         self.core = [Ja::default(); 2];
     }
 }
@@ -540,8 +538,8 @@ pub struct Machine {
     g_last: f32,
     /// The bias the control step ramps from.
     b_last: f32,
-    hi: Vec<f32>,
-    lo: Vec<f32>,
+    /// The stretch at the high rate, per channel.
+    hi: [Vec<f32>; 2],
     heads_out: [[Vec<f32>; 2]; 2],
     telemetry: MachineTelemetry,
 }
@@ -578,8 +576,7 @@ impl Machine {
             countdown: 0,
             g_last: 1.0,
             b_last: 0.0,
-            hi: vec![0.0; CONTROL * 16],
-            lo: vec![0.0; CONTROL],
+            hi: [vec![0.0; CONTROL * 16], vec![0.0; CONTROL * 16]],
             heads_out: [
                 [vec![0.0; MAX_BLOCK], vec![0.0; MAX_BLOCK]],
                 [vec![0.0; MAX_BLOCK], vec![0.0; MAX_BLOCK]],
@@ -696,8 +693,27 @@ impl Machine {
     }
 
     /// Processes up to [`MAX_BLOCK`] samples of one or two channels in place.
-    #[allow(clippy::needless_range_loop)] // channels, heads' outputs and lines indexed together
     pub fn process(&mut self, channels: &mut [&mut [f32]], s: &MachineSettings) {
+        #[cfg(target_arch = "x86_64")]
+        if crate::wide() {
+            // SAFETY: the processor has AVX2.
+            return unsafe { self.process_wide(channels, s) };
+        }
+        self.process_body(channels, s);
+    }
+
+    /// [`Self::process_body`] compiled for AVX2 (the same arithmetic, so the same bits).
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    unsafe fn process_wide(&mut self, channels: &mut [&mut [f32]], s: &MachineSettings) {
+        self.process_body(channels, s);
+    }
+
+    /// The channels go through every step together: each is a chain in which a sample waits for
+    /// the one before, so two cost little more than one (2026-12-31).
+    #[inline(always)]
+    #[allow(clippy::needless_range_loop)] // channels, heads' outputs and lines indexed together
+    fn process_body(&mut self, channels: &mut [&mut [f32]], s: &MachineSettings) {
         let n_ch = channels.len().min(2);
         if n_ch == 0 {
             return;
@@ -719,7 +735,8 @@ impl Machine {
         }
         let target = Self::targets(s);
         let mut field_peak = 0.0f32;
-        let mut squash = 0.0f32;
+        // The least the tape gave back of what went on it, linear (its logarithm once, at the end).
+        let mut kept = 1.0f32;
 
         let mut start = 0;
         while start < len {
@@ -752,75 +769,100 @@ impl Machine {
                 };
                 let head = &mut self.heads[hi_idx];
                 let f = head.os.factor();
-                for c in 0..n_ch {
-                    // The record equaliser.
-                    for (i, v) in channels[c][start..end].iter().enumerate() {
-                        let mut x = f64::from(*v);
+                let m = n * f;
+                let mut lo = [[0.0f32; CONTROL]; 2];
+                // The record equaliser.
+                for i in 0..n {
+                    for c in 0..n_ch {
+                        let mut x = f64::from(channels[c][start + i]);
                         x = head.pre[c][0].process(&head.rec[0], x);
                         x = head.pre[c][1].process(&head.rec[1], x);
                         x = head.pre[c][2].process(&head.rec[2], x);
-                        self.lo[i] = x as f32;
+                        lo[c][i] = x as f32;
                     }
-                    head.os.up(c, &self.lo[..n], &mut self.hi[..n * f]);
-                    // The record level around the core alone, ramped sample by sample at the high
-                    // rate: nothing with memory but the tape sits between it and its undoing, so a
-                    // level change never leaves the filters holding audio at another scale.
-                    let step = (g - g_from) / (CONTROL * f) as f32;
-                    for (j, v) in self.hi[..n * f].iter_mut().enumerate() {
-                        let t = (into * f + j + 1) as f32 / (CONTROL * f) as f32;
-                        let gj = g_from + step * (into * f + j + 1) as f32;
+                }
+                let [hi_l, hi_r] = &mut self.hi;
+                let hi = [&mut hi_l[..m], &mut hi_r[..m]];
+                if n_ch == 2 {
+                    let [l, r] = hi;
+                    head.os.up_both([&lo[0][..n], &lo[1][..n]], [l, r]);
+                } else {
+                    head.os.up(0, &lo[0][..n], hi[0]);
+                }
+                // The record level around the core alone, ramped sample by sample at the high
+                // rate: nothing with memory but the tape sits between it and its undoing, so a
+                // level change never leaves the filters holding audio at another scale.
+                let step = (g - g_from) / (CONTROL * f) as f32;
+                for j in 0..m {
+                    let t = (into * f + j + 1) as f32 / (CONTROL * f) as f32;
+                    let gj = g_from + step * (into * f + j + 1) as f32;
+                    let p = JaParams {
+                        coupling: p0.coupling,
+                        pinning: p0.pinning + (p1.pinning - p0.pinning) * t,
+                        reversible: p0.reversible + (p1.reversible - p0.reversible) * t,
+                        h_in: 1.0,
+                    };
+                    let u = u0 + (u1 - u0) * t;
+                    for c in 0..n_ch {
+                        let v = &mut self.hi[c][j];
                         let x = *v * gj;
                         field_peak = field_peak.max(x.abs());
-                        let p = JaParams {
-                            coupling: p0.coupling,
-                            pinning: p0.pinning + (p1.pinning - p0.pinning) * t,
-                            reversible: p0.reversible + (p1.reversible - p0.reversible) * t,
-                            h_in: 1.0,
-                        };
-                        let u = u0 + (u1 - u0) * t;
                         let m = head.core[c].step(&p, FIELD * x) / u;
                         if x.abs() > 1e-3 {
-                            squash = squash.min((m / x).abs().max(1e-6).log10() * 20.0);
+                            kept = kept.min((m / x).abs().max(1e-6));
                         }
                         *v = m / gj;
                     }
-                    head.os.down(c, &self.hi[..n * f], &mut self.lo[..n]);
-                    let out = &mut self.heads_out[which][c];
-                    for i in 0..n {
+                }
+                if n_ch == 2 {
+                    let [l, r] = &mut lo;
+                    head.os.down_both([&self.hi[0][..m], &self.hi[1][..m]], [&mut l[..n], &mut r[..n]]);
+                } else {
+                    head.os.down(0, &self.hi[0][..m], &mut lo[0][..n]);
+                }
+                let pl = &head.play;
+                for i in 0..n {
+                    let shelf = sg0 + (sg1 - sg0) * (into + i + 1) as f32 / CONTROL as f32 - 1.0;
+                    for c in 0..n_ch {
                         // The tape's noise is on the tape: it goes through playback.
                         let noise = if hiss > 0.0 {
-                            {
-                                let r = &mut self.rng[c];
-                                (r.next() + r.next() + r.next() - 1.5) * 2.0
-                            }
+                            let r = &mut self.rng[c];
+                            (r.next() + r.next() + r.next() - 1.5) * 2.0
                         } else {
                             0.0
                         };
-                        let mut y = f64::from(self.lo[i] + noise * hiss * head.play.hiss);
-                        let pl = &head.play;
+                        let mut y = f64::from(lo[c][i] + noise * hiss * pl.hiss);
                         let st = &mut head.post[c];
                         y = st[0].process(&pl.de_bass, y);
                         y = st[1].process(&pl.de_treble, y);
                         y = st[2].process(&pl.de_comp, y);
-                        let shelf =
-                            sg0 + (sg1 - sg0) * (into + i + 1) as f32 / CONTROL as f32 - 1.0;
                         y += f64::from(shelf) * st[3].process(&head.bias_hp, y);
-                        // The head's loss.
-                        let ring = &mut head.fir[c];
-                        let pos = (head.fir_pos + i) % LOSS_TAPS;
-                        ring[pos] = y as f32;
-                        let mut acc = 0.0f32;
-                        for (k, h) in head.kernel.iter().enumerate() {
-                            acc += h * ring[(pos + LOSS_TAPS - k) % LOSS_TAPS];
+                        head.fir[c][LOSS_TAPS - 1 + i] = y as f32;
+                    }
+                }
+                // The head's loss, a tap at a time over the stretch.
+                for c in 0..n_ch {
+                    let line = &mut head.fir[c];
+                    let mut acc = [0.0f32; CONTROL];
+                    for (k, h) in head.kernel.iter().enumerate() {
+                        let from = LOSS_TAPS - 1 - k;
+                        for (a, x) in acc.iter_mut().zip(&line[from..from + CONTROL]) {
+                            *a += h * x;
                         }
-                        y = f64::from(acc);
+                    }
+                    line.copy_within(n..n + LOSS_TAPS - 1, 0);
+                    lo[c] = acc;
+                }
+                for i in 0..n {
+                    for c in 0..n_ch {
+                        let st = &mut head.post[c];
+                        let mut y = f64::from(lo[c][i]);
                         y = st[4].process(&pl.bump, y);
                         y = st[5].process(&pl.dip, y);
                         y = st[6].process(&pl.fringe, y);
-                        out[start + i] = y as f32;
+                        self.heads_out[which][c][start + i] = y as f32;
                     }
                 }
-                head.fir_pos = (head.fir_pos + n) % LOSS_TAPS;
             }
             self.countdown -= n;
             start = end;
@@ -892,7 +934,7 @@ impl Machine {
         }
         self.fade = fade;
         self.telemetry.field_peak = field_peak;
-        self.telemetry.squash_db = squash;
+        self.telemetry.squash_db = 20.0 * kept.log10();
     }
 }
 
@@ -943,6 +985,44 @@ mod tests {
             wow: 0.0,
             flutter: 0.0,
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_stereo_pair_is_two_channels_and_the_block_size_is_nothing() {
+        // Every setting moving, a speed change (two heads at once) and odd blocks among them.
+        let mut noise = Rng(0x1234_5678);
+        let l: Vec<f32> = (0..24_000).map(|_| 0.8 * (noise.next() - 0.5)).collect();
+        let r = sine(3100.0, 0.7, l.len());
+        for factor in [1, 2, 4, 8] {
+            let mut s = MachineSettings { on: true, bias: -0.3, wow: 0.2, flutter: 0.2, ..Default::default() };
+            let play = |channels: &[&Vec<f32>], blocks: &[usize]| {
+                s.speed = Speed::Ips15;
+                s.bias = -0.3;
+                let mut m = Machine::new(FS, factor, &s);
+                let mut out: Vec<Vec<f32>> = channels.iter().map(|c| c.to_vec()).collect();
+                let (mut at, mut k) = (0, 0);
+                while at < l.len() {
+                    // (Settings move at fixed samples, multiples of 6000, so every block ends there.)
+                    if at == 6000 {
+                        (s.bias, s.drive_db) = (0.6, 9.0);
+                    }
+                    if at == 12_000 {
+                        s.speed = Speed::ALL[0];
+                    }
+                    let n = blocks[k % blocks.len()].min(6000 - at % 6000);
+                    let mut chunk: Vec<&mut [f32]> = out.iter_mut().map(|c| &mut c[at..at + n]).collect();
+                    m.process(&mut chunk, &s);
+                    (at, k) = (at + n, k + 1);
+                }
+                s.drive_db = 0.0;
+                out.into_iter().map(|c| c.iter().map(|v| v.to_bits()).collect::<Vec<u32>>()).collect::<Vec<_>>()
+            };
+            let mut play = play;
+            let both = play(&[&l, &r], &[512]);
+            assert!(play(&[&l, &r], &[1, 7, 64, 13]) == both, "blocks, {factor}×");
+            assert!(play(&[&l], &[256])[0] == both[0], "left alone, {factor}×");
+            assert!(play(&[&r], &[256])[0] == both[1], "right alone, {factor}×");
         }
     }
 

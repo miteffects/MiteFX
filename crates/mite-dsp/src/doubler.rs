@@ -417,12 +417,13 @@ impl Sinc {
         let a = (pos - p as f64) as f32;
         let (c0, c1) = (&self.table[p], &self.table[p + 1]);
         let k = whole as usize;
-        let mut y = 0.0;
+        let x: [f32; SINC_TAPS] = line.run(k + 1 - SINC_TAPS / 2);
+        // The products several at once, their sum in the taps' order (so the same bits).
+        let mut part = [0.0f32; SINC_TAPS];
         for n in 0..SINC_TAPS {
-            let c = c0[n] + (c1[n] - c0[n]) * a;
-            y += c * line.tap(k + n + 1 - SINC_TAPS / 2);
+            part[n] = (c0[n] + (c1[n] - c0[n]) * a) * x[SINC_TAPS - 1 - n];
         }
-        y
+        part.iter().fold(0.0, |y, v| y + v)
     }
 }
 

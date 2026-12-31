@@ -796,6 +796,16 @@ impl Delay {
         self.buf[(self.pos.wrapping_sub(1 + d)) & self.mask]
     }
 
+    /// The `N` samples written `d` to `d + N − 1` samples ago, the newest last (in memory's order).
+    #[inline(always)]
+    pub(crate) fn run<const N: usize>(&self, d: usize) -> [f32; N] {
+        let first = self.pos.wrapping_sub(d + N) & self.mask;
+        match self.buf.get(first..first + N) {
+            Some(run) => run.try_into().expect("N samples"),
+            None => std::array::from_fn(|n| self.buf[(first + n) & self.mask]),
+        }
+    }
+
     /// The signal `d` (≥ 1) samples ago, cubic Lagrange through the four samples around it (the
     /// fraction always between the middle two, where it is passive).
     #[inline]
