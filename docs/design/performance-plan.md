@@ -37,3 +37,7 @@ Sat's shaper (half its CPU), workers that sleep until called instead of polling 
 ## Results
 
 **1, done (2026-12-31).** In REAPER, the same 14 s of audio: one clip 0.7 s of CPU, forty clips 0.8 s (was 43.6 s); memory beyond one clip's 6 MB (was 222 MB). Sources of equal sound share a buffer (`mite-ara`, so Leveler too), `level::Readings` keeps one reading per buffer, a clip's instances share its render when a project opens. Saving, editing and reopening checked in REAPER.
+
+**2, done (2026-12-31).** `mite_plugin::rest`: 15 effects sleep after 20 s of silence in and out, wake on the first sound, a parameter or their editor, and never sleep offline. The 45 states in silence: 46.9 % of a core before, 6.0 % after (what is left is Kit, which follows the transport, and Organ, which hums). Gate `sleep_in_silence_is_not_heard`: sound after a sleep equals sound without one (within 1e-3, the end of a long release; what runs freely, as LFOs, is elsewhere either way).
+
+**3, done (2026-12-31).** Mirrored phases together, and no interpolation where the filter's largest gain cannot reach the ceiling (detector) or the slice's peak so far (meters). Limit's default 3.24 → 1.81 %, the user's three 13.4 → 9.5 %; on loud music all the way through 12 to 25 % less. Skipping is bit-identical (tested); the new order of additions moves the output by at most −101 dBFS.

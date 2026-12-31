@@ -335,15 +335,29 @@ impl Loudness {
 /// `TAPS` taps. A sub-sample between `x[n]` and `x[n + 1]` needs `TAPS / 2` samples after it, so
 /// what [`TruePeak::push`] returns at sample `n` is the largest magnitude over the stretch
 /// `(x[n − D − 1], x[n − D]]`, `D` = [`TruePeak::DELAY`].
+///
+/// It was 41 % of Mite Limit's CPU (2026-12-31). So the phases that mirror each other (k and
+/// `phases` − k read the same taps from either end) are worked out together, and a caller that
+/// only needs to know about peaks over some level asks [`TruePeak::bound`] first.
 #[derive(Clone, Debug)]
 pub struct TruePeak {
     phases: usize,
-    /// Phase k (1…phases−1) at `taps[(k − 1) * TAPS ..]`, oldest sample first.
+    /// For each phase k under the middle, its taps' even part, then their odd part, `HALF` each
+    /// (oldest sample first); then the middle phase's first half, if there is one.
     taps: Vec<f32>,
-    /// The last `TAPS` samples, stored twice so a window is one slice; newest at `pos + TAPS − 1`.
-    hist: [f32; 2 * TAPS],
-    pos: usize,
+    /// The largest gain any phase has on any signal: the sum of its taps' magnitudes.
+    most: f32,
+    /// The samples, newest at `end − 1`; `TAPS + 1` of them are always there.
+    line: [f32; LINE],
+    end: usize,
+    /// The largest magnitude among the `TAPS` samples before the current stretch of `TAPS`, and in
+    /// it so far, and how far it has come.
+    loud: [f32; 2],
+    stretch: usize,
 }
+
+const HALF: usize = TAPS / 2;
+const LINE: usize = 8 * TAPS;
 
 /// Taps per phase.
 const TAPS: usize = 48;
@@ -367,8 +381,9 @@ impl TruePeak {
             }
             sum
         };
-        let mut taps = Vec::with_capacity((phases - 1) * TAPS);
-        for k in 1..phases {
+        let mut taps = Vec::with_capacity(phases * HALF);
+        let mut most = 1.0f32;
+        for k in 1..=phases / 2 {
             let frac = k as f64 / phases as f64;
             // Sample t (0 = oldest) sits at offset (t − (TAPS/2 − 1)) − frac from the sub-sample.
             let raw: Vec<f64> = (0..TAPS)
@@ -385,13 +400,24 @@ impl TruePeak {
                 .collect();
             // Unity at DC, so a constant reads its own value.
             let sum: f64 = raw.iter().sum();
-            taps.extend(raw.iter().map(|v| (v / sum) as f32));
+            let h = |t: usize| raw[t] / sum;
+            // (A hair over, for the rounding.)
+            most = most.max((1.0001 * (0..TAPS).map(|t| h(t).abs()).sum::<f64>()) as f32);
+            if 2 * k == phases {
+                taps.extend((0..HALF).map(|t| h(t) as f32));
+            } else {
+                taps.extend((0..HALF).map(|t| (0.5 * (h(t) + h(TAPS - 1 - t))) as f32));
+                taps.extend((0..HALF).map(|t| (0.5 * (h(t) - h(TAPS - 1 - t))) as f32));
+            }
         }
         Self {
             phases,
             taps,
-            hist: [0.0; 2 * TAPS],
-            pos: 0,
+            most,
+            line: [0.0; LINE],
+            end: TAPS + 1,
+            loud: [0.0; 2],
+            stretch: 0,
         }
     }
 
@@ -400,32 +426,93 @@ impl TruePeak {
     }
 
     pub fn reset(&mut self) {
-        self.hist = [0.0; 2 * TAPS];
-        self.pos = 0;
+        self.line = [0.0; LINE];
+        self.end = TAPS + 1;
+        self.loud = [0.0; 2];
+        self.stretch = 0;
     }
 
     /// Takes a sample; returns the largest magnitude over `(x[n − D − 1], x[n − D]]`.
     #[inline]
     pub fn push(&mut self, x: f32) -> f32 {
-        self.hist[self.pos] = x;
-        self.hist[self.pos + TAPS] = x;
-        self.pos = (self.pos + 1) % TAPS;
-        let window = &self.hist[self.pos..self.pos + TAPS];
-        // Oldest first: window[TAPS/2 − 1] is x[n − D − 1], the stretch's left end (left out),
-        // window[TAPS/2] is x[n − D], its right end; the phases fall between them.
-        let mut peak = window[TAPS / 2].abs();
-        for k in 0..self.phases - 1 {
-            let c = &self.taps[k * TAPS..(k + 1) * TAPS];
-            // Eight running sums, which the compiler keeps in vector registers (one alone waits
-            // for each addition: true peak was 43 % of Mite Limit's CPU, 2026-12-30).
+        self.feed(x);
+        self.peak()
+    }
+
+    /// Takes a sample. What it does to the peak: [`Self::bound`], [`Self::peak`].
+    #[inline]
+    pub fn feed(&mut self, x: f32) {
+        if self.end == LINE {
+            self.line.copy_within(LINE - TAPS - 1.., 0);
+            self.end = TAPS + 1;
+        }
+        self.line[self.end] = x;
+        self.end += 1;
+        if self.stretch == TAPS {
+            self.loud = [self.loud[1], 0.0];
+            self.stretch = 0;
+        }
+        self.stretch += 1;
+        self.loud[1] = self.loud[1].max(x.abs());
+    }
+
+    /// No less than [`Self::peak`] and [`Self::peak_before`] are, at next to no cost.
+    #[inline]
+    pub fn bound(&self) -> f32 {
+        self.most * self.loud[0].max(self.loud[1])
+    }
+
+    /// Never lets a caller skip a peak: what skipping is tested against.
+    #[cfg(test)]
+    pub(crate) fn unbounded(&mut self) {
+        self.most = f32::INFINITY;
+    }
+
+    /// The largest magnitude over `(x[n − D − 1], x[n − D]]`.
+    #[inline]
+    pub fn peak(&self) -> f32 {
+        self.peak_of(self.end)
+    }
+
+    /// What [`Self::peak`] was a sample ago.
+    #[inline]
+    pub fn peak_before(&self) -> f32 {
+        self.peak_of(self.end - 1)
+    }
+
+    #[inline]
+    fn peak_of(&self, end: usize) -> f32 {
+        let w: &[f32; TAPS] = self.line[end - TAPS..end].try_into().expect("a window");
+        // Oldest first: w[HALF − 1] is x[n − D − 1], the stretch's left end (left out), w[HALF] is
+        // x[n − D], its right end; the phases fall between them.
+        let mut peak = w[HALF].abs();
+        if self.phases < 2 {
+            return peak;
+        }
+        let (mut even, mut odd) = ([0.0f32; HALF], [0.0f32; HALF]);
+        for t in 0..HALF {
+            even[t] = w[t] + w[TAPS - 1 - t];
+            odd[t] = w[t] - w[TAPS - 1 - t];
+        }
+        // Eight running sums, which the compiler keeps in vector registers.
+        let dot = |c: &[f32], v: &[f32; HALF]| -> f32 {
             let mut acc = [0.0f32; 8];
-            for (a, b) in c.chunks_exact(8).zip(window.chunks_exact(8)) {
+            for (a, b) in c.chunks_exact(8).zip(v.chunks_exact(8)) {
                 for l in 0..8 {
                     acc[l] += a[l] * b[l];
                 }
             }
             let [a, b, c, d, e, f, g, h] = acc;
-            peak = peak.max((((a + e) + (b + f)) + ((c + g) + (d + h))).abs());
+            ((a + e) + (b + f)) + ((c + g) + (d + h))
+        };
+        let mut pairs = self.taps.chunks_exact(2 * HALF);
+        for c in &mut pairs {
+            let (e, o) = (dot(&c[..HALF], &even), dot(&c[HALF..], &odd));
+            // The larger of |e + o| and |e − o|.
+            peak = peak.max(e.abs() + o.abs());
+        }
+        if let c @ [_, ..] = pairs.remainder() {
+            peak = peak.max(dot(c, &even).abs());
         }
         peak
     }
@@ -444,6 +531,41 @@ pub fn true_peak_of(signal: &[f32], phases: usize) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each phase by itself, tap by tap, in f64.
+    fn peak_by_definition(x: &[f32], phases: usize) -> f64 {
+        let half = (TAPS / 2) as f64;
+        let i0 = |x: f64| (1..60).fold((1.0, 1.0), |(s, t), k| { let t = t * (x / (2.0 * k as f64)).powi(2); (s + t, t) }).0;
+        let w = &x[x.len() - TAPS..];
+        (1..phases).map(|k| {
+            let h: Vec<f64> = (0..TAPS).map(|t| { let d = t as f64 - (half - 1.0) - k as f64 / phases as f64; (PI * d).sin() / (PI * d) * i0(TP_BETA * (1.0 - (d / half).powi(2)).max(0.0).sqrt()) }).collect();
+            (h.iter().zip(w).map(|(h, x)| h * f64::from(*x)).sum::<f64>() / h.iter().sum::<f64>()).abs()
+        }).fold(f64::from(w[TAPS / 2].abs()), f64::max)
+    }
+
+    #[test]
+    fn the_peak_is_its_definition_and_never_over_its_bound() {
+        let mut seed = 7u32;
+        let mut x = vec![0.0f32; TAPS];
+        for phases in [1, 2, 3, 4, 8] {
+            let mut tp = TruePeak::new(phases);
+            x.truncate(TAPS);
+            let mut last = 0.0;
+            for n in 0..2000 {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                // Noise with quiet stretches, and full-scale alternation (the worst case).
+                let v = (seed as f32 / u32::MAX as f32 * 2.0 - 1.0) * if n / 300 % 2 == 0 { 1.0 } else { 0.001 };
+                let v = if n > 1500 { v.signum() } else { v };
+                x.push(v);
+                tp.feed(v);
+                let (peak, want) = (tp.peak(), peak_by_definition(&x, phases));
+                assert!((f64::from(peak) - want).abs() < 2e-6, "{phases} phases, sample {n}: {peak} for {want}");
+                assert_eq!(tp.peak_before(), last);
+                assert!(tp.bound() >= peak.max(last), "{phases} phases, sample {n}");
+                last = peak;
+            }
+        }
+    }
 
     const FS: f64 = 48000.0;
 

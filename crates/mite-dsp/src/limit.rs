@@ -336,7 +336,8 @@ pub struct Limiter {
     lookahead: usize,
     true_peak: bool,
     detectors: [TruePeak; 2],
-    last_peak: [f32; 2],
+    /// The peak a sample ago (`None`: too quiet to have been worked out).
+    last_peak: [Option<f32>; 2],
     min: [SlidingMin; 2],
     box1: [BoxAvg; 2],
     box2: [BoxAvg; 2],
@@ -359,7 +360,7 @@ impl Limiter {
             lookahead: 1,
             true_peak: false,
             detectors: [tp.clone(), tp],
-            last_peak: [0.0; 2],
+            last_peak: [None; 2],
             min: [SlidingMin::new(l), SlidingMin::new(l)],
             box1: [BoxAvg::new(l), BoxAvg::new(l)],
             box2: [BoxAvg::new(l), BoxAvg::new(l)],
@@ -396,7 +397,7 @@ impl Limiter {
             self.release[c] = Release::default();
             self.delay[c].reset();
         }
-        self.last_peak = [0.0; 2];
+        self.last_peak = [None; 2];
         self.coeffs = self.release_coeffs(&settings);
     }
 
@@ -450,15 +451,25 @@ impl Limiter {
     pub fn process(&mut self, x: [f32; 2], stereo: bool) -> ([f32; 2], [f32; 2]) {
         let chans = if stereo { 2 } else { 1 };
         let mut v = [0.0f32; 2];
-        for c in 0..chans {
-            v[c] = if self.true_peak {
-                let q = self.detectors[c].push(x[c]);
-                let both = q.max(self.last_peak[c]);
-                self.last_peak[c] = q;
-                both
+        if self.true_peak {
+            for c in 0..chans {
+                self.detectors[c].feed(x[c]);
+            }
+            // Where nothing between these samples can reach the ceiling, how far under it they
+            // stay changes nothing: no channel needs a gain, linked or not.
+            if (0..chans).any(|c| self.detectors[c].bound() > 1.0) {
+                for c in 0..chans {
+                    let q = self.detectors[c].peak();
+                    v[c] = q.max(self.last_peak[c].unwrap_or_else(|| self.detectors[c].peak_before()));
+                    self.last_peak[c] = Some(q);
+                }
             } else {
-                x[c].abs()
-            };
+                self.last_peak = [None; 2];
+            }
+        } else {
+            for c in 0..chans {
+                v[c] = x[c].abs();
+            }
         }
         if stereo && self.settings.link_transients > 0.0 {
             let loud = v[0].max(v[1]);
@@ -972,6 +983,33 @@ mod tests {
         // reduction than its fast release alone would (the slow envelope).
         assert!(times[4] > times[0] && times[3] > times[0], "{times:?}");
         assert!(times[2] > 0.035 * 3.0, "{times:?}");
+    }
+
+    #[test]
+    fn a_peak_too_quiet_to_matter_is_skipped_without_a_trace() {
+        let settings = Settings { link_transients: 0.5, link_release: 0.3, ..Settings::default() };
+        let make = |skip: bool| {
+            let mut lim = Limiter::new(48000.0, 256, 4);
+            if !skip {
+                // (Not a number would come of infinity × silence: the lines start with a sample.)
+                lim.detectors.iter_mut().for_each(TruePeak::unbounded);
+            }
+            lim.configure(96, true, settings);
+            lim
+        };
+        let (mut a, mut b) = (make(true), make(false));
+        let mut seed = 3u32;
+        let mut skipped = 0;
+        for i in 0..200_000 {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let noise = seed as f32 / u32::MAX as f32 * 2.0 - 1.0;
+            // Levels from far under the ceiling to far over it, the channels at different times.
+            let l = 2.0 * noise * (i as f32 * 0.0007).sin().powi(4) + 1e-6;
+            let r = 1.5 * (i as f32 * 0.9).sin() * (i as f32 * 0.0004).cos().powi(6) + 1e-6;
+            assert_eq!(a.process([l, r], true), b.process([l, r], true), "sample {i}");
+            skipped += usize::from(a.last_peak[0].is_none());
+        }
+        assert!((40_000..180_000).contains(&skipped), "{skipped}");
     }
 
     #[test]

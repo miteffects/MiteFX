@@ -341,6 +341,8 @@ pub struct LimitEngine {
     slice_len: usize,
     slice_pos: usize,
     acc: [f32; record::WIDTH],
+    /// The slice's largest input, output and true peak as heard, per channel, linear.
+    tops: [[f32; 2]; 3],
 }
 
 impl LimitEngine {
@@ -383,6 +385,7 @@ impl LimitEngine {
             tp_max: MINUS_INFINITY_DB,
             slice_tp: 0.0,
             slice_len: 1,
+            tops: [[0.0; 2]; 3],
             slice_pos: 0,
             acc: empty_record(),
         };
@@ -451,6 +454,7 @@ impl LimitEngine {
         self.slice_tp = 0.0;
         self.slice_pos = 0;
         self.acc = empty_record();
+        self.tops = [[0.0; 2]; 3];
     }
 
     fn index(factor: usize) -> usize {
@@ -650,8 +654,16 @@ impl LimitEngine {
                     // The input as the limiter judged it, at the output's time (so a peak and the
                     // gain it got land in the same record).
                     let x = dry * g;
-                    let peak = if self.active.true_peak { self.in_meter[ch].push(x).max(x.abs()) } else { x.abs() };
-                    self.acc[record::IN + ch] = self.acc[record::IN + ch].max(gain_to_db(peak));
+                    let mut peak = x.abs();
+                    if self.active.true_peak {
+                        // (Only where it could be the slice's largest.)
+                        let m = &mut self.in_meter[ch];
+                        m.feed(x);
+                        if m.bound() > self.tops[0][ch] {
+                            peak = peak.max(m.peak());
+                        }
+                    }
+                    self.tops[0][ch] = self.tops[0][ch].max(peak);
                     // The master, as rendered: what the column measures.
                     let master = wet * (1.0 - delta) + (x * dip - wet) * delta;
                     out[ch] = master * (1.0 - bypass) + dry * bypass;
@@ -662,12 +674,18 @@ impl LimitEngine {
                     let y = if dither { self.dither.process(ch, y) } else { y };
                     channels[ch][start + i] = y;
                     let a = &mut self.acc;
-                    a[record::OUT + ch] = a[record::OUT + ch].max(gain_to_db(y.abs()));
+                    self.tops[1][ch] = self.tops[1][ch].max(y.abs());
                     a[record::GR + ch] = a[record::GR + ch].min(gain_to_db(self.reduction[ch][i]));
                     // The master's true peak (for the column); the record shows it as heard.
-                    let tp = self.meter[ch].push(out[ch]);
-                    self.slice_tp = self.slice_tp.max(tp);
-                    a[record::TP + ch] = a[record::TP + ch].max(gain_to_db(tp * preview * (unity + (1.0 - unity) * bypass)));
+                    let heard = preview * (unity + (1.0 - unity) * bypass);
+                    let m = &mut self.meter[ch];
+                    m.feed(out[ch]);
+                    let bound = m.bound();
+                    if bound > self.slice_tp || bound * heard > self.tops[2][ch] {
+                        let tp = m.peak();
+                        self.slice_tp = self.slice_tp.max(tp);
+                        self.tops[2][ch] = self.tops[2][ch].max(tp * heard);
+                    }
                 }
                 if !stereo {
                     out[1] = out[0];
@@ -675,6 +693,11 @@ impl LimitEngine {
                 self.loudness.push(out[0], stereo.then_some(out[1]));
                 self.acc[record::CEILING] = gain_to_db(c);
                 self.acc[record::CLIP] = self.acc[record::CLIP].min(gain_to_db(1.0 - self.clip_delay.read(0, i)));
+            }
+            for (k, top) in [record::IN, record::OUT, record::TP].into_iter().zip(self.tops) {
+                for ch in 0..n_ch {
+                    self.acc[k + ch] = self.acc[k + ch].max(gain_to_db(top[ch]));
+                }
             }
             if !stereo {
                 for k in [record::IN, record::OUT, record::GR, record::TP] {
@@ -690,6 +713,7 @@ impl LimitEngine {
                 self.slice_tp = 0.0;
                 history.push(&self.acc);
                 self.acc = empty_record();
+                self.tops = [[0.0; 2]; 3];
                 self.slice_pos = 0;
             }
             self.refill = self.refill.saturating_sub(n);
