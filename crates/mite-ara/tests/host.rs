@@ -117,11 +117,14 @@ struct Dc {
 
 impl Dc {
     fn new() -> Self {
+        Self::with(host())
+    }
+
+    fn with(h: ARADocumentControllerHostInstance) -> Self {
         let f = unsafe { std::ptr::read_unaligned(mite_ara::factory(&INFO)) };
         assert_eq!(unsafe { CStr::from_ptr(f.factoryID) }, INFO.factory_id);
         let config = ARAInterfaceConfiguration { structSize: std::mem::size_of::<ARAInterfaceConfiguration>(), desiredApiGeneration: kARAAPIGeneration_2_0_Final as ARAAPIGeneration, assertFunctionAddress: std::ptr::null_mut() };
         unsafe { f.initializeARAWithConfiguration.unwrap()(&config) };
-        let h = host();
         let props = ARADocumentProperties { structSize: std::mem::size_of::<ARADocumentProperties>(), name: c"Song".as_ptr() };
         let inst = unsafe { std::ptr::read_unaligned(f.createDocumentControllerWithDocument.unwrap()(&h, &props)) };
         Self { r: inst.documentControllerRef, i: unsafe { std::ptr::read_unaligned(inst.documentControllerInterface) } }
@@ -256,4 +259,28 @@ fn the_clap_extension_names() {
     }
     assert!(unsafe { is_one_of(c"com.celemony.ara.plugin_extension.draft/1".as_ptr(), &PLUGIN_EXTENSION_IDS) });
     assert!(!unsafe { is_one_of(c"clap.params".as_ptr(), &PLUGIN_EXTENSION_IDS) });
+}
+
+/// (2026-12-31: every first edit of a note took REAPER down on Windows.) A host made for an older
+/// ARA has a shorter table: what lies behind it is not a function.
+#[test]
+fn a_host_of_an_older_ara_is_not_called_past_the_end_of_its_table() {
+    // SAFETY: never called: that is the test.
+    let junk = unsafe { std::mem::transmute::<usize, unsafe extern "C" fn(ARAModelUpdateControllerHostRef)>(0x30) };
+    let table: &'static ARAModelUpdateControllerInterface = Box::leak(Box::new(ARAModelUpdateControllerInterface {
+        structSize: std::mem::offset_of!(ARAModelUpdateControllerInterface, notifyDocumentDataChanged),
+        notifyDocumentDataChanged: Some(junk),
+        ..MODEL_UPDATE
+    }));
+    let dc = Dc::with(ARADocumentControllerHostInstance { modelUpdateControllerInterface: table, ..host() });
+    let audio = audio();
+    populate(&dc, &audio, c"older-mod");
+    // SAFETY: a ref the factory made.
+    let doc = unsafe { mite_ara::document(dc.r) };
+    let m = *doc.snapshot().modifications.keys().next().expect("a modification");
+    doc.set_state(m, "edited".into(), false);
+    // SAFETY: as a host calls it.
+    unsafe { dc.i.notifyModelUpdates.expect("notify")(dc.r) };
+    // (The sound is read on its own thread: not taken away under it.)
+    assert!(doc.wait_reads(Duration::from_secs(10)));
 }

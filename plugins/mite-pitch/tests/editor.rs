@@ -766,3 +766,56 @@ fn undoing_a_note_leaves_the_leveling_alone() {
     assert_eq!(s.edits()[0].shift_cents, 0.0);
     assert_eq!(s.level().amount, 0.5);
 }
+
+/// (A crash on Windows while a note was moved, 2026-12-31.) Whatever is dragged with whatever tool,
+/// however far and however the view is zoomed meanwhile, the editor and its worker live on.
+#[test]
+fn any_drag_at_all_leaves_the_editor_and_its_worker_alive() {
+    let (mut view, host, shared) = ready("ed-any-drag");
+    let s = &shared.session;
+    let mut seed = std::env::var("SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(0x9E37_79B9_7F4A_7C15u64);
+    let mut rnd = move |lo: f64, hi: f64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        lo + (hi - lo) * (seed >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let rounds = std::env::var("ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(150);
+    let (w, h) = view.logical_size();
+    for round in 0..rounds {
+        let mods = Modifiers { shift: rnd(0.0, 1.0) < 0.15, alt: rnd(0.0, 1.0) < 0.2, ctrl: rnd(0.0, 1.0) < 0.1, meta: false };
+        if rnd(0.0, 1.0) < 0.3 {
+            let key = char::from(b'1' + rnd(0.0, 9.0) as u8);
+            view.event(&UiEvent::KeyDown { key: Key::Character(key), mods: MODS }, &host);
+        }
+        let n = s.analysis().map_or(0, |a| a.notes.len());
+        let on = view.note_rect(rnd(0.0, n.max(1) as f64) as usize).map(|r| r.center());
+        let mut at = on.filter(|_| rnd(0.0, 1.0) < 0.8).unwrap_or(Point::new(rnd(0.0, w), rnd(0.0, h)));
+        view.event(&UiEvent::PointerMove { pos: at, mods }, &host);
+        view.event(&UiEvent::PointerDown { pos: at, button: MouseButton::Left, mods }, &host);
+        for _ in 0..rnd(1.0, 9.0) as usize {
+            at += (rnd(-60.0, 60.0), rnd(-150.0, 150.0));
+            view.event(&UiEvent::PointerMove { pos: at, mods }, &host);
+            match rnd(0.0, 12.0) as usize {
+                0 => { view.event(&UiEvent::Wheel { pos: at, lines: rnd(-4.0, 4.0) as f32, mods }, &host); }
+                1 => { view.event(&UiEvent::KeyDown { key: Key::Character('z'), mods: Modifiers { ctrl: true, ..MODS } }, &host); }
+                2 => { view.event(&UiEvent::PointerLeft, &host); }
+                _ => {}
+            }
+            view.tick(&host);
+            draw(&mut view, &host);
+        }
+        view.event(&UiEvent::PointerUp { pos: at, button: MouseButton::Left, mods }, &host);
+        if rnd(0.0, 1.0) < 0.1 {
+            view.event(&UiEvent::DoubleClick { pos: at, mods }, &host);
+        }
+        view.event(&UiEvent::KeyDown { key: Key::Escape, mods: MODS }, &host);
+        view.tick(&host);
+        draw(&mut view, &host);
+        let start = std::time::Instant::now();
+        while s.busy() {
+            assert!(start.elapsed().as_secs() < 20, "round {round}: the worker is gone or hangs; edits {:?}", s.edits());
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+}

@@ -155,3 +155,7 @@ and reopens without trouble. The editor-only instance passes its input through; 
 instance renders. Edits go from the editor through the document (state, version) to the
 player's worker. Tested with a Rust host binding both kinds. Mite Gate (no ARA) also loads fine
 with the new wrapper.
+
+## Windows: the first edit crashed REAPER (2026-12-31, user: "crash on windows machine when i tried to move a note up/down")
+
+After an edit the plug-in tells the host its document changed (`notifyDocumentDataChanged`). That function is ARA 2.3's; REAPER's table ends before it and says so in its `structSize`, which was not looked at: on Windows what lies behind the table was called (a jump to 0x30). On Linux the same read went unnoticed. `mite-ara` now takes every struct of the host's only as far as its size says (`of_host`); what is missing is not there. Mite Leveler had the same crash waiting. Found with the published Windows build in Windows REAPER under wine, notes dragged by a script: down at the first drag, every time.

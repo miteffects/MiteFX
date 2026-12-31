@@ -164,6 +164,23 @@ fn string(p: *const c_char) -> String {
     unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()
 }
 
+/// The struct at `p`, as much of it as the host has: every ARA struct begins with its size, and a
+/// host made for an older ARA gives a shorter one. What it lacks is zero (a function: `None`). Read
+/// whole, the end is whatever lies behind it: on Windows REAPER crashed in the first edit's
+/// `notifyDocumentDataChanged`, which its table does not have (2026-12-31).
+///
+/// # Safety
+/// `p` is a valid ARA struct whose first field is its `structSize`, and `T` may be all zero.
+unsafe fn of_host<T: Copy>(p: *const T) -> T {
+    let mut out = std::mem::MaybeUninit::<T>::zeroed();
+    // SAFETY: the size comes first; no more is read than the host has, or written than `out` holds.
+    unsafe {
+        let size = std::ptr::read_unaligned(p.cast::<ARASize>()).min(size_of::<T>());
+        std::ptr::copy_nonoverlapping(p.cast::<u8>(), out.as_mut_ptr().cast::<u8>(), size);
+        out.assume_init()
+    }
+}
+
 /// The host's interfaces, copied at creation (plain pointers the host keeps valid for the
 /// document controller's life).
 #[derive(Clone, Copy)]
@@ -260,7 +277,7 @@ impl Document {
             return;
         }
         // SAFETY: the host's content access interface.
-        let ca: ARAContentAccessControllerInterface = unsafe { std::ptr::read_unaligned(h.contentAccessControllerInterface) };
+        let ca: ARAContentAccessControllerInterface = unsafe { of_host(h.contentAccessControllerInterface) };
         let (Some(available), Some(create), Some(count), Some(data), Some(destroy)) = (ca.isMusicalContextContentAvailable, ca.createMusicalContextContentReader, ca.getContentReaderEventCount, ca.getContentReaderDataForEvent, ca.destroyContentReader) else { return };
         let Some(host_ref) = self.lock().contexts.get(&id).map(|c| c.host_ref) else { return };
         let ctl = h.contentAccessControllerHostRef;
@@ -323,7 +340,7 @@ impl Document {
             return;
         }
         // SAFETY: the host's interface, called from inside its notifyModelUpdates().
-        let mu: ARAModelUpdateControllerInterface = unsafe { std::ptr::read_unaligned(h.modelUpdateControllerInterface) };
+        let mu: ARAModelUpdateControllerInterface = unsafe { of_host(h.modelUpdateControllerInterface) };
         if let Some(f) = mu.notifyDocumentDataChanged {
             // SAFETY: as above.
             unsafe { f(h.modelUpdateControllerHostRef) };
@@ -363,13 +380,13 @@ impl Document {
     fn playback(&self) -> Option<ARAPlaybackControllerInterface> {
         let p = self.host.0.playbackControllerInterface;
         // SAFETY: a host interface pointer (null when the host offers no playback control).
-        (!p.is_null()).then(|| unsafe { std::ptr::read_unaligned(p) })
+        (!p.is_null()).then(|| unsafe { of_host(p) })
     }
 
     fn audio_access(&self) -> Option<ARAAudioAccessControllerInterface> {
         let p = self.host.0.audioAccessControllerInterface;
         // SAFETY: a host interface pointer.
-        (!p.is_null()).then(|| unsafe { std::ptr::read_unaligned(p) })
+        (!p.is_null()).then(|| unsafe { of_host(p) })
     }
 
     /// Starts reading a source's audio: the reader is made here (model thread), the reading
@@ -514,7 +531,7 @@ impl Document {
     fn read_archive(&self, reader: ARAArchiveReaderHostRef) -> Option<Vec<u8>> {
         let h = self.host.0;
         // SAFETY: the host's archiving interface.
-        let ai: ARAArchivingControllerInterface = unsafe { std::ptr::read_unaligned(h.archivingControllerInterface) };
+        let ai: ARAArchivingControllerInterface = unsafe { of_host(h.archivingControllerInterface) };
         let (size, read) = (ai.getArchiveSize?, ai.readBytesFromArchive?);
         // SAFETY: as above.
         let n = unsafe { size(h.archivingControllerHostRef, reader) };
@@ -526,7 +543,7 @@ impl Document {
     fn write_archive(&self, writer: ARAArchiveWriterHostRef, bytes: &[u8]) -> bool {
         let h = self.host.0;
         // SAFETY: the host's archiving interface.
-        let ai: ARAArchivingControllerInterface = unsafe { std::ptr::read_unaligned(h.archivingControllerInterface) };
+        let ai: ARAArchivingControllerInterface = unsafe { of_host(h.archivingControllerInterface) };
         let Some(write) = ai.writeBytesToArchive else { return false };
         // SAFETY: `bytes` is valid for its length.
         unsafe { write(h.archivingControllerHostRef, writer, 0, bytes.len(), bytes.as_ptr()) != 0 }
@@ -636,7 +653,7 @@ unsafe extern "C" fn create_document_controller(host: *const ARADocumentControll
         return std::ptr::null();
     }
     // SAFETY: the host passes a valid host instance.
-    let host = Host(unsafe { std::ptr::read_unaligned(host) });
+    let host = Host(unsafe { of_host(host) });
     let doc = Arc::new(Document { host, model: Mutex::new(Model::default()), version: AtomicU64::new(0), reads: Mutex::new(BTreeMap::new()), instances: Mutex::new(Vec::new()), dirty: AtomicBool::new(false), shared: Mutex::new(BTreeMap::new()) });
     let r = Arc::into_raw(doc) as ARADocumentControllerRef;
     // The instance struct lives as long as the document (freed in `dc_destroy`).
@@ -712,7 +729,7 @@ unsafe extern "C" fn dc_create_context(r: ARADocumentControllerRef, h: ARAMusica
         let mut m = d.lock();
         let id = m.id();
         // SAFETY: valid properties for the call.
-        let name = if p.is_null() { String::new() } else { string(unsafe { std::ptr::read_unaligned(p) }.name) };
+        let name = if p.is_null() { String::new() } else { string(unsafe { of_host(p) }.name) };
         m.contexts.insert(id, MusicalContext { name, host_ref: h as usize, ..MusicalContext::default() });
         id
     };
@@ -725,7 +742,7 @@ unsafe extern "C" fn dc_update_context(r: ARADocumentControllerRef, c: ARAMusica
     let d = doc!(r);
     if !p.is_null() {
         // SAFETY: valid properties for the call.
-        let name = string(unsafe { std::ptr::read_unaligned(p) }.name);
+        let name = string(unsafe { of_host(p) }.name);
         if let Some(x) = d.lock().contexts.get_mut(&id_of(c)) {
             x.name = name;
         }
@@ -743,7 +760,7 @@ unsafe extern "C" fn dc_destroy_context(r: ARADocumentControllerRef, c: ARAMusic
 
 fn source_props(p: *const ARAAudioSourceProperties) -> Option<ARAAudioSourceProperties> {
     // SAFETY: valid properties for the call.
-    (!p.is_null()).then(|| unsafe { std::ptr::read_unaligned(p) })
+    (!p.is_null()).then(|| unsafe { of_host(p) })
 }
 
 unsafe extern "C" fn dc_create_source(r: ARADocumentControllerRef, h: ARAAudioSourceHostRef, p: *const ARAAudioSourceProperties) -> ARAAudioSourceRef {
@@ -828,7 +845,7 @@ fn modification_props(p: *const ARAAudioModificationProperties) -> (String, Stri
         return (String::new(), String::new());
     }
     // SAFETY: valid properties for the call.
-    let p = unsafe { std::ptr::read_unaligned(p) };
+    let p = unsafe { of_host(p) };
     (string(p.name), string(p.persistentID))
 }
 
@@ -876,7 +893,7 @@ unsafe extern "C" fn dc_destroy_modification(r: ARADocumentControllerRef, md: AR
 
 fn region_props(p: *const ARAPlaybackRegionProperties) -> Option<ARAPlaybackRegionProperties> {
     // SAFETY: valid properties for the call.
-    (!p.is_null()).then(|| unsafe { std::ptr::read_unaligned(p) })
+    (!p.is_null()).then(|| unsafe { of_host(p) })
 }
 
 unsafe extern "C" fn dc_create_region(r: ARADocumentControllerRef, md: ARAAudioModificationRef, h: ARAPlaybackRegionHostRef, p: *const ARAPlaybackRegionProperties) -> ARAPlaybackRegionRef {
@@ -954,7 +971,7 @@ unsafe extern "C" fn dc_destroy_reader(_r: ARADocumentControllerRef, _c: ARACont
 unsafe extern "C" fn dc_create_sequence(r: ARADocumentControllerRef, _h: ARARegionSequenceHostRef, p: *const ARARegionSequenceProperties) -> ARARegionSequenceRef {
     let d = doc!(r);
     // SAFETY: valid properties for the call.
-    let props = (!p.is_null()).then(|| unsafe { std::ptr::read_unaligned(p) });
+    let props = (!p.is_null()).then(|| unsafe { of_host(p) });
     let mut m = d.lock();
     let id = m.id();
     m.sequences.insert(id, props.map(|p| string(p.name)).unwrap_or_default());
@@ -967,7 +984,7 @@ unsafe extern "C" fn dc_create_sequence(r: ARADocumentControllerRef, _h: ARARegi
 unsafe extern "C" fn dc_update_sequence(r: ARADocumentControllerRef, s: ARARegionSequenceRef, p: *const ARARegionSequenceProperties) {
     let d = doc!(r);
     // SAFETY: valid properties for the call.
-    let props = (!p.is_null()).then(|| unsafe { std::ptr::read_unaligned(p) });
+    let props = (!p.is_null()).then(|| unsafe { of_host(p) });
     let mut m = d.lock();
     if let (Some(x), Some(p)) = (m.sequences.get_mut(&id_of(s)), props) {
         *x = string(p.name);
@@ -1011,7 +1028,7 @@ unsafe extern "C" fn dc_restore_objects(r: ARADocumentControllerRef, reader: ARA
     let mut map = BTreeMap::new();
     if !filter.is_null() {
         // SAFETY: a valid filter for the call.
-        let f = unsafe { std::ptr::read_unaligned(filter) };
+        let f = unsafe { of_host(filter) };
         let (a, c) = (strings(f.audioModificationIDsCount, f.audioModificationArchiveIDs), strings(f.audioModificationIDsCount, f.audioModificationCurrentIDs));
         map.extend(a.into_iter().zip(c));
     }
@@ -1022,7 +1039,7 @@ unsafe extern "C" fn dc_store_objects(r: ARADocumentControllerRef, writer: ARAAr
     let d = doc!(r);
     let only: Option<Vec<u64>> = (!filter.is_null()).then(|| {
         // SAFETY: a valid filter for the call.
-        let f = unsafe { std::ptr::read_unaligned(filter) };
+        let f = unsafe { of_host(filter) };
         if f.audioModificationRefs.is_null() {
             Vec::new()
         } else {
@@ -1203,7 +1220,7 @@ unsafe extern "C" fn view_selection(r: ARAEditorViewRef, sel: *const ARAViewSele
         return;
     }
     // SAFETY: a valid selection for the call.
-    let s = unsafe { std::ptr::read_unaligned(sel) };
+    let s = unsafe { of_host(sel) };
     let ids: Vec<u64> = if s.playbackRegionRefs.is_null() {
         Vec::new()
     } else {
