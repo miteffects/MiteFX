@@ -138,6 +138,8 @@ impl ClapPlugin for MiteKit {
         Arc::as_ptr(&self.member).cast()
     }
 
+    // (The signature is the framework's; the host's pointer is valid by its contract.)
+    #[allow(clippy::not_unsafe_ptr_arg_deref)]
     fn clap_host(context: *const c_void, host: *const c_void, main: MainThread<Self>) {
         // SAFETY: a live host past `init`; let go in `clap_host_gone`.
         meet(context, unsafe { TrackItems::from_clap(host) }, main);
@@ -156,6 +158,8 @@ impl Vst3Plugin for MiteKit {
         Arc::as_ptr(&self.member).cast()
     }
 
+    // (The signature is the framework's; the host's pointer is valid by its contract.)
+    #[allow(clippy::not_unsafe_ptr_arg_deref)]
     fn vst3_host(context: *const c_void, host: *mut c_void, main: MainThread<Self>) {
         // SAFETY: the host's own context; let go in `vst3_host_gone`.
         meet(context, unsafe { TrackItems::from_vst3(host) }, main);
