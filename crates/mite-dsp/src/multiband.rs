@@ -252,11 +252,11 @@ impl Measured for MbSettings {
         let mut core = Core::new(sound.rate);
         core.reset(&s);
         let (layout, cross) = (core.layout, core.cross);
-        let split = |splits: &mut Split<BANDS>, x: &[Vec<f32>], eq: Option<(&[Sections; KEY_BANDS], &mut KeyFilters)>| {
+        let split = |splits: &mut Split<BANDS>, x: &[mite_core::Pages<f32>], eq: Option<(&[Sections; KEY_BANDS], &mut KeyFilters)>| {
             let mut out: Vec<Vec<Vec<f32>>> = vec![vec![Vec::with_capacity(x[0].len()); x.len()]; BANDS];
             let mut eq = eq;
             for (c, x) in x.iter().enumerate() {
-                for &x in x {
+                for &x in x.iter() {
                     let mut y = f64::from(x);
                     if let Some((sections, filters)) = &mut eq {
                         for (sections, filters) in sections.iter().zip(&mut filters[c]) {

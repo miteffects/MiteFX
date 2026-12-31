@@ -10,6 +10,7 @@
 
 use std::sync::Arc;
 
+use mite_core::Pages;
 use realfft::num_complex::Complex;
 use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
 
@@ -121,6 +122,17 @@ impl KernelSet {
     }
 }
 
+/// Pairs of numbers as the complex values they are.
+fn bins_of(x: &[f64]) -> &[Complex<f64>] {
+    // SAFETY: `Complex<f64>` is `repr(C)`: two `f64`, aligned like one.
+    unsafe { std::slice::from_raw_parts(x.as_ptr().cast(), x.len() / 2) }
+}
+
+fn bins_mut(x: &mut [f64]) -> &mut [Complex<f64>] {
+    // SAFETY: as above.
+    unsafe { std::slice::from_raw_parts_mut(x.as_mut_ptr().cast(), x.len() / 2) }
+}
+
 /// Stereo partitioned convolver. Buffers are sized in [`new`](Self::new) for the longest kernel
 /// it will ever run; everything after that is allocation-free.
 pub struct Convolver {
@@ -137,7 +149,10 @@ pub struct Convolver {
     /// Per channel: the previous input block, and the frequency-domain delay line of input-frame
     /// spectra (`max_partitions` slots of `block + 1` bins; `head` is the newest).
     prev: [Vec<f64>; 2],
-    fdl: [Vec<Complex<f64>>; 2],
+    /// No memory until something plays (most convolvers of a full project never do).
+    fdl: [Pages<f64>; 2],
+    /// Nothing went in since the last reset.
+    silent: bool,
     head: usize,
     /// Per channel: the block being collected, and the last block's output from the current and
     /// the outgoing kernel. `pos` is the position in the block.
@@ -176,10 +191,8 @@ impl Convolver {
             time: vec![0.0; 2 * block],
             acc: vec![Complex::default(); bins],
             prev: [zeros(), zeros()],
-            fdl: [
-                vec![Complex::default(); max_partitions * bins],
-                vec![Complex::default(); max_partitions * bins],
-            ],
+            fdl: std::array::from_fn(|_| Pages::zeros(2 * max_partitions * bins)),
+            silent: true,
             head: 0,
             input: [zeros(), zeros()],
             out_new: [zeros(), zeros()],
@@ -254,18 +267,22 @@ impl Convolver {
 
     /// Clears the signal history (not the kernels). Allocation-free.
     pub fn reset(&mut self) {
+        self.pos = 0;
+        if std::mem::replace(&mut self.silent, true) {
+            return;
+        }
         for c in 0..2 {
             self.prev[c].fill(0.0);
-            self.fdl[c].fill(Complex::default());
+            self.fdl[c].fill(0.0);
             self.input[c].fill(0.0);
             self.out_new[c].fill(0.0);
             self.out_old[c].fill(0.0);
         }
-        self.pos = 0;
     }
 
     /// Convolves a stereo buffer in place. Allocation- and lock-free.
     pub fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        self.silent = false;
         for (l, r) in left.iter_mut().zip(right.iter_mut()) {
             let i = self.pos;
             // A non-finite input sample would poison the delay line for the kernel's whole length
@@ -316,7 +333,7 @@ impl Convolver {
             self.frame[..block].copy_from_slice(&self.prev[c]);
             self.frame[block..].copy_from_slice(&self.input[c]);
             self.prev[c].copy_from_slice(&self.input[c]);
-            let slot = &mut self.fdl[c][self.head * bins..(self.head + 1) * bins];
+            let slot = &mut bins_mut(&mut self.fdl[c])[self.head * bins..(self.head + 1) * bins];
             // Buffers are sized by the planner, so the only possible error is about input values;
             // the transform still runs, and the audio thread must never panic.
             let _ = self
@@ -340,7 +357,7 @@ impl Convolver {
             self.acc.fill(Complex::default());
             for p in 0..k.partitions {
                 let slot = (self.head + self.max_partitions - p) % self.max_partitions;
-                let x = |c: usize| &self.fdl[c][slot * bins..(slot + 1) * bins];
+                let x = |c: usize| &bins_of(&self.fdl[c])[slot * bins..(slot + 1) * bins];
                 // (input channel, kernel index) pairs feeding this output.
                 let (terms, count) = match (k.layout, out) {
                     (KernelLayout::Shared, o) => ([(o, 0), (0, 0)], 1),

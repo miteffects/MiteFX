@@ -17,14 +17,19 @@
 //! suddenly drops"). So a short excerpt of the sample answers first, with what it was off at the last
 //! settings added; a measurement is given up as soon as newer settings wait; and Sat plays a drive
 //! moved by hand together with its makeup ([`AutoLink::heard`]).
+//!
+//! Every instance carries this, used or not, so what is not needed takes no memory (2026-12-31):
+//! the ring's right channel while it equals the left, its key while there is none, and the sample
+//! is kept packed (`Packed`), its sound only while the worker is busy.
 
 use std::cell::RefCell;
+use std::ops::Deref;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use mite_core::{request_line, triple_buffer, AtomicF32, Bell, RequestReader, RequestWriter, TripleReader, TripleWriter, Worker};
+use mite_core::{request_line, triple_buffer, AtomicF32, Bell, Pages, RequestReader, RequestWriter, TripleReader, TripleWriter, Turn, Worker};
 use crate::loudness::KWeighting;
 
 /// The sound is kept and judged in pieces this long, ms.
@@ -52,6 +57,8 @@ const EXCERPT: usize = 7;
 const SETTLE: usize = 3;
 /// A pause this long between moves of a control starts a new one, with a fresh sample.
 const NEW_MOVE: Duration = Duration::from_millis(1000);
+/// The worker lets go of the unpacked sample when nothing was asked for this long.
+const QUIET: Duration = Duration::from_secs(3);
 /// A move by hand waits at most this long for its makeup ([`AutoLink::heard`]), s; moves this long
 /// after the last touch are automation's.
 const HOLD_MAX: f32 = 0.25;
@@ -99,7 +106,9 @@ pub fn whole<T: Default>(v: T) -> [T; PARTS] {
 
 /// The last seconds of sound, written by the audio thread piece by piece.
 struct Ring {
-    channels: [Vec<AtomicF32>; CHANNELS],
+    channels: [Pages<AtomicF32>; CHANNELS],
+    /// What each piece has beyond its left channel ([`WIDE`], [`KEYED`]); the rest is not written.
+    has: [AtomicU8; PIECES + 1],
     piece: usize,
     rate: f32,
     /// Pieces kept so far (the next one is written at `kept % (PIECES + 1)`).
@@ -109,11 +118,16 @@ struct Ring {
     held: AtomicBool,
 }
 
+/// A right channel that is not the left's copy; a key that is not silence.
+const WIDE: u8 = 1;
+const KEYED: u8 = 2;
+
 impl Ring {
     fn new(rate: f32) -> Self {
         let piece = ((PIECE_MS * 0.001 * rate) as usize).max(1);
         Self {
-            channels: std::array::from_fn(|_| (0..piece * (PIECES + 1)).map(|_| AtomicF32::new(0.0)).collect()),
+            channels: std::array::from_fn(|_| Pages::zeros(piece * (PIECES + 1))),
+            has: std::array::from_fn(|_| AtomicU8::new(0)),
             piece,
             rate,
             kept: AtomicUsize::new(0),
@@ -123,7 +137,7 @@ impl Ring {
     }
 
     /// Worker: the sound kept, oldest first, if there is enough of it.
-    fn take(&self, full_range: bool) -> Option<Sample> {
+    fn take(&self, full_range: bool) -> Option<Packed> {
         if self.kept.load(Ordering::Acquire) < PIECES_MIN {
             return None;
         }
@@ -136,11 +150,21 @@ impl Ring {
         let kept = self.kept.load(Ordering::Acquire);
         let n = kept.min(PIECES);
         let read = |c: usize| -> Vec<f32> {
-            (kept - n..kept).flat_map(|p| { let at = p % (PIECES + 1) * self.piece; self.channels[c][at..at + self.piece].iter().map(AtomicF32::load) }).collect()
+            let mut out = Vec::with_capacity(n * self.piece);
+            for slot in (kept - n..kept).map(|p| p % (PIECES + 1)) {
+                let has = self.has[slot].load(Ordering::Relaxed);
+                let from = if c == 1 && has & WIDE == 0 { 0 } else { c };
+                if from >= 2 && has & KEYED == 0 {
+                    out.resize(out.len() + self.piece, 0.0);
+                } else {
+                    out.extend(self.channels[from][slot * self.piece..][..self.piece].iter().map(AtomicF32::load));
+                }
+            }
+            out
         };
         let sound: [Vec<f32>; CHANNELS] = std::array::from_fn(read);
         self.hold.store(false, Ordering::Release);
-        Some(Sample::new(&sound, self.rate, full_range))
+        Some(Sample::pack(&sound, self.rate, full_range).into())
     }
 }
 
@@ -165,38 +189,77 @@ impl Recorder {
             (self.pos, self.power) = (0, 0.0);
             return;
         }
-        let mut base = self.ring.kept.load(Ordering::Relaxed) % (PIECES + 1) * self.ring.piece;
-        for i in 0..input[0].len() {
-            let (l, r) = (input[0][i], input[1][i]);
-            let k = key.map_or([0.0; 2], |k| [k[0][i], k[1][i]]);
-            for (ch, v) in self.ring.channels.iter().zip([l, r, k[0], k[1]]) {
-                ch[base + self.pos].store(if v.is_finite() { v } else { 0.0 });
-            }
-            self.power += 0.5 * (l * l + r * r);
-            self.pos += 1;
-            if self.pos == self.ring.piece {
-                let db = 10.0 * (self.power / self.pos as f32).max(1e-20).log10();
-                let db = if db.is_finite() { db } else { -200.0 };
-                self.loudest_db = db.max(self.loudest_db - FORGET_DB);
-                self.quiet = if db > FLOOR_DB && db > self.loudest_db - BELOW_DB { 0 } else { self.quiet + 1 };
-                if self.quiet < GAP_PIECES {
-                    let kept = self.ring.kept.fetch_add(1, Ordering::AcqRel) + 1;
-                    base = kept % (PIECES + 1) * self.ring.piece;
+        let mut at = 0;
+        while at < input[0].len() {
+            let n = (input[0].len() - at).min(self.ring.piece - self.pos);
+            self.write(input.map(|c| &c[at..at + n]), key.map(|k| k.map(|c| &c[at..at + n])));
+            at += n;
+        }
+    }
+
+    /// A stretch that ends in this piece.
+    fn write(&mut self, [l, r]: [&[f32]; 2], key: Option<[&[f32]; 2]>) {
+        let ring = &*self.ring;
+        let slot = ring.kept.load(Ordering::Relaxed) % (PIECES + 1);
+        let start = slot * ring.piece;
+        let before = if self.pos == 0 { 0 } else { ring.has[slot].load(Ordering::Relaxed) };
+        let mut has = before;
+        if l != r {
+            has |= WIDE;
+        }
+        let key = key.filter(|k| before & KEYED != 0 || k.iter().any(|c| c.iter().any(|v| *v != 0.0)));
+        if key.is_some() {
+            has |= KEYED;
+        }
+        // What the piece turns out to have, from its beginning on.
+        let done = start..start + self.pos;
+        if has & !before & WIDE != 0 {
+            ring.channels[1][done.clone()].iter().zip(&ring.channels[0][done.clone()]).for_each(|(r, l)| r.store(l.load()));
+        }
+        if has & !before & KEYED != 0 {
+            ring.channels[2..].iter().for_each(|c| c[done.clone()].iter().for_each(|v| v.store(0.0)));
+        }
+        let put = |c: usize, x: &[f32]| ring.channels[c][start + self.pos..].iter().zip(x).for_each(|(to, v)| to.store(if v.is_finite() { *v } else { 0.0 }));
+        put(0, l);
+        if has & WIDE != 0 {
+            put(1, r);
+        }
+        if has & KEYED != 0 {
+            for c in 0..2 {
+                match key {
+                    Some(k) => put(2 + c, k[c]),
+                    None => ring.channels[2 + c][start + self.pos..][..l.len()].iter().for_each(|v| v.store(0.0)),
                 }
-                (self.pos, self.power) = (0, 0.0);
             }
+        }
+        ring.has[slot].store(has, Ordering::Relaxed);
+        for (l, r) in l.iter().zip(r) {
+            self.power += 0.5 * (l * l + r * r);
+        }
+        self.pos += l.len();
+        if self.pos == ring.piece {
+            let db = 10.0 * (self.power / self.pos as f32).max(1e-20).log10();
+            let db = if db.is_finite() { db } else { -200.0 };
+            self.loudest_db = db.max(self.loudest_db - FORGET_DB);
+            self.quiet = if db > FLOOR_DB && db > self.loudest_db - BELOW_DB { 0 } else { self.quiet + 1 };
+            if self.quiet < GAP_PIECES {
+                ring.kept.fetch_add(1, Ordering::AcqRel);
+            }
+            (self.pos, self.power) = (0, 0.0);
         }
     }
 }
+
+/// A [`Sample`] as the state has it: the text that is its sound.
+type Packed = Arc<str>;
 
 /// A few seconds of sound, small enough for the state. What is measured is always the packed
 /// sound, so a reopened project measures the same.
 pub struct Sample {
     pub rate: f32,
     /// One channel (both the same) or two, and the key's (none, one or two).
-    pub main: Vec<Vec<f32>>,
-    pub key: Vec<Vec<f32>>,
-    text: String,
+    pub main: Vec<Pages<f32>>,
+    pub key: Vec<Pages<f32>>,
 }
 
 impl Sample {
@@ -207,6 +270,10 @@ impl Sample {
     }
 
     fn new(sound: &[Vec<f32>; CHANNELS], rate: f32, full_range: bool) -> Self {
+        Self::from_text(&Self::pack(sound, rate, full_range)).expect("what was just written reads back")
+    }
+
+    fn pack(sound: &[Vec<f32>; CHANNELS], rate: f32, full_range: bool) -> String {
         let factor = ((rate / if full_range { 2.0 * SAMPLE_RATE } else { SAMPLE_RATE }).floor() as usize).max(1);
         let pack = |x: Vec<f32>| pack(&if full_range { emphasis(&x) } else { x });
         let pair = |a: &[f32], b: &[f32]| if a == b { vec![pack(decimate(a, factor))] } else { vec![pack(decimate(a, factor)), pack(decimate(b, factor))] };
@@ -216,7 +283,7 @@ impl Sample {
         for (peak, codes) in main.iter().chain(&key) {
             text.push_str(&format!(";{peak};{}", to_text(codes)));
         }
-        Self::from_text(&text).expect("what was just written reads back")
+        text
     }
 
     fn from_text(text: &str) -> Option<Self> {
@@ -231,15 +298,18 @@ impl Sample {
         let mut all = Vec::new();
         while let Some(peak) = parts.next() {
             let peak: f32 = peak.parse().ok()?;
-            let x = unpack(peak, &from_text(parts.next()?)?);
-            all.push(if full_range { de_emphasis(x) } else { x });
+            let mut x = unpack(peak, &from_text(parts.next()?)?);
+            if full_range {
+                de_emphasis(&mut x);
+            }
+            all.push(x);
         }
         let same = all.windows(2).all(|w| w[0].len() == w[1].len());
-        if !(1..=2).contains(&mains) || all.len() < mains || all.len() > mains + 2 || !same || all[0].is_empty() || !(8_000.0..100_000.0).contains(&rate) || all.iter().flatten().any(|v| !v.is_finite()) {
+        if !(1..=2).contains(&mains) || all.len() < mains || all.len() > mains + 2 || !same || all[0].is_empty() || !(8_000.0..100_000.0).contains(&rate) || all.iter().flat_map(|x| x.iter()).any(|v| !v.is_finite()) {
             return None;
         }
         let key = all.split_off(mains);
-        Some(Self { rate, main: all, key, text: text.to_owned() })
+        Some(Self { rate, main: all, key })
     }
 
     /// The stretch of [`EXCERPT`] pieces whose loudness is nearest the whole's; None if the sample
@@ -258,12 +328,12 @@ impl Sample {
         };
         let at = (0..=power.len() - EXCERPT).min_by(|a, b| off(*a).total_cmp(&off(*b)))?;
         let piece = (0.1 * self.rate) as usize;
-        let cut = |x: &Vec<Vec<f32>>| x.iter().map(|c| c[at * piece..(at + EXCERPT) * piece].to_vec()).collect();
-        Some(Self { rate: self.rate, main: cut(&self.main), key: cut(&self.key), text: String::new() })
+        let cut = |x: &[Pages<f32>]| x.iter().map(|c| c[at * piece..(at + EXCERPT) * piece].into()).collect();
+        Some(Self { rate: self.rate, main: cut(&self.main), key: cut(&self.key) })
     }
 
     /// The sound through `run` in blocks of 512 (its channels and the key's two), as it comes out.
-    pub fn play(&self, mut run: impl FnMut(&mut [&mut [f32]], Option<[&[f32]; 2]>)) -> Vec<Vec<f32>> {
+    pub fn play(&self, mut run: impl FnMut(&mut [&mut [f32]], Option<[&[f32]; 2]>)) -> Vec<Pages<f32>> {
         let mut out = self.main.clone();
         let mut at = 0;
         // Out of date: what is left is not played, and the caller throws the answer away.
@@ -282,7 +352,7 @@ impl Sample {
     }
 
     /// What `after` (`latency` samples late) is quieter than `before`, dB.
-    pub fn lost_db(&self, before: &[Vec<f32>], after: &[Vec<f32>], latency: usize) -> Option<f32> {
+    pub fn lost_db<C: Deref<Target = [f32]>>(&self, before: &[C], after: &[C], latency: usize) -> Option<f32> {
         let (i, o) = (self.loudness(before, 0), self.loudness(after, latency));
         // The envelopes start from rest: the first moments are not judged. Then BS.1770's gates,
         // on the input: blocks above −70, and within 10 dB of their mean.
@@ -298,7 +368,7 @@ impl Sample {
     }
 
     /// K-weighted power per 100 ms, `skip` samples late.
-    fn loudness(&self, sound: &[Vec<f32>], skip: usize) -> Vec<f64> {
+    fn loudness<C: Deref<Target = [f32]>>(&self, sound: &[C], skip: usize) -> Vec<f64> {
         let block = (0.1 * self.rate) as usize;
         let mut out = Vec::new();
         for ch in sound {
@@ -318,10 +388,9 @@ fn emphasis(x: &[f32]) -> Vec<f32> {
     x.iter().map(|&v| v - EMPHASIS * std::mem::replace(&mut last, v)).collect()
 }
 
-fn de_emphasis(mut x: Vec<f32>) -> Vec<f32> {
+fn de_emphasis(x: &mut [f32]) {
     let mut y = 0.0;
     x.iter_mut().for_each(|v| { y = *v + EMPHASIS * y; *v = y; });
-    x
 }
 
 /// Every `factor`th value after a low pass (a windowed sinc).
@@ -378,13 +447,28 @@ fn pack(x: &[f32]) -> (f32, Vec<u8>) {
     (peak, codes.chunks(2).map(|c| c[0] | c.get(1).copied().unwrap_or(0) << 4).collect())
 }
 
-fn unpack(peak: f32, codes: &[u8]) -> Vec<f32> {
+fn unpack(peak: f32, codes: &[u8]) -> Pages<f32> {
     let steps = steps();
     let mut state = (0.0, 40);
-    codes.iter().flat_map(|b| [b & 15, b >> 4]).map(|c| { state = next(&steps, state, c); state.0 / 32000.0 * peak }).collect()
+    let mut out = Pages::zeros(codes.len() * 2);
+    for (v, c) in out.iter_mut().zip(codes.iter().flat_map(|b| [b & 15, b >> 4])) {
+        state = next(&steps, state, c);
+        *v = state.0 / 32000.0 * peak;
+    }
+    out
 }
 
 const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+/// What each byte stands for; 64 and up: nothing.
+const VALUES: [u8; 256] = {
+    let mut v = [64; 256];
+    let mut i = 0;
+    while i < 64 {
+        v[DIGITS[i] as usize] = i as u8;
+        i += 1;
+    }
+    v
+};
 
 /// Base64 without padding.
 fn to_text(bytes: &[u8]) -> String {
@@ -401,7 +485,7 @@ fn from_text(text: &str) -> Option<Vec<u8>> {
     for c in text.as_bytes().chunks(4) {
         let mut v = 0u32;
         for (i, b) in c.iter().enumerate() {
-            v |= (DIGITS.iter().position(|d| d == b)? as u32) << (18 - 6 * i);
+            v |= u32::from(Some(VALUES[usize::from(*b)]).filter(|v| *v < 64)?) << (18 - 6 * i);
         }
         out.extend((0..c.len() - 1).map(|i| (v >> (16 - 8 * i)) as u8));
     }
@@ -413,7 +497,7 @@ pub struct AutoGain {
     ring: Mutex<Option<Arc<Ring>>>,
     /// Calls the worker, once there is one.
     bell: Mutex<Option<Bell>>,
-    sample: Mutex<Option<Arc<Sample>>>,
+    sample: Mutex<Option<Packed>>,
     /// Counts a control's moves, and samples replaced from outside (a state loaded).
     touches: AtomicU32,
     loads: AtomicU32,
@@ -472,7 +556,7 @@ impl AutoGain {
         let db = self.offsets_db();
         let n = db.iter().rposition(|v| *v != 0.0).map_or(1, |k| k + 1);
         let offsets: Vec<String> = db[..n].iter().map(f32::to_string).collect();
-        Some(format!("{};{}", offsets.join(","), sample.text))
+        Some(format!("{};{}", offsets.join(","), sample))
     }
 
     /// From a state ([`Self::save`]'s text); without one, or with one that cannot be read, the law.
@@ -484,8 +568,8 @@ impl AutoGain {
             }
             Some(db)
         };
-        let read = text.and_then(|t| t.split_once(';')).and_then(|(o, sample)| Some((offsets(o)?, Sample::from_text(sample)?)));
-        let (db, sample) = read.map_or(([0.0; PARTS], None), |(o, s)| (o, Some(Arc::new(s))));
+        let read = text.and_then(|t| t.split_once(';')).and_then(|(o, sample)| Sample::from_text(sample).and(Some((offsets(o)?, sample))));
+        let (db, sample) = read.map_or(([0.0; PARTS], None), |(o, s)| (o, Some(s.into())));
         *lock(&self.sample) = sample;
         self.set_offsets(db);
         self.loads.fetch_add(1, Ordering::Release);
@@ -520,7 +604,7 @@ impl<S: Measured> AutoLink<S> {
         let (requests, reader) = request_line(*s, &bell);
         let (answer, answers) = triple_buffer(*s);
         *lock(&shared.bell) = Some(bell.clone());
-        let worker = Worker::start("mite-auto-gain", &bell, {
+        let worker = Worker::start_tidy("mite-auto-gain", &bell, QUIET, {
             let shared = shared.clone();
             move || work(shared, reader, answer)
         });
@@ -586,26 +670,45 @@ impl<S: Measured> AutoLink<S> {
     }
 }
 
+/// The sample's sound, unpacked while it is worked with.
+#[derive(Default)]
+struct Open {
+    of: Option<Packed>,
+    whole: Option<Sample>,
+    /// None: not cut yet, or the sample is too short for one.
+    excerpt: Option<Sample>,
+}
+
+impl Open {
+    fn sound(&mut self, packed: &Packed, full_range: bool) -> Option<(&Sample, Option<&Sample>)> {
+        if !self.of.as_ref().is_some_and(|of| Arc::ptr_eq(of, packed)) {
+            let whole = Sample::from_text(packed);
+            let excerpt = whole.as_ref().filter(|_| full_range).and_then(Sample::excerpt);
+            *self = Self { of: Some(packed.clone()), whole, excerpt };
+        }
+        Some((self.whole.as_ref()?, self.excerpt.as_ref()))
+    }
+}
+
 /// The excerpt's answers: at once, near enough until the whole sample's.
 #[derive(Default)]
 struct Quick {
-    /// The sample it is from, and the excerpt.
-    of: Option<(Arc<Sample>, Option<Sample>)>,
+    /// The sample they are about.
+    of: Option<Packed>,
     /// What the excerpt said last, and what the whole sample said beyond it, dB.
     said: [f32; PARTS],
     off: [f32; PARTS],
 }
 
 impl Quick {
-    /// `now`: the corrections in force, kept where the excerpt says nothing. None without one.
-    fn offsets_db<S: Measured>(&mut self, s: &S, sample: &Arc<Sample>, now: [f32; PARTS]) -> Option<[f32; PARTS]> {
-        if !self.of.as_ref().is_some_and(|(of, _)| Arc::ptr_eq(of, sample)) {
-            *self = Self { of: Some((sample.clone(), sample.excerpt())), ..Self::default() };
+    /// `now`: the corrections in force, kept where the excerpt says nothing.
+    fn offsets_db<S: Measured>(&mut self, s: &S, packed: &Packed, excerpt: &Sample, now: [f32; PARTS]) -> [f32; PARTS] {
+        if !self.of.as_ref().is_some_and(|of| Arc::ptr_eq(of, packed)) {
+            *self = Self { of: Some(packed.clone()), ..Self::default() };
         }
-        let excerpt = self.of.as_ref()?.1.as_ref()?;
         let (exact, law) = (s.makeup_db(excerpt), s.law_db());
         self.said = std::array::from_fn(|k| exact[k].map_or(now[k] - self.off[k], |db| db - law[k]));
-        Some(std::array::from_fn(|k| self.said[k] + self.off[k]))
+        std::array::from_fn(|k| self.said[k] + self.off[k])
     }
 
     /// `exact`: the whole sample's answer to the settings just asked about.
@@ -615,14 +718,15 @@ impl Quick {
 }
 
 /// The worker: its state, and the turn it does each time it is called.
-fn work<S: Measured>(shared: Arc<AutoGain>, mut requests: RequestReader<S>, mut answered: TripleWriter<S>) -> impl FnMut() {
+fn work<S: Measured>(shared: Arc<AutoGain>, mut requests: RequestReader<S>, mut answered: TripleWriter<S>) -> impl FnMut(Turn) {
     let mut settings: Option<S> = None;
     let (mut touches, mut loads) = (shared.touches.load(Ordering::Acquire), shared.loads.load(Ordering::Acquire));
     let mut moved: Option<Instant> = None;
     let mut quick = Quick::default();
     let watch: Rc<dyn Fn() -> bool> = Rc::new(requests.watch());
-    let mut answer = move |shared: &AutoGain, s: &S, loads: u32| {
-        let Some(sample) = lock(&shared.sample).clone() else {
+    let mut answer = move |shared: &AutoGain, open: &mut Open, s: &S, loads: u32| {
+        let packed = lock(&shared.sample).clone();
+        let Some((packed, (sample, excerpt))) = packed.as_ref().and_then(|p| Some((p, open.sound(p, S::FULL_RANGE)?))) else {
             if shared.loads.load(Ordering::Acquire) == loads {
                 shared.set_offsets([0.0; PARTS]);
             }
@@ -635,14 +739,14 @@ fn work<S: Measured>(shared: Arc<AutoGain>, mut requests: RequestReader<S>, mut 
                 shared.set_offsets(db);
             }
         };
-        let first = if S::FULL_RANGE { quick.offsets_db(s, &sample, shared.offsets_db()) } else { None };
+        let first = excerpt.map(|e| quick.offsets_db(s, packed, e, shared.offsets_db()));
         if let Some(db) = first {
             set(db);
             answered.write(*s);
             let watch = watch.clone();
             NEWER.set(Some(Box::new(move || watch())));
         }
-        let db = s.offsets_db(&sample);
+        let db = s.offsets_db(sample);
         // Asked before the closure goes: a measurement given up is nobody's answer.
         let late = out_of_date();
         NEWER.set(None);
@@ -652,7 +756,12 @@ fn work<S: Measured>(shared: Arc<AutoGain>, mut requests: RequestReader<S>, mut 
             quick.learn(db);
         }
     };
-    move || {
+    let mut open = Open::default();
+    move |why| {
+        if why == Turn::Quiet {
+            open = Open::default();
+            return;
+        }
         let shared = &*shared;
         let mut again = false;
         let l = shared.loads.load(Ordering::Acquire);
@@ -666,7 +775,7 @@ fn work<S: Measured>(shared: Arc<AutoGain>, mut requests: RequestReader<S>, mut 
             if moved.is_none_or(|at| at.elapsed() > NEW_MOVE) {
                 let ring = lock(&shared.ring).clone();
                 if let Some(sample) = ring.and_then(|r| r.take(S::FULL_RANGE)) {
-                    *lock(&shared.sample) = Some(Arc::new(sample));
+                    *lock(&shared.sample) = Some(sample);
                     again = true;
                 }
             }
@@ -674,11 +783,11 @@ fn work<S: Measured>(shared: Arc<AutoGain>, mut requests: RequestReader<S>, mut 
         }
         requests.serve(|s| {
             settings = Some(*s);
-            answer(shared, s, loads);
+            answer(shared, &mut open, s, loads);
             again = false;
         });
         if let Some(s) = settings.filter(|_| again) {
-            answer(shared, &s, loads);
+            answer(shared, &mut open, &s, loads);
         }
     }
 }
@@ -705,7 +814,7 @@ mod tests {
         let x: Vec<f32> = (0..8000).map(|i| 0.01 * (i as f32 * 0.2).sin()).collect();
         let (peak, codes) = pack(&x);
         let y = unpack(peak, &codes);
-        let err: f32 = x.iter().zip(&y).skip(200).map(|(a, b)| (a - b).powi(2)).sum::<f32>() / x.iter().skip(200).map(|a| a * a).sum::<f32>();
+        let err: f32 = x.iter().zip(y.iter()).skip(200).map(|(a, b)| (a - b).powi(2)).sum::<f32>() / x.iter().skip(200).map(|a| a * a).sum::<f32>();
         assert!(err < 0.003, "{err}");
     }
 
@@ -718,7 +827,7 @@ mod tests {
         assert_eq!(s.rate, 44_100.0);
         // What differs, above 5 kHz or so (a second difference leaves no bass).
         let high = |v: &[f32]| -> f32 { v.windows(3).skip(400).map(|w| (w[2] - 2.0 * w[1] + w[0]).powi(2)).sum::<f32>() };
-        let err: Vec<f32> = x.iter().zip(&s.main[0]).map(|(a, b)| a - b).collect();
+        let err: Vec<f32> = x.iter().zip(s.main[0].iter()).map(|(a, b)| a - b).collect();
         assert!(high(&err) < 0.1 * high(&x), "{} of {}", high(&err), high(&x));
     }
 
@@ -732,6 +841,40 @@ mod tests {
         assert!(sound >= PIECES_MIN);
         assert!(play(vec![0.0; 480_000]) <= sound + GAP_PIECES);
         assert!(play(noise(480_000, 1e-3)) <= sound + 2 * GAP_PIECES, "a noisy gap");
+    }
+
+    /// What the ring gives back is what went in, whatever it left out: mono, stereo and keyed
+    /// stretches that begin and end anywhere, in blocks of any size, round and round.
+    #[test]
+    fn the_ring_gives_back_every_sample() {
+        let rate = 8_000.0;
+        let ring = Arc::new(Ring::new(rate));
+        let mut r = Recorder::new(ring.clone());
+        let (a, b) = (noise(8_000 * 24, 0.5), noise(8_000 * 24 + 99, 0.3).split_off(99));
+        let mut fed: [Vec<f32>; CHANNELS] = Default::default();
+        let (mut at, mut seed) = (0, 5usize);
+        while at < a.len() {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345) & 0x7fff_ffff;
+            let n = [1, 64, 513, 1800, 37][(seed >> 8) % 5].min(a.len() - at);
+            // Each held for some seconds and some blocks.
+            let (wide, keyed) = (at / 13_001 % 2 == 1, at / 17_003 % 3);
+            let l = &a[at..at + n];
+            let r_ = if wide { &b[at..at + n] } else { l };
+            let zero = vec![0.0; n];
+            let k = match keyed { 0 => None, 1 => Some([&zero[..], &zero[..]]), _ => Some([&b[at..at + n], &zero[..]]) };
+            r.push([l, r_], k);
+            for (f, x) in fed.iter_mut().zip([l, r_, k.map_or(&zero[..], |k| k[0]), &zero[..]]) {
+                f.extend_from_slice(x);
+            }
+            at += n;
+            if at / 24_000 != (at - n) / 24_000 && at > 40_000 {
+                let kept = ring.kept.load(Ordering::Relaxed);
+                assert_eq!(kept, at / ring.piece, "all of it is sound");
+                let span = (kept - PIECES) * ring.piece..kept * ring.piece;
+                let want: [Vec<f32>; CHANNELS] = std::array::from_fn(|c| fed[c][span.clone()].to_vec());
+                assert!(*ring.take(true).unwrap() == *Sample::pack(&want, rate, true), "at {at}");
+            }
+        }
     }
 
     /// A plain gain that is slow to measure, whose law knows nothing.
@@ -799,7 +942,7 @@ mod tests {
     fn a_bad_state_falls_back_to_the_law() {
         let a = AutoGain::default();
         let x = noise(192_000, 0.5);
-        *lock(&a.sample) = Some(Arc::new(Sample::new(&[x.clone(), x.clone(), vec![0.0; x.len()], vec![0.0; x.len()]], 48_000.0, false)));
+        *lock(&a.sample) = Some(Sample::pack(&[x.clone(), x.clone(), vec![0.0; x.len()], vec![0.0; x.len()]], 48_000.0, false).into());
         a.set_offsets(whole(3.5));
         let text = a.save().unwrap();
         let b = AutoGain::default();

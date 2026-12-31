@@ -33,6 +33,7 @@ clap-sys = { git = "https://github.com/micahrj/clap-sys.git", rev = "25d7f53fdb6
 nih_plug_xtask = { git = "https://github.com/miteffects/nih-plug", rev = "dc01c1457f2d25f33cbc23178bc9b63db429e40f" }
 
 baseview = "0.4.1"
+memmap2 = "0.9"
 keyboard-types = "0.8.3"
 parley = { version = "0.12", default-features = false, features = ["std"] }
 pollster = "0.4"

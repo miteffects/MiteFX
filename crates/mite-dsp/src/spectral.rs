@@ -20,6 +20,8 @@
 
 use realfft::num_complex::Complex;
 
+use mite_core::Pages;
+
 use crate::analyzer::{
     ANALYZER_SIZE, Analyzer, LogSpectrum, SPECTRUM_POINTS, spectrum_point_freq, spectrum_point_oct,
 };
@@ -83,16 +85,19 @@ pub struct SpectralBands {
     frames: usize,
     /// The detector: the last `ANALYZER_SIZE` input samples per channel (a ring, newest at
     /// `write - 1`), a linear copy to analyse, power spectra, and the map onto the points.
-    history: [Vec<f32>; 2],
+    history: [Pages<f32>; 2],
     write: usize,
-    signal: Vec<f32>,
-    power: [Vec<f32>; 2],
+    signal: Pages<f32>,
+    power: [Pages<f32>; 2],
     analyzer: Analyzer,
     spectrum: LogSpectrum,
     /// Per point and placement: the detected level (analyzer scale, dB), refreshed every
     /// detection for the placements in use.
     levels: [Vec<f32>; 5],
     states: Vec<BandState>,
+    /// Nothing was processed yet (so in most instances): the detector's memory is untouched, and
+    /// a reset leaves it so.
+    unused: bool,
     target: Vec<f64>,
     /// Running sums over the points (of envelopes for relative thresholds, then of targets for
     /// smoothing).
@@ -145,13 +150,10 @@ impl SpectralBands {
             frame_s,
             detect_s: DETECT_EVERY_FRAMES as f64 * frame_s,
             frames: 0,
-            history: [vec![0.0; ANALYZER_SIZE], vec![0.0; ANALYZER_SIZE]],
+            history: std::array::from_fn(|_| Pages::zeros(ANALYZER_SIZE)),
             write: 0,
-            signal: vec![0.0; ANALYZER_SIZE],
-            power: [
-                vec![0.0; ANALYZER_SIZE / 2 + 1],
-                vec![0.0; ANALYZER_SIZE / 2 + 1],
-            ],
+            signal: Pages::zeros(ANALYZER_SIZE),
+            power: std::array::from_fn(|_| Pages::zeros(ANALYZER_SIZE / 2 + 1)),
             analyzer: Analyzer::new(ANALYZER_SIZE),
             spectrum: LogSpectrum::new(ANALYZER_SIZE, sample_rate),
             levels: std::array::from_fn(|_| vec![FLOOR_DB as f32; SPECTRUM_POINTS]),
@@ -167,6 +169,7 @@ impl SpectralBands {
                     curve: None,
                 })
                 .collect(),
+            unused: true,
             target: points(),
             sum: vec![0.0; SPECTRUM_POINTS + 1],
             freqs,
@@ -180,6 +183,10 @@ impl SpectralBands {
 
     /// Clears the detector, envelopes and gains. Allocation-free.
     pub fn reset(&mut self) {
+        self.frames = 0;
+        if self.unused {
+            return;
+        }
         for h in &mut self.history {
             h.fill(0.0);
         }
@@ -191,7 +198,6 @@ impl SpectralBands {
             s.gain.fill(0.0);
             s.curve = None;
         }
-        self.frames = 0;
         self.band_peak.fill(0.0);
         self.total_db.fill(0.0);
     }
@@ -205,6 +211,7 @@ impl SpectralBands {
         right: &mut [f32],
         bands: &[BandSettings],
     ) {
+        self.unused = false;
         let hop = stft.hop();
         for (l, r) in left.chunks_mut(hop).zip(right.chunks_mut(hop)) {
             self.listen(l, r);
@@ -362,10 +369,10 @@ impl SpectralBands {
     fn measure(&mut self, needed: [bool; 5]) {
         let n = ANALYZER_SIZE;
         let (newer, older) = (n - self.write, self.write);
-        let analyse = |signal: &mut Vec<f32>,
-                       history: &[Vec<f32>; 2],
+        let analyse = |signal: &mut [f32],
+                       history: &[Pages<f32>; 2],
                        f: &dyn Fn(f32, f32) -> f32,
-                       out: &mut Vec<f32>,
+                       out: &mut [f32],
                        analyzer: &mut Analyzer| {
             // Oldest first: the ring from `write` on, then up to it.
             for (i, x) in signal.iter_mut().enumerate() {

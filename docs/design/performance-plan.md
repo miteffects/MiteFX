@@ -55,3 +55,12 @@ Sat's shaper (half its CPU), workers that sleep until called instead of polling 
 - *Playing, with random parameters jumping about* (`leak_probe` example, 49 to 595 s of audio each): flat for all 21. EQ, Sat and Shape move by a megabyte or two while they design filters, and come back.
 - *Coming and going in REAPER, window closed:* REAPER grows by about 58 KB per plugin added and removed, its own ReaEQ too. EQ (184), Sat (103) and Shape (77) looked worse; an allocation trace of those three found nothing of ours in it. It is REAPER's undo history, which keeps each plugin's saved state: with undo off, EQ leaves 0.0 KB.
 - *Opening the window:* 34 KB stay each time, traced in EQ, Sat, Tape, Comp and Shape and the same in each: baseview 0.4.1 never releases the keymap it makes (`wrappers/xkbcommon.rs`, no `xkb_keymap_unref`). Linux only; not worth a fork of baseview, worth a report. The rest of what grows at first is caches that fill once.
+
+**7, EQ's memory, done (2026-12-31).** Each further instance, playing, release build: 14 of 20 saved EQs 3.8 → about 1 to 2 MB, those with a saved auto gain sample about 8 to 9 → 3.6 MB. What it was, most of it not the EQ:
+
+- *Auto gain's ring* (3 MB, four channels of 4 s): the right channel is kept only where it differs from the left, the key only where there is one.
+- *Auto gain's sample* (1.8 MB unpacked, all the time): kept packed, unpacked while the worker is busy and let go after 3 s of quiet.
+- *Linear and Natural Phase's convolvers, the spectral stage's detector, the sidechain delay:* untouched until they run (`mite_core::Pages`).
+- *The spectrum map* (0.5 MB): one for all instances (`LogSpectrum`), the editors' too.
+
+The shared parts help others: Shape 3.6 → 1.4, Sat 5.4 → 3.6, Tape 1.7 → 1.0, Multiband 6.2 → 5.5, Comp 1.8 → 1.6 MB. 85 offline renders (every saved state, 12 plugins' golden ones) are the same bit for bit. The price: while memory is touched for the first time (the first 4 s), EQ's 99th percentile block is 0.1 to 0.2 % of real time dearer at 128 samples, its first block 0.2 to 1.6 %. Ordinary allocations do not work for this: the allocator clears reused blocks by writing them, a worker's freed memory stays with its thread, and Linux backs neighbouring buffers with 2 MB pages (hence `NoHugePage`). Measure with release builds: the debug allocator writes every zeroed block.

@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 /// An `f32` stored in an `AtomicU32`. Relaxed ordering: telemetry is a stream of independent
 /// samples, never a synchronisation point.
 #[derive(Debug)]
+#[repr(transparent)]
 pub struct AtomicF32(AtomicU32);
 
 impl AtomicF32 {

@@ -7,6 +7,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread::{JoinHandle, Thread};
+use std::time::{Duration, Instant};
 
 /// Wakes one [`Worker`]. Clones ring the same one.
 #[derive(Clone, Default)]
@@ -46,6 +47,24 @@ impl Bell {
             std::thread::park();
         }
     }
+
+    /// The same, but no longer than `most`; whether it was rung.
+    fn wait_for(&self, most: Duration) -> bool {
+        let start = Instant::now();
+        while !self.0.rung.swap(false, Ordering::AcqRel) {
+            let Some(left) = most.checked_sub(start.elapsed()).filter(|t| !t.is_zero()) else { return false };
+            std::thread::park_timeout(left);
+        }
+        true
+    }
+}
+
+/// Why a worker's turn comes ([`Worker::start_tidy`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Turn {
+    Called,
+    /// Nobody called for a while: time to let go of what only a busy worker needs.
+    Quiet,
 }
 
 /// A thread that does a turn of work each time its [`Bell`] rings. It is joined when this goes.
@@ -59,6 +78,19 @@ impl Worker {
     /// Starts it: `begin` runs on the new thread and returns the turn, which does all the work
     /// there is. The first turn comes at once. One worker to a bell.
     pub fn start<T: FnMut()>(name: &str, bell: &Bell, begin: impl FnOnce() -> T + Send + 'static) -> Self {
+        Self::spawn(name, bell, None, move || {
+            let mut turn = begin();
+            move |_| turn()
+        })
+    }
+
+    /// The same, with one more turn ([`Turn::Quiet`]) when nobody has called for `quiet` after
+    /// the last; then it sleeps until it is called.
+    pub fn start_tidy<T: FnMut(Turn)>(name: &str, bell: &Bell, quiet: Duration, begin: impl FnOnce() -> T + Send + 'static) -> Self {
+        Self::spawn(name, bell, Some(quiet), begin)
+    }
+
+    fn spawn<T: FnMut(Turn)>(name: &str, bell: &Bell, quiet: Option<Duration>, begin: impl FnOnce() -> T + Send + 'static) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let thread = {
             let (bell, stop) = (bell.clone(), stop.clone());
@@ -67,8 +99,13 @@ impl Worker {
                 debug_assert!(one, "one worker to a bell");
                 let mut turn = begin();
                 while !stop.load(Ordering::Acquire) {
-                    turn();
-                    bell.wait();
+                    turn(Turn::Called);
+                    if quiet.is_some_and(|q| !bell.wait_for(q)) {
+                        turn(Turn::Quiet);
+                        bell.wait();
+                    } else if quiet.is_none() {
+                        bell.wait();
+                    }
                 }
             })
         };
@@ -96,7 +133,6 @@ mod tests {
     use super::*;
     use crate::{request_line, Handover};
     use std::sync::atomic::AtomicU64;
-    use std::time::{Duration, Instant};
 
     /// Waits for `done`, a long time at most: a call that was missed would never come.
     fn soon(what: &str, done: impl Fn() -> bool) {
@@ -145,6 +181,23 @@ mod tests {
         let t = Instant::now();
         drop(worker);
         assert!(t.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn it_tidies_up_once_when_nobody_calls() {
+        let bell = Bell::new();
+        let turns = Arc::new([AtomicU64::new(0), AtomicU64::new(0)]);
+        let _worker = Worker::start_tidy("test", &bell, Duration::from_millis(60), {
+            let turns = turns.clone();
+            move || move |why| { turns[usize::from(why == Turn::Quiet)].fetch_add(1, Ordering::Relaxed); }
+        });
+        let quiet = |n| soon("tidying up", || turns[1].load(Ordering::Relaxed) == n);
+        quiet(1);
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!([0, 1].map(|i: usize| turns[i].load(Ordering::Relaxed)), [1, 1], "once, then it sleeps");
+        bell.ring();
+        quiet(2);
+        assert_eq!(turns[0].load(Ordering::Relaxed), 2);
     }
 
     #[test]

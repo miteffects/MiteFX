@@ -7,6 +7,7 @@
 pub mod background;
 pub mod handover;
 pub mod modmatrix;
+pub mod pages;
 pub mod param;
 pub mod param_id;
 pub mod presets;
@@ -16,11 +17,12 @@ pub mod telemetry;
 pub mod undo;
 pub mod worker;
 
+pub use pages::Pages;
 pub use param::{manifest, BoolSpec, ChoiceSpec, DialCurve, ParamDisplay, ParamScale, ParamSpec};
 pub use param_id::ParamId;
 pub use registry::Registry;
 pub use undo::History;
-pub use worker::{Bell, Worker};
+pub use worker::{Bell, Turn, Worker};
 pub use handover::{request_line, triple_buffer, Handover, RequestReader, RequestWriter, TripleReader, TripleWriter};
 pub use telemetry::{HistoryTap, SpectrumTap};
 pub use telemetry::{AtomicF32, StereoMeter};

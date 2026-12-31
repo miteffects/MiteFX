@@ -6,7 +6,9 @@ use crate::eq::{BandSettings, BandType, Placement, analog_response_db};
 /// The dry signal, delayed by the effect's latency so it lines up with the wet signal.
 /// Sized once; writing and reading never allocate.
 pub struct DryDelay {
-    rings: [Vec<f32>; 2],
+    rings: [mite_core::Pages<f32>; 2],
+    /// Nothing was written since the last reset (then it takes no memory).
+    silent: bool,
     mask: usize,
     write: usize,
     delay: usize,
@@ -17,7 +19,8 @@ impl DryDelay {
     pub fn new(max_delay: usize, max_block: usize) -> Self {
         let len = (max_delay + max_block + 1).next_power_of_two();
         Self {
-            rings: [vec![0.0; len], vec![0.0; len]],
+            rings: std::array::from_fn(|_| mite_core::Pages::zeros(len)),
+            silent: true,
             mask: len - 1,
             write: 0,
             delay: 0,
@@ -25,14 +28,15 @@ impl DryDelay {
     }
 
     pub fn reset(&mut self) {
-        for r in &mut self.rings {
-            r.fill(0.0);
+        if !std::mem::replace(&mut self.silent, true) {
+            self.rings.iter_mut().for_each(|r| r.fill(0.0));
         }
         self.write = 0;
     }
 
     /// Takes over what `other` (sized alike) holds. No allocation.
     pub fn copy_from(&mut self, other: &DryDelay) {
+        self.silent = false;
         for (dst, src) in self.rings.iter_mut().zip(&other.rings) {
             dst.copy_from_slice(src);
         }
@@ -51,6 +55,7 @@ impl DryDelay {
     /// Stores the next block's input (one or two channels; a missing right copies the left).
     /// Call [`Self::read`] for this block's samples, then [`Self::advance`] by its length.
     pub fn write(&mut self, left: &[f32], right: Option<&[f32]>) {
+        self.silent = false;
         for (ch, input) in [left, right.unwrap_or(left)].into_iter().enumerate() {
             for (i, &x) in input.iter().enumerate() {
                 self.rings[ch][(self.write + i) & self.mask] = x;
@@ -67,6 +72,7 @@ impl DryDelay {
     /// Adds the last `delay` samples `other` holds into this one, aligned to when each will
     /// read them (a merge: the band taking the region plays out what the other delayed).
     pub fn absorb(&mut self, other: &DryDelay) {
+        self.silent = false;
         let d = self.delay.min(other.delay);
         for (dst, src) in self.rings.iter_mut().zip(&other.rings) {
             for j in 1..=d {

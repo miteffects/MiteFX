@@ -1,7 +1,7 @@
 //! FFT spectrum analysis: the display's analyzer, and the spectral compressor's detector, which
 //! reads the spectrum exactly as the display shows it ([`LogSpectrum`]). Allocates only in `new`.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak};
 
 use realfft::num_complex::Complex;
 use realfft::{RealFftPlanner, RealToComplex};
@@ -111,16 +111,64 @@ struct Point {
 
 /// Power spectra (from an [`Analyzer`]) read at the [`SPECTRUM_POINTS`]: smoothed across
 /// frequency, tilted and rounded, in dB. One map per FFT size and sample rate; `read` is
-/// allocation-free.
+/// allocation-free. The map (half a megabyte) is one for everybody who reads alike.
 pub struct LogSpectrum {
-    points: Vec<Point>,
-    weights: Vec<(usize, f32)>,
+    map: Arc<Map>,
     sample_rate: f64,
 }
+
+struct Map {
+    points: Vec<Point>,
+    weights: Vec<(usize, f32)>,
+}
+
+/// The maps in use, by FFT size and sample rate (its bits).
+static MAPS: Mutex<Vec<(usize, u64, Weak<Map>)>> = Mutex::new(Vec::new());
 
 impl LogSpectrum {
     /// For `size`-point FFTs at `sample_rate`.
     pub fn new(size: usize, sample_rate: f64) -> Self {
+        let mut maps = MAPS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        maps.retain(|m| m.2.strong_count() > 0);
+        let key = (size, sample_rate.to_bits());
+        let map = maps.iter().find(|m| (m.0, m.1) == key).and_then(|m| m.2.upgrade()).unwrap_or_else(|| {
+            let map = Arc::new(Map::new(size, sample_rate));
+            maps.push((key.0, key.1, Arc::downgrade(&map)));
+            map
+        });
+        Self { map, sample_rate }
+    }
+
+    pub fn sample_rate(&self) -> f64 {
+        self.sample_rate
+    }
+
+    /// Reads `power` (an [`Analyzer::analyze_power`] spectrum) into `out_db`
+    /// ([`SPECTRUM_POINTS`] long): smoothed, tilted, then rounded by a light [1 2 1] pass in dB,
+    /// twice (about 0.04 octave, far narrower than the smoothing), so dips stay round.
+    pub fn read(&self, power: &[f32], out_db: &mut [f32]) {
+        let db = |p: f32| 10.0 * p.max(1e-15).log10();
+        for (t, m) in out_db.iter_mut().zip(&self.map.points) {
+            let bins = &self.map.weights[m.start..m.end];
+            *t = if m.cubic {
+                bins.iter().map(|&(k, w)| db(power[k]) * w).sum::<f32>() + db(m.tilt)
+            } else {
+                db(bins.iter().map(|&(k, w)| power[k] * w).sum::<f32>() * m.tilt)
+            };
+        }
+        for _ in 0..2 {
+            let mut prev = out_db[0];
+            for i in 1..out_db.len() - 1 {
+                let here = out_db[i];
+                out_db[i] = 0.25 * prev + 0.5 * here + 0.25 * out_db[i + 1];
+                prev = here;
+            }
+        }
+    }
+}
+
+impl Map {
+    fn new(size: usize, sample_rate: f64) -> Self {
         let bins = size / 2 + 1;
         let last = bins - 1;
         let size = size as f64;
@@ -174,38 +222,8 @@ impl LogSpectrum {
                 }
             })
             .collect();
-        Self {
-            points,
-            weights,
-            sample_rate,
-        }
-    }
-
-    pub fn sample_rate(&self) -> f64 {
-        self.sample_rate
-    }
-
-    /// Reads `power` (an [`Analyzer::analyze_power`] spectrum) into `out_db`
-    /// ([`SPECTRUM_POINTS`] long): smoothed, tilted, then rounded by a light [1 2 1] pass in dB,
-    /// twice (about 0.04 octave, far narrower than the smoothing), so dips stay round.
-    pub fn read(&self, power: &[f32], out_db: &mut [f32]) {
-        let db = |p: f32| 10.0 * p.max(1e-15).log10();
-        for (t, m) in out_db.iter_mut().zip(&self.points) {
-            let bins = &self.weights[m.start..m.end];
-            *t = if m.cubic {
-                bins.iter().map(|&(k, w)| db(power[k]) * w).sum::<f32>() + db(m.tilt)
-            } else {
-                db(bins.iter().map(|&(k, w)| power[k] * w).sum::<f32>() * m.tilt)
-            };
-        }
-        for _ in 0..2 {
-            let mut prev = out_db[0];
-            for i in 1..out_db.len() - 1 {
-                let here = out_db[i];
-                out_db[i] = 0.25 * prev + 0.5 * here + 0.25 * out_db[i + 1];
-                prev = here;
-            }
-        }
+        weights.shrink_to_fit();
+        Self { points, weights }
     }
 }
 
