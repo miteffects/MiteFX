@@ -1,0 +1,39 @@
+# Performance and memory plan (2026-12-31)
+
+User: "let' review our plugins for performance and memory optimizations potentials", then "write a plan and hit the road".
+
+Measured with `crates/mite-plugin/examples/cost_probe.rs` on 45 saved states from the user's project (44.1 kHz, blocks of 256, Ryzen 5800X): 62 % of a core playing, 47 % in silence. The sound may not change in any step.
+
+## 1. Mite Pitch: one analysis per recording, not per clip
+
+REAPER binds one instance to every clip. Each analysed its whole source again and kept copies: 14 s of audio cost 1.6 s of CPU as one clip, 43.6 s cut into 40, and 220 MB more.
+
+- Sources with the same audio share one buffer (found when the host's audio is read).
+- One analysis per buffer for the whole process: whoever comes first works it out, the others wait for it.
+- A clip without edits keeps no copy of the analysis or of its render.
+- Done when: 40 clips cost at most twice the CPU of one, and the extra memory is mostly gone; edits, undo, save and reopen pass as before. Leveler is checked for the same.
+
+## 2. Sleep in silence
+
+No plugin stops working when nothing comes in or goes out.
+
+- One helper in `mite-plugin`: asleep once the input is exactly zero, the output is silent, no parameter moves and this has lasted longer than the plugin's memory (its latency, releases, tails: each plugin says how long). Asleep it writes silence.
+- Awake at the first non-zero sample, parameter change, note or open editor (its history keeps moving). Never asleep offline: a render stays the same every time.
+- Plugins that sound by themselves (Organ's leakage, Tape's hiss) stay awake by the same rule.
+- A gate for every plugin: sound, long silence, sound again gives what the plugin gives without sleeping, and asleep it costs next to nothing.
+
+## 3. Mite Limit: the true-peak filter
+
+41 % of its CPU: the detector and two meters interpolate every sample at 4× or more.
+
+- Skip a sample when its neighbourhood is too quiet to matter: for the detector, when even the filter's largest possible gain stays under the ceiling; for a meter, when it cannot beat the peak already held. Exact, by the filter's own bound.
+- Phases that mirror each other are computed together (half the multiplications).
+- Done when: the output is unchanged sample for sample where the skip alone is used, and within rounding otherwise.
+
+## Later
+
+Sat's shaper (half its CPU), workers that sleep until called instead of polling every 2–3 ms, Mite EQ's 7 MB an instance, Verb's loop, Tape's machine. Ruled out: building for newer processors (0–19 %).
+
+## Results
+
+**1, done (2026-12-31).** In REAPER, the same 14 s of audio: one clip 0.7 s of CPU, forty clips 0.8 s (was 43.6 s); memory beyond one clip's 6 MB (was 222 MB). Sources of equal sound share a buffer (`mite-ara`, so Leveler too), `level::Readings` keeps one reading per buffer, a clip's instances share its render when a project opens. Saving, editing and reopening checked in REAPER.

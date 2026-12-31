@@ -331,3 +331,38 @@ fn an_offline_render_waits_for_every_clip() {
     assert!(!s.unsettled.load(std::sync::atomic::Ordering::Acquire));
     assert!(y[480..].iter().zip(&x[480..]).all(|(a, b)| (a - b).abs() < 1e-6));
 }
+
+/// REAPER binds an instance to every clip, and a take cut into forty is forty sources of the same
+/// sound: each analysed the whole of it again (2026-12-31: 44 s of CPU instead of 1.6).
+#[test]
+fn a_take_cut_into_clips_is_worked_out_once() {
+    let x = take();
+    let mut other = x.clone();
+    other[0] += 1e-3;
+    let mut host = TestHost::new(mite_ara::factory(&mite_pitch::ara::INFO));
+    let ids = [c"a", c"b", c"c", c"d"];
+    let clips: Vec<_> = ids.iter().enumerate().map(|(i, id)| {
+        let y = if i == 3 { &other } else { &x };
+        let (_, _, rg) = host.add_clip(Audio { fs: FS, l: y.clone(), r: y.clone() }, id, id, 1.0 + i as f64, 0.5 * i as f64, 0.5);
+        rg
+    }).collect();
+    let sessions: Vec<_> = clips.iter().map(|rg| {
+        let s = session("cut");
+        let inst = unsafe { mite_ara::bind(host.dc, 7, 7) };
+        host.give(inst.extension(), *rg);
+        assert!(inst.document.wait_reads(Duration::from_secs(10)));
+        s.bind_ara(inst);
+        s
+    }).collect();
+    for s in &sessions {
+        assert!(s.wait_idle(Duration::from_secs(30)));
+    }
+    let a: Vec<_> = sessions.iter().map(|s| s.analysis().expect("analysis")).collect();
+    assert!(std::sync::Arc::ptr_eq(&a[0], &a[1]) && std::sync::Arc::ptr_eq(&a[1], &a[2]), "one analysis for the same sound");
+    assert!(!std::sync::Arc::ptr_eq(&a[0], &a[3]), "another sound has its own, however alike");
+    // An edit stays with its clip.
+    sessions[1].set_edit(1, NoteEdit { shift_cents: 200.0, ..NoteEdit::default() });
+    assert!(sessions[1].wait_idle(Duration::from_secs(30)));
+    let shift = |s: &Session| s.edits()[1].shift_cents;
+    assert_eq!([shift(&sessions[0]), shift(&sessions[1]), shift(&sessions[2])], [0.0, 200.0, 0.0]);
+}

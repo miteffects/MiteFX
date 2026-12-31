@@ -54,28 +54,41 @@ pub fn into_state(state: &str, s: &Settings) -> String {
     v.to_string()
 }
 
-type Slot = (Weak<Vec<f32>>, Arc<Mutex<Option<Arc<Analysis>>>>);
+type Slot<T> = (Weak<Vec<f32>>, Arc<Mutex<Option<Arc<T>>>>);
 
-/// The takes read, by their audio: shared by every instance in the process (REAPER runs an editor
-/// and a player), dropped with the audio.
-static TAKES: Mutex<Vec<Slot>> = Mutex::new(Vec::new());
+/// What was read from each audio buffer: shared by every instance in the process (REAPER runs an
+/// editor and a player for every clip), dropped with the audio.
+pub struct Readings<T>(Mutex<Vec<Slot<T>>>);
 
-/// The leveler's reading of `audio`: the first to ask makes it, the others wait for it.
-pub fn take_of(audio: &Arc<Vec<f32>>, fs: f64) -> Arc<Analysis> {
-    let slot = {
-        let mut all = TAKES.lock().unwrap_or_else(|e| e.into_inner());
-        all.retain(|(a, _)| a.strong_count() > 0);
-        match all.iter().find(|(a, _)| std::ptr::eq(a.as_ptr(), Arc::as_ptr(audio))) {
-            Some((_, slot)) => slot.clone(),
-            None => {
-                let slot = Arc::new(Mutex::new(None));
-                all.push((Arc::downgrade(audio), slot.clone()));
-                slot
+impl<T> Readings<T> {
+    pub const fn new() -> Self {
+        Self(Mutex::new(Vec::new()))
+    }
+
+    /// The reading of `audio`: the first to ask makes it, the others wait for it.
+    pub fn of(&self, audio: &Arc<Vec<f32>>, make: impl FnOnce() -> T) -> Arc<T> {
+        let slot = {
+            let mut all = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            all.retain(|(a, _)| a.strong_count() > 0);
+            match all.iter().find(|(a, _)| std::ptr::eq(a.as_ptr(), Arc::as_ptr(audio))) {
+                Some((_, slot)) => slot.clone(),
+                None => {
+                    let slot = Arc::new(Mutex::new(None));
+                    all.push((Arc::downgrade(audio), slot.clone()));
+                    slot
+                }
             }
-        }
-    };
-    let mut held = slot.lock().unwrap_or_else(|e| e.into_inner());
-    held.get_or_insert_with(|| Arc::new(analyse(audio, None, fs))).clone()
+        };
+        let mut held = slot.lock().unwrap_or_else(|e| e.into_inner());
+        held.get_or_insert_with(|| Arc::new(make())).clone()
+    }
+}
+
+static TAKES: Readings<Analysis> = Readings::new();
+
+/// The leveler's reading of `audio`.
+pub fn take_of(audio: &Arc<Vec<f32>>, fs: f64) -> Arc<Analysis> {
+    TAKES.of(audio, || analyse(audio, None, fs))
 }
 
 /// What a curve was made from: the take read, the settings, the target and the notes' timing.

@@ -973,6 +973,9 @@ struct ModCache {
     state: String,
 }
 
+/// The notes found in each buffer, for every instance in the process.
+static NOTES: level::Readings<Analysis> = level::Readings::new();
+
 /// The worker's view of the ARA document.
 #[derive(Default)]
 struct AraState {
@@ -1007,7 +1010,7 @@ struct AraState {
 impl AraState {
     /// Brings the caches up to date with the document. Returns whether anything that plays or
     /// shows changed, and the current take's render when the editor's take was replaced.
-    fn sync(&mut self, s: &Session, force: bool) -> (bool, Option<Vec<f32>>) {
+    fn sync(&mut self, s: &Session, force: bool) -> (bool, Option<Arc<Vec<f32>>>) {
         let Some(inst) = s.ara() else { return (false, None) };
         let v = inst.document.version.load(Ordering::Acquire).wrapping_add(inst.version.load(Ordering::Acquire));
         if v == self.seen && !force {
@@ -1060,8 +1063,8 @@ impl AraState {
             };
             let fresh_source = !self.sources.get(&src.id).is_some_and(|(a, _)| Arc::ptr_eq(a, &audio));
             if fresh_source {
-                let a = analyse(&audio, src.sample_rate);
-                self.sources.insert(src.id, (audio.clone(), Arc::new(a)));
+                let a = NOTES.of(&audio, || analyse(&audio, src.sample_rate));
+                self.sources.insert(src.id, (audio.clone(), a));
             }
             let stale = fresh_source || !self.mods.get(&m).is_some_and(|c| c.state == md.state && Arc::ptr_eq(&c.audio, &audio));
             if stale {
@@ -1070,8 +1073,9 @@ impl AraState {
                 let entry = match shared {
                     Some(c) => (*c).clone(),
                     None => {
-                        let mut a = (*self.sources[&src.id].1).clone();
-                        let (edits, scale) = parse_edits_json(&md.state, &audio, &mut a);
+                        let mut a = self.sources[&src.id].1.clone();
+                        // (A clip never touched keeps no notes of its own.)
+                        let (edits, scale) = if md.state.is_empty() { (vec![NoteEdit::default(); a.notes.len()], None) } else { parse_edits_json(&md.state, &audio, Arc::make_mut(&mut a)) };
                         let scale = scale.unwrap_or_else(|| {
                             let (tonic, minor) = detect_key(&a.notes);
                             Scale { tonic, minor, snap: Snap::Semitone }
@@ -1085,7 +1089,10 @@ impl AraState {
                             s.renders_made.fetch_add(1, Ordering::AcqRel);
                             Arc::new(rerender(&audio, &a, &edits, old))
                         };
-                        ModCache { audio: audio.clone(), analysis: Arc::new(a), edits, scale, render: r, level: level::of_state(&md.state), state: md.state.clone() }
+                        let c = ModCache { audio: audio.clone(), analysis: a, edits, scale, render: r, level: level::of_state(&md.state), state: md.state.clone() };
+                        // For the clip's other instances: a project opens with all of them at once.
+                        inst.document.share(m, &md.state, Arc::new(c.clone()));
+                        c
                     }
                 };
                 self.mods.insert(m, entry);
@@ -1173,7 +1180,7 @@ impl AraState {
                     stl.status = Status::Ready;
                     drop(stl);
                     self.current = current;
-                    take = Some((*c.render).clone());
+                    take = Some(c.render.clone());
                     changed = true;
                 }
             }        } else if self.current.is_some() || pending || matches!(s.status(), Status::Analysing) {
@@ -1399,7 +1406,7 @@ fn rerender(x: &[f32], a: &Analysis, edits: &[NoteEdit], old: Option<&ModCache>)
 
 fn worker(session: Weak<Session>, rx: mpsc::Receiver<Job>) {
     // The current take's render, kept here so an edit re-renders only its stretch.
-    let mut current: Option<(i64, Vec<f32>)> = None;
+    let mut current: Option<(i64, Arc<Vec<f32>>)> = None;
     let mut ara = AraState::default();
     let mut bound_at: Option<std::time::Instant> = None;
     // The transfer's gains, and what they came from.
@@ -1512,24 +1519,26 @@ fn worker(session: Weak<Session>, rx: mpsc::Receiver<Job>) {
             s.renders_made.fetch_add(1, Ordering::AcqRel);
             let fresh = match current.take() {
                 Some((start, mut r)) if !render_all && start == t.start && r.len() == len => {
+                    // (A copy of its own while anyone still plays the old one.)
+                    let own = Arc::make_mut(&mut r);
                     for i in notes {
                         let range = affected(&a, i, len);
                         let part = render_range(&x, &a, &edits, range.clone());
-                        r[range].copy_from_slice(&part);
+                        own[range].copy_from_slice(&part);
                     }
                     r
                 }
                 _ => {
                     let mut r = render(&x, &a, &edits);
                     r.resize(len, 0.0);
-                    r
+                    Arc::new(r)
                 }
             };
             current = Some((t.start, fresh));
         }
         if rendering || ara_changed || relevel {
             if let Some((start, r)) = &current {
-                let shared = Arc::new(r.clone());
+                let shared = r.clone();
                 let rendered = match s.ara() {
                     Some(inst) => {
                         if rendering {

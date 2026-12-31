@@ -453,10 +453,17 @@ impl Document {
                 pos += n;
             }
             if ok {
-                if let Some(s) = doc.lock().sources.get_mut(&id) {
-                    s.audio = Some(Arc::new(mono));
-                    s.side = side.iter().any(|v| *v != 0.0).then(|| Arc::new(side));
+                let mono = Arc::new(mono);
+                let side = side.iter().any(|v| *v != 0.0).then(|| Arc::new(side));
+                let mut m = doc.lock();
+                // A clip cut into forty is forty sources of the same sound in some hosts: one
+                // buffer serves them all, and what a plug-in keeps by buffer is worked out once.
+                let rate = m.sources.get(&id).map(|s| s.sample_rate);
+                let same = m.sources.values().filter(|s| s.id != id && Some(s.sample_rate) == rate).find(|s| s.audio.as_ref() == Some(&mono) && s.side == side).map(|s| (s.audio.clone(), s.side.clone()));
+                if let Some(s) = m.sources.get_mut(&id) {
+                    (s.audio, s.side) = same.unwrap_or((Some(mono), side));
                 }
+                drop(m);
                 doc.touch();
             }
             job.done.store(true, Ordering::Release);
