@@ -40,8 +40,8 @@ What it took (each measured; the dead ends are worth keeping):
 
 1. **The outputs read inside the lines, once per line per side.** Reading the line ends made each
    side a fixed combination of what the matrix had just mixed: a pass later it is one line, two
-   passes later itself (H·H = I), an echo at each loop length. Read at 30–75 % into each main
-   delay, a recurrence lands on N² lags instead of N. Two reads of one line echo at their gap.
+   passes later itself (H·H = I), an echo at each loop length. Read inside each main
+   delay (30–75 %; since 2026-12-31 evenly over 4–97 %, or the onset has a hole), a recurrence lands on N² lags instead of N. Two reads of one line echo at their gap.
    The two sides' vectors are orthogonal (the first hand-typed "random" ones correlated at −0.35).
 2. **The mixing matrix is P·H·D** (random signs, the Hadamard transform, a permutation): lossless
    and dense like H, not its own inverse.

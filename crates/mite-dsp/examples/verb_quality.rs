@@ -317,7 +317,8 @@ fn main() {
         ),
     ];
     for (name, s) in cases {
-        let [l, r] = ir(&s, fs, 2.0);
+        // Long enough for T30: at 2 s a 4 s decay measured 12…16 % short of itself.
+        let [l, r] = ir(&s, fs, (1.5 * s.decay_s).max(2.0));
         report(name, &l, &r, f64::from(fs));
         println!(
             "    modes overlap {:.2}   T30 against the settings: {}",

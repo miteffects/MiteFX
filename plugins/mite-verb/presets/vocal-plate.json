@@ -3,6 +3,7 @@
   "version": 1,
   "name": "Vocal Plate",
   "params": {
+    "reverb_type": 2.0,
     "predelay": 25.0,
     "size": 35.0,
     "decay": 1.6,

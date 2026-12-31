@@ -77,6 +77,16 @@ impl Line {
         self.buf[(self.pos + n - d.min(n - 1)) % n]
     }
 
+    /// `d` (≥ 1) samples ago, cubic Lagrange: for a loop, where [`Self::frac`]'s straight line
+    /// would take highs away every pass.
+    pub(crate) fn at_between(&self, d: f32) -> f32 {
+        let i = d.max(1.0) as usize;
+        let t = d.max(1.0) - i as f32;
+        let (x0, x1, x2, x3) = (self.at(i - 1), self.at(i), self.at(i + 1), self.at(i + 2));
+        let (p1, m1, m2) = (t + 1.0, t - 1.0, t - 2.0);
+        -t * m1 * m2 / 6.0 * x0 + p1 * m1 * m2 / 2.0 * x1 - p1 * t * m2 / 2.0 * x2 + p1 * t * m1 / 6.0 * x3
+    }
+
     pub(crate) fn frac(&self, d: f32) -> f32 {
         let i = d.floor();
         let t = d - i;

@@ -56,6 +56,20 @@ const LONG_AP_MS: [(f32, f32); 2] = [(5.0, 11.0), (2.0, 4.0)];
 const MOD_MS: f32 = 1.6;
 /// The input diffusers' lengths per side, ms.
 const DIFF_MS: [[f32; 4]; 2] = [[1.31, 2.07, 3.71, 5.29], [1.49, 2.33, 3.29, 4.87]];
+/// Where along the lines' main delays the outputs read. Nearly their whole length: read at 30…75 %
+/// only (until 2026-12-31), the first wave passed, nothing was heard until it came round again, and
+/// the tail swelled back 6…9 dB up to 100 ms late (`examples/verb_onset.rs`): a slap, then a tail.
+const OUT_SPAN: (f32, f32) = (0.04, 0.97);
+/// The draw of the places: of 40, the shallowest worst hole over every size and network type.
+const OUT_SEED: u32 = 102;
+/// How far the lines the other side's input feeds are put back in a side's order of reading (0: at
+/// random; 1: all after its own): a sound panned left is heard on the left first.
+const OUT_OWN_FIRST: f32 = 0.5;
+/// The early field's walls: its reflections in three groups by time, each through a one-pole
+/// low-pass at this, Hz (a later one has met more walls and more air).
+const ER_WALLS_HZ: [f32; 3] = [14_000.0, 8_000.0, 5_000.0];
+/// How likely a reflection comes from the other side: the first and the last.
+const ER_CROSS: (f32, f32) = (0.05, 0.5);
 /// The largest input diffusion coefficient (DIFFUSION 100 %).
 const DIFF_MAX: f32 = 0.75;
 /// The early field's blurring allpasses per side, ms.
@@ -91,8 +105,8 @@ const SPRING_OUT: f32 = 1.58;
 /// and its allpasses (ms), the input's signs (the left input feeds the even lines, the right the
 /// odd ones), the outputs, and the mixing matrix's signs and permutation.
 ///
-/// The outputs: each side reads every line once, inside its main delay (at `out_at` of it), at
-/// uneven gains, the two vectors orthogonal. Reading the line ends would tie the output to the
+/// The outputs: each side reads every line once, inside its main delay (at `out_at` of it, spread
+/// evenly from line to line: see [`OUT_SPAN`]), at uneven gains, the two vectors orthogonal. Reading the line ends would tie the output to the
 /// matrix: a pass later each line end holds a row of it applied to them, an echo at each loop
 /// length; read inside, a recurrence lands on N² lags (each pair of lines' offsets) instead of N.
 /// Two reads of one line would echo at their gap.
@@ -147,6 +161,17 @@ impl Topology {
         for i in 0..LINES {
             for (k, &(lo, hi)) in LONG_AP_MS.iter().enumerate() {
                 t.long_ms[i][k] = lo + (hi - lo) * lr.next();
+            }
+        }
+        // Where the outputs read: evenly along the lines, one place in each of LINES slots per side.
+        let mut at = Rng(OUT_SEED);
+        let (lo, hi) = OUT_SPAN;
+        for c in 0..2 {
+            // A side reads the lines its own input feeds sooner than the other's.
+            let order: [f32; LINES] = std::array::from_fn(|i| at.next() + if i & 1 == c { 0.0 } else { OUT_OWN_FIRST });
+            for i in 0..LINES {
+                let slot = order.iter().filter(|&&o| o < order[i]).count();
+                t.out_at[c][i] = lo + (hi - lo) * (slot as f32 + at.next()) / LINES as f32;
             }
         }
         // Fisher–Yates.
@@ -796,6 +821,13 @@ impl Delay {
         self.buf[(self.pos.wrapping_sub(1 + d)) & self.mask]
     }
 
+    /// [`Self::tap`] as it will be (or was) at the `ahead`th sample of a block beginning at `start`
+    /// ([`Self::pos`] then).
+    #[inline(always)]
+    fn tap_from(&self, start: usize, ahead: usize, d: usize) -> f32 {
+        self.buf[start.wrapping_add(ahead).wrapping_sub(1 + d) & self.mask]
+    }
+
     /// The `N` samples written `d` to `d + N − 1` samples ago, the newest last (in memory's order).
     #[inline(always)]
     pub(crate) fn run<const N: usize>(&self, d: usize) -> [f32; N] {
@@ -848,15 +880,24 @@ struct AllpassRead {
 }
 
 impl AllpassRead {
-    /// The signal `d` (≥ 2) samples ago on `line`: a whole part from it, the rest (0.5…1.5) by
-    /// an allpass `(a + z⁻¹) / (1 + a z⁻¹)`, `a = (1 − D) / (1 + D)`.
-    #[inline]
-    fn read(&mut self, line: &Delay, d: f32) -> f32 {
-        let d = d.max(1.5);
-        let n = (d - 0.5) as usize;
-        let frac = d - n as f32;
-        let a = (1.0 - frac) / (1.0 + frac);
-        let (x0, x1) = (line.tap(n - 1), line.tap(n));
+    /// Where delays of `d` samples (≥ 1.5) read, a block at once: a whole part from the line, the
+    /// rest (0.5…1.5) by an allpass `(a + z⁻¹) / (1 + a z⁻¹)`, `a = (1 − D) / (1 + D)`.
+    fn places(d: &[f32; CONTROL]) -> ([i32; CONTROL], [f32; CONTROL]) {
+        let mut at = ([0i32; CONTROL], [0.0f32; CONTROL]);
+        for ((n, a), d) in at.0.iter_mut().zip(&mut at.1).zip(d) {
+            let d = d.max(1.5);
+            *n = (d - 0.5) as i32;
+            let frac = d - *n as f32;
+            *a = (1.0 - frac) / (1.0 + frac);
+        }
+        at
+    }
+
+    /// The `ahead`th sample of a block none of which is written to `line` yet (so `n` is over
+    /// `ahead`), at a place from [`Self::places`].
+    #[inline(always)]
+    fn read_place(&mut self, line: &Delay, ahead: usize, n: usize, a: f32) -> f32 {
+        let (x0, x1) = (line.tap_from(line.pos, ahead, n - 1), line.tap_from(line.pos, ahead, n));
         let y = a * x0 + x1 - a * self.y;
         self.y = y;
         y
@@ -903,10 +944,10 @@ impl ModAllpass {
         }
     }
 
-    /// `len` (samples, ≥ 2.5) this sample.
+    /// This sample's delay by its [`AllpassRead::places`] (of the length − 1).
     #[inline]
-    fn process(&mut self, x: f32, g: f32, len: f32) -> f32 {
-        let delayed = self.read.read(&self.line, len - 1.0);
+    fn process(&mut self, x: f32, g: f32, n: usize, a: f32) -> f32 {
+        let delayed = self.read.read_place(&self.line, 0, n, a);
         let w = x + g * delayed;
         self.line.write(w);
         delayed - g * w
@@ -1057,26 +1098,26 @@ fn long_wanders() -> [[Wander; 2]; LINES] {
     })
 }
 
-/// In-place fast Walsh–Hadamard transform over the lines, scaled to be orthonormal.
-#[inline]
-fn hadamard(v: &mut [f32; LINES]) {
+/// A control step's samples per line.
+type Lines = [[f32; CONTROL]; LINES];
+
+/// In-place fast Walsh–Hadamard transform over the lines, scaled to be orthonormal, for the whole
+/// step at once (a block shorter than it leaves nonsense in the rest).
+fn hadamard(v: &mut Lines) {
     let mut h = 1;
     while h < LINES {
-        let mut i = 0;
-        while i < LINES {
-            for j in i..i + h {
-                let (a, b) = (v[j], v[j + h]);
-                v[j] = a + b;
-                v[j + h] = a - b;
+        for pair in v.chunks_exact_mut(2 * h) {
+            let (a, b) = pair.split_at_mut(h);
+            for (a, b) in a.iter_mut().zip(b) {
+                for (a, b) in a.iter_mut().zip(b) {
+                    (*a, *b) = (*a + *b, *a - *b);
+                }
             }
-            i += h * 2;
         }
         h *= 2;
     }
     let k = 1.0 / (LINES as f32).sqrt();
-    for x in v.iter_mut() {
-        *x *= k;
-    }
+    v.iter_mut().flatten().for_each(|x| *x *= k);
 }
 
 /// A small deterministic random source (xorshift32).
@@ -1132,7 +1173,13 @@ impl Wander {
 
     #[inline]
     pub(crate) fn next(&mut self) -> f32 {
-        self.phase += self.step * self.jitter;
+        self.skip(1.0)
+    }
+
+    /// `samples` on at once: the network's 96 motions are read once a control step and glide in
+    /// between (a move takes a tenth of a second at the very fastest).
+    pub(crate) fn skip(&mut self, samples: f32) -> f32 {
+        self.phase += self.step * self.jitter * samples;
         if self.phase >= 1.0 {
             self.phase -= 1.0;
             self.from = self.to;
@@ -1155,7 +1202,7 @@ struct EarlyTaps {
 impl EarlyTaps {
     /// As a room's image sources: their count grows with the square of the time (so the times
     /// follow the cube root of an even spread), each a little jittered, falling off with
-    /// distance, random in sign; a third read the other side. Each side's gains sum to unit power.
+    /// distance, random in sign; the later, the likelier from the other side. Each side's gains sum to unit power.
     fn new() -> Self {
         let mut rng = Rng(0x2545_F491);
         let mut t = Self {
@@ -1172,7 +1219,7 @@ impl EarlyTaps {
                 let g = sign * (0.6 + 0.4 * rng.next()) / (0.25 + at);
                 t.at[c][k] = at;
                 t.gain[c][k] = g;
-                t.from[c][k] = if rng.next() < 0.33 { 1 - c } else { c };
+                t.from[c][k] = if rng.next() < ER_CROSS.0 + (ER_CROSS.1 - ER_CROSS.0) * at { 1 - c } else { c };
                 power += g * g;
             }
             let norm = 1.0 / power.sqrt();
@@ -1291,6 +1338,9 @@ pub struct Reverb {
     diff: [[Allpass; 4]; 2],
     early_ap: [[Allpass; 2]; 2],
     taps: EarlyTaps,
+    /// The early field's low-passes, per side and group, and their coefficients.
+    er_lp: [[f32; 3]; 2],
+    er_k: [f32; 3],
     topo: Topology,
     lines: [Delay; LINES],
     reads: [AllpassRead; LINES],
@@ -1317,6 +1367,9 @@ pub struct Reverb {
     long_len: [[[f32; 2]; LINES]; 2],
     duck: [f32; 2],
     wander: [Wander; LINES],
+    /// Each line's three motions (its main delay's, its long allpasses') at this control step's
+    /// start and end.
+    motion: [[[f32; 2]; 3]; LINES],
     /// Gains that glide per sample within a control step: start and end, as `er`.
     depth: [f32; 2],
     diff_g: [f32; 2],
@@ -1354,9 +1407,11 @@ impl Reverb {
                 std::array::from_fn(|k| Allpass::new(ms(ER_AP_MS[c][k])))
             }),
             taps: EarlyTaps::new(),
+            er_lp: [[0.0; 3]; 2],
+            er_k: ER_WALLS_HZ.map(|f| 1.0 - (-std::f32::consts::TAU * f / fs).exp()),
             topo,
             lines: std::array::from_fn(|i| {
-                Delay::new(ms(topo.main_ms[i] * MAX_VOICE_SCALE + MOD_MS * MAX_VOICE_MOD) + 8)
+                Delay::new(ms(topo.main_ms[i] * MAX_VOICE_SCALE + MOD_MS * MAX_VOICE_MOD) + 8 + CONTROL)
             }),
             reads: [AllpassRead::default(); LINES],
             loop_ap: std::array::from_fn(|i| {
@@ -1386,6 +1441,7 @@ impl Reverb {
             long_len: [[[0.0; 2]; LINES]; 2],
             duck: [1.0; 2],
             wander: std::array::from_fn(|i| Wander::new(0x9E37_79B9u32.wrapping_mul(i as u32 + 1))),
+            motion: [[[0.0; 2]; 3]; LINES],
             depth: [0.0; 2],
             diff_g: [0.0; 2],
             loop_g: [0.0; 2],
@@ -1438,6 +1494,7 @@ impl Reverb {
         for f in &mut self.filters {
             f.reset();
         }
+        self.er_lp = [[0.0; 3]; 2];
         self.reads = [AllpassRead::default(); LINES];
         for (p, b) in self.tone.iter_mut().zip(&s.eq) {
             p.reset(b);
@@ -1568,6 +1625,12 @@ impl Reverb {
             }
             self.designed = Some((g, freeze, self.kind));
         }
+        for (i, m) in self.motion.iter_mut().enumerate() {
+            let [a, b] = &mut self.long_wander[i];
+            for (m, w) in m.iter_mut().zip([&mut self.wander[i], a, b]) {
+                *m = [m[1], w.skip(CONTROL as f32)];
+            }
+        }
         // Shimmer: the intervals gliding, the voices' weights and the range.
         self.plate_tank
             .shimmer_control(s, fs, if jump { 1.0 } else { self.shim_glide });
@@ -1609,41 +1672,69 @@ impl Reverb {
         }
     }
 
-    /// One sample of the 32-line network: each line's main delay (modulated), then its two
-    /// allpasses; the outputs read inside the lines; the mix; the absorption; the input.
+    /// The network's longest block, samples: at most a control step, and shorter than its shortest
+    /// main delay (so what a block reads was written before it).
+    fn network_block(&self) -> usize {
+        let shortest = |k: usize| self.len[k].iter().copied().fold(f32::MAX, f32::min);
+        let reach = shortest(0).min(shortest(1)) - self.depth[0].max(self.depth[1]) - 4.0;
+        (reach as usize).clamp(1, CONTROL)
+    }
+
+    /// `n` samples (at most [`Self::network_block`]) of the 32-line network from the control step's
+    /// sample `from` on: each line's main delay (modulated), then its allpasses; the mix; the
+    /// absorption; the input; the outputs, read inside the lines. Line by line, not sample by
+    /// sample: a line's memory is touched once a block, and the mix runs over the block's samples
+    /// side by side.
     #[allow(clippy::needless_range_loop)] // the lines' parallel arrays, by line
-    fn network(&mut self, into: &[f32; 2], t: f32, depth: f32, loop_g: f32) -> (f32, f32) {
-        let mut v = [0.0f32; LINES];
-        let (mut ol, mut or) = (0.0f32, 0.0f32);
+    fn network(&mut self, into: &[[f32; 2]; CONTROL], from: usize, n: usize, out: &mut [[f32; 2]; CONTROL]) {
+        let n = n.min(CONTROL);
+        let t: [f32; CONTROL] = std::array::from_fn(|j| (from + j) as f32 / CONTROL as f32);
+        let glide = |a: [f32; 2]| -> [f32; CONTROL] { std::array::from_fn(|j| a[0] + (a[1] - a[0]) * t[j]) };
+        let (depth, loop_g) = (glide(self.depth), glide(self.loop_g));
+        let mut v: Lines = [[0.0; CONTROL]; LINES];
         for i in 0..LINES {
-            let len = self.len[0][i] + (self.len[1][i] - self.len[0][i]) * t;
-            let m = self.wander[i].next();
-            let mut d = self.reads[i].read(&self.lines[i], len - 1.0 + depth * m);
+            let len = glide([self.len[0][i], self.len[1][i]]);
+            let d = &mut v[i][..n];
+            let m = glide(self.motion[i][0]);
+            let (at, a) = AllpassRead::places(&std::array::from_fn(|j| len[j] - 1.0 + depth[j] * m[j]));
+            for (j, d) in d.iter_mut().enumerate() {
+                *d = self.reads[i].read_place(&self.lines[i], j, at[j] as usize, a[j]);
+            }
             // The long allpasses, alternating in sign by line (as Zita-rev1's), each wandering
             // by its own motion as far as the main delay does (at most a quarter of its length).
             let sign = if i & 1 == 0 { 1.0 } else { -1.0 };
             for k in 0..2 {
-                let base =
-                    self.long_len[0][i][k] + (self.long_len[1][i][k] - self.long_len[0][i][k]) * t;
-                let wobble = depth.min(0.25 * base) * self.long_wander[i][k].next();
-                d = self.long_ap[i][k].process(d, sign * LONG_G, (base + wobble).max(2.5));
+                let base = glide([self.long_len[0][i][k], self.long_len[1][i][k]]);
+                let m = glide(self.motion[i][k + 1]);
+                let (at, a) = AllpassRead::places(&std::array::from_fn(|j| base[j] + depth[j].min(0.25 * base[j]) * m[j] - 1.0));
+                for (j, d) in d.iter_mut().enumerate() {
+                    *d = self.long_ap[i][k].process(*d, sign * LONG_G, at[j] as usize, a[j]);
+                }
             }
-            let a = self.loop_ap[i][0].process(d, loop_g);
-            v[i] = self.loop_ap[i][1].process(a, -loop_g);
-            ol += self.topo.out[0][i] * self.lines[i].read_linear(len * self.topo.out_at[0][i]);
-            or += self.topo.out[1][i] * self.lines[i].read_linear(len * self.topo.out_at[1][i]);
+            let [a, b] = &mut self.loop_ap[i];
+            for (d, g) in d.iter_mut().zip(loop_g) {
+                *d = b.process(a.process(*d, g), -g) * self.topo.mix_sign[i];
+            }
         }
-        let mut h = [0.0f32; LINES];
+        hadamard(&mut v);
+        *out = [[0.0; 2]; CONTROL];
         for i in 0..LINES {
-            h[i] = v[i] * self.topo.mix_sign[i];
+            let line = &mut self.lines[i];
+            let start = line.pos;
+            for (&h, x) in v[self.topo.mix_perm[i]][..n].iter().zip(into) {
+                line.write(self.filters[i].process(h) + self.topo.in_sign[i] * x[i & 1]);
+            }
+            let len = glide([self.len[0][i], self.len[1][i]]);
+            for c in 0..2 {
+                let (g, at) = (self.topo.out[c][i], self.topo.out_at[c][i]);
+                for (j, o) in out[..n].iter_mut().enumerate() {
+                    let d = len[j] * at;
+                    let k = d as usize;
+                    let (a, b) = (line.tap_from(start, j, k), line.tap_from(start, j, k + 1));
+                    o[c] += g * (a + (b - a) * (d - k as f32));
+                }
+            }
         }
-        hadamard(&mut h);
-        for i in 0..LINES {
-            let y = self.filters[i].process(h[self.topo.mix_perm[i]]);
-            let x = self.topo.in_sign[i] * into[i & 1];
-            self.lines[i].write(y + x);
-        }
-        (ol, or)
     }
 
     /// Writes the reverb of `input` (one or two channels) into `wet` (as many). Never allocates.
@@ -1666,155 +1757,173 @@ impl Reverb {
         let att = 1.0 - (-1.0 / (DUCK_ATTACK_MS * 0.001 * fs)).exp();
         let rel = 1.0 - (-1.0 / (s.duck_release_ms.max(1.0) * 0.001 * fs)).exp();
         let mut tel = ReverbTelemetry::default();
-        for j in 0..n {
+        let mut from = 0;
+        while from < n {
             if self.phase == CONTROL {
                 self.phase = 0;
                 self.control(s, false);
             }
-            let t = self.phase as f32 / CONTROL as f32;
-            self.phase += 1;
-            let lerp = |a: [f32; 2]| a[0] + (a[1] - a[0]) * t;
-            let xl = input[0][j];
-            let xr = if stereo { input[1][j] } else { xl };
-            let level = xl.abs().max(xr.abs());
-            self.env += (level - self.env) * if level > self.env { att } else { rel };
-            let feed = 1.0 - self.freeze.next_value();
-            self.pre[0].write(xl);
-            self.pre[1].write(xr);
-            // The pre-delay's heads: one, or two crossfading (raised cosine).
-            let (heads, fade) = match self.pd_fade {
-                Some(f) => {
-                    let next = f + self.pd_step;
-                    if next >= 1.0 {
-                        self.pd[0] = self.pd[1];
-                        self.pd_fade = None;
-                    } else {
-                        self.pd_fade = Some(next);
-                    }
-                    (2, 0.5 - 0.5 * (std::f32::consts::PI * f).cos())
-                }
-                None => (1, 0.0),
+            // A stretch: to the control step's end at most, a sample at a time during a type change.
+            let count = if self.kind != s.kind || self.kind_g < 1.0 {
+                1
+            } else {
+                (n - from).min(CONTROL - self.phase).min(self.network_block())
             };
-            let er = lerp(self.er);
-            let (depth, diff_g, loop_g, early_lv, send, width) = (
-                lerp(self.depth),
-                lerp(self.diff_g),
-                lerp(self.loop_g),
-                lerp(self.early),
-                lerp(self.send),
-                lerp(self.width),
-            );
-            // The early field and the diffused input to the tank, per side.
-            let mut early = [0.0f32; 2];
-            let mut into = [0.0f32; 2];
-            let mut plate_in = 0.0f32;
-            let mut into_raw = [0.0f32; 2];
-            let sides = if stereo { 2 } else { 1 };
-            let needs_early =
-                self.early[0].max(self.early[1]) > 0.0 || self.send[0].max(self.send[1]) > 0.0;
-            for c in 0..sides {
-                let mut x = 0.0;
-                let mut e = 0.0;
-                for h in 0..heads {
-                    let w = if heads == 1 {
-                        1.0
-                    } else if h == 0 {
-                        1.0 - fade
-                    } else {
-                        fade
-                    };
-                    let pd = self.pd[h];
-                    if needs_early {
-                        let mut acc = 0.0;
-                        for k in 0..ER_TAPS {
-                            let src = if stereo { self.taps.from[c][k] } else { 0 };
-                            acc += self.taps.gain[c][k]
-                                * self.pre[src].read_linear(pd + self.taps.at[c][k] * er);
+            let first = self.phase;
+            let mut early_out = [[0.0f32; 2]; CONTROL];
+            let mut into_tank = [[0.0f32; 2]; CONTROL];
+            let mut raw = [[0.0f32; 2]; CONTROL];
+            for j in 0..count {
+                let t = self.phase as f32 / CONTROL as f32;
+                self.phase += 1;
+                let lerp = |a: [f32; 2]| a[0] + (a[1] - a[0]) * t;
+                let xl = input[0][from + j];
+                let xr = if stereo { input[1][from + j] } else { xl };
+                let level = xl.abs().max(xr.abs());
+                self.env += (level - self.env) * if level > self.env { att } else { rel };
+                let feed = 1.0 - self.freeze.next_value();
+                self.pre[0].write(xl);
+                self.pre[1].write(xr);
+                // The pre-delay's heads: one, or two crossfading (raised cosine).
+                let (heads, fade) = match self.pd_fade {
+                    Some(f) => {
+                        let next = f + self.pd_step;
+                        if next >= 1.0 {
+                            self.pd[0] = self.pd[1];
+                            self.pd_fade = None;
+                        } else {
+                            self.pd_fade = Some(next);
                         }
-                        e += w * acc;
+                        (2, 0.5 - 0.5 * (std::f32::consts::PI * f).cos())
                     }
-                    x += w * self.pre[c].read(pd);
-                }
-                if needs_early {
-                    let g = 0.25 + 0.4 * (diff_g / DIFF_MAX);
-                    for a in &mut self.early_ap[c] {
-                        e = a.process(e, g);
+                    None => (1, 0.0),
+                };
+                let er = lerp(self.er);
+                let (diff_g, early_lv, send) = (lerp(self.diff_g), lerp(self.early), lerp(self.send));
+                // The early field and the diffused input to the tank, per side.
+                let mut early = [0.0f32; 2];
+                let mut into = [0.0f32; 2];
+                let mut into_raw = [0.0f32; 2];
+                let sides = if stereo { 2 } else { 1 };
+                let needs_early =
+                    self.early[0].max(self.early[1]) > 0.0 || self.send[0].max(self.send[1]) > 0.0;
+                for c in 0..sides {
+                    let mut x = 0.0;
+                    let mut e = 0.0;
+                    let mut walls = [0.0f32; 3];
+                    for h in 0..heads {
+                        let w = if heads == 1 {
+                            1.0
+                        } else if h == 0 {
+                            1.0 - fade
+                        } else {
+                            fade
+                        };
+                        let pd = self.pd[h];
+                        if needs_early {
+                            for k in 0..ER_TAPS {
+                                let src = if stereo { self.taps.from[c][k] } else { 0 };
+                                walls[k * 3 / ER_TAPS] += w * self.taps.gain[c][k]
+                                    * self.pre[src].read_linear(pd + self.taps.at[c][k] * er);
+                            }
+                        }
+                        x += w * self.pre[c].read(pd);
                     }
+                    if needs_early {
+                        for ((z, x), k) in self.er_lp[c].iter_mut().zip(walls).zip(self.er_k) {
+                            *z += (x - *z) * k;
+                            e += *z;
+                        }
+                        let g = 0.25 + 0.4 * (diff_g / DIFF_MAX);
+                        for a in &mut self.early_ap[c] {
+                            e = a.process(e, g);
+                        }
+                    }
+                    x *= feed;
+                    e *= feed;
+                    into_raw[c] = x;
+                    for a in &mut self.diff[c] {
+                        x = a.process(x, diff_g);
+                    }
+                    early[c] = e * early_lv;
+                    into[c] =
+                        (x * (1.0 - 0.5 * send) + e * send) * IN_GAIN * (16.0 / LINES as f32).sqrt();
                 }
-                x *= feed;
-                e *= feed;
-                plate_in += x;
-                into_raw[c] = x;
-                for a in &mut self.diff[c] {
-                    x = a.process(x, diff_g);
+                if !stereo {
+                    early[1] = early[0];
+                    into[1] = into[0];
+                    into_raw[1] = into_raw[0];
                 }
-                early[c] = e * early_lv;
-                into[c] =
-                    (x * (1.0 - 0.5 * send) + e * send) * IN_GAIN * (16.0 / LINES as f32).sqrt();
+                (early_out[j], into_tank[j], raw[j]) = (early, into, into_raw);
+                }
+                // A type change: the tank fades out, the new one starts silent and fades in.
+                if self.kind != s.kind {
+                    self.kind_g -= self.kind_step;
+                    if self.kind_g <= 0.0 {
+                        self.kind_g = 0.0;
+                        self.kind = s.kind;
+                        self.reset_tanks();
+                        self.designed = None;
+                    }
+                } else if self.kind_g < 1.0 {
+                    self.kind_g = (self.kind_g + self.kind_step).min(1.0);
             }
-            if !stereo {
-                early[1] = early[0];
-                into[1] = into[0];
-                into_raw[1] = into_raw[0];
+            let mut tank = [[0.0f32; 2]; CONTROL];
+            if self.kind.network() {
+                self.network(&into_tank, first, count, &mut tank);
+                let g = self.kind.voicing().gain;
+                tank.iter_mut().flatten().for_each(|v| *v *= g);
             }
-            // A type change: the tank fades out, the new one starts silent and fades in.
-            if self.kind != s.kind {
-                self.kind_g -= self.kind_step;
-                if self.kind_g <= 0.0 {
-                    self.kind_g = 0.0;
-                    self.kind = s.kind;
-                    self.reset_tanks();
-                    self.designed = None;
+            for j in 0..count {
+                let t = (first + j) as f32 / CONTROL as f32;
+                let lerp = |a: [f32; 2]| a[0] + (a[1] - a[0]) * t;
+                let (depth, diff_g, width) = (lerp(self.depth), lerp(self.diff_g), lerp(self.width));
+                let (early, into_raw) = (early_out[j], raw[j]);
+                let share = lerp(self.shim);
+                let (ol, or) = match self.kind {
+                    ReverbKind::Plate | ReverbKind::Shimmer => {
+                        // MODULATION's default (30 %) is Dattorro's own excursion: his tank relies on it
+                        // to smear the echo of its modulated allpasses (at a third of it the tail
+                        // repeated at the 908-sample one, periodicity 0.16).
+                        let m = depth / (MOD_MS * 0.001 * fs).max(1e-3) / 0.3;
+                        // Fed the input before the room's diffusers (through them as well, the tail turned
+                        // dense in 35 ms instead of 340 but peaky, 0.33 % against 0.044 %).
+                        let p = self.plate_tank.process(
+                            if stereo { (into_raw[0] + into_raw[1]) / 2.0 } else { into_raw[0] },
+                            diff_g / DIFF_MAX,
+                            m,
+                            s.mod_rate,
+                            fs,
+                            share,
+                        );
+                        (p[0] * PLATE_OUT / OUT_GAIN, p[1] * PLATE_OUT / OUT_GAIN)
+                    }
+                    ReverbKind::Spring => {
+                        let sway = depth * SPRING_MOD_MS / MOD_MS;
+                        let p = self.spring.process(into_raw, sway, s.mod_rate.max(0.01) / fs);
+                        (p[0] * SPRING_OUT / OUT_GAIN, p[1] * SPRING_OUT / OUT_GAIN)
+                    }
+                    _ => (tank[j][0], tank[j][1]),
+                };
+                let (ol, or) = (ol * self.kind_g, or * self.kind_g);
+                let mut l = ol * OUT_GAIN + early[0];
+                let mut r = or * OUT_GAIN + early[1];
+                if stereo {
+                    let m = 0.5 * (l + r);
+                    let side = 0.5 * (l - r) * width;
+                    l = m + side;
+                    r = m - side;
                 }
-            } else if self.kind_g < 1.0 {
-                self.kind_g = (self.kind_g + self.kind_step).min(1.0);
+                // The ducking gain through a 3 ms one-pole, so its ramps have no corners.
+                self.duck_g += (lerp(self.duck) - self.duck_g) * self.duck_k;
+                let duck = self.duck_g;
+                tel.duck_db = tel.duck_db.min(crate::gain_to_db(duck));
+                wl[from + j] = l * duck;
+                if stereo {
+                    wr[from + j] = r * duck;
+                }
             }
-            let share = lerp(self.shim);
-            let (ol, or) = match self.kind {
-                ReverbKind::Plate | ReverbKind::Shimmer => {
-                    // MODULATION's default (30 %) is Dattorro's own excursion: his tank relies on it
-                    // to smear the echo of its modulated allpasses (at a third of it the tail
-                    // repeated at the 908-sample one, periodicity 0.16).
-                    let m = depth / (MOD_MS * 0.001 * fs).max(1e-3) / 0.3;
-                    // Fed the input before the room's diffusers (through them as well, the tail turned
-                    // dense in 35 ms instead of 340 but peaky, 0.33 % against 0.044 %).
-                    let p = self.plate_tank.process(
-                        plate_in / sides as f32,
-                        diff_g / DIFF_MAX,
-                        m,
-                        s.mod_rate,
-                        fs,
-                        share,
-                    );
-                    (p[0] * PLATE_OUT / OUT_GAIN, p[1] * PLATE_OUT / OUT_GAIN)
-                }
-                ReverbKind::Spring => {
-                    let p = self.spring.process(into_raw);
-                    (p[0] * SPRING_OUT / OUT_GAIN, p[1] * SPRING_OUT / OUT_GAIN)
-                }
-                _ => {
-                    let (a, b) = self.network(&into, t, depth, loop_g);
-                    let g = self.kind.voicing().gain;
-                    (a * g, b * g)
-                }
-            };
-            let (ol, or) = (ol * self.kind_g, or * self.kind_g);
-            let mut l = ol * OUT_GAIN + early[0];
-            let mut r = or * OUT_GAIN + early[1];
-            if stereo {
-                let m = 0.5 * (l + r);
-                let side = 0.5 * (l - r) * width;
-                l = m + side;
-                r = m - side;
-            }
-            // The ducking gain through a 3 ms one-pole, so its ramps have no corners.
-            self.duck_g += (lerp(self.duck) - self.duck_g) * self.duck_k;
-            let duck = self.duck_g;
-            tel.duck_db = tel.duck_db.min(crate::gain_to_db(duck));
-            wl[j] = l * duck;
-            if stereo {
-                wr[j] = r * duck;
-            }
+            from += count;
         }
         // The tone EQ: the same on both sides, so it commutes with the width.
         for (p, b) in self.tone.iter_mut().zip(&s.eq) {
@@ -2100,6 +2209,11 @@ const SPRING_FC: f32 = 4400.0;
 /// The two springs' delays (left, right), ms at SIZE 50 %, and the factor at SIZE 0 and 100 %.
 const SPRING_MS: [f32; 2] = [38.0, 44.3];
 const SPRING_SCALE: (f32, f32) = (0.6, 1.6);
+/// How much of the other side's input drives a spring (a real tank has one driver for all of them;
+/// a hard-panned sound was heard on its own side only until 2026-12-31).
+const SPRING_CROSS: f32 = 0.35;
+/// The springs' sway at MODULATION 100 %, ms.
+const SPRING_MOD_MS: f32 = 0.5;
 
 /// A spring tank (after Välimäki, Parker & Abel, "Parametric Spring Reverberation Effect",
 /// JAES 2010, simplified): per side, a loop of a cascade of stretched allpasses
@@ -2113,6 +2227,7 @@ struct SpringTank {
     pos: usize,
     delay: [PLine; 2],
     len: [f32; 2],
+    sway: [Wander; 2],
     lp: [f32; 5],
     lp_z: [[f32; 2]; 2],
     dc: [f32; 2],
@@ -2123,7 +2238,7 @@ struct SpringTank {
 impl SpringTank {
     fn new(fs: f32) -> Self {
         let k = ((fs / (2.0 * SPRING_FC)).round() as usize).max(1);
-        let max = SPRING_MS.map(|ms| (ms * SPRING_SCALE.1 * 0.001 * fs) as usize + 4);
+        let max = SPRING_MS.map(|ms| ((ms * SPRING_SCALE.1 + SPRING_MOD_MS) * 0.001 * fs) as usize + 6);
         // Butterworth lowpass at the chirps' top.
         let w = std::f32::consts::TAU * SPRING_FC / fs;
         let (sn, cs) = w.sin_cos();
@@ -2138,6 +2253,7 @@ impl SpringTank {
             pos: 0,
             delay: [PLine::new(max[0]), PLine::new(max[1])],
             len: [0.0; 2],
+            sway: [Wander::new(0x1F83_D9AB), Wander::new(0x5BE0_CD19)],
             lp: [b, 2.0 * b, b, -2.0 * cs / a0, (1.0 - alpha) / a0],
             lp_z: [[0.0; 2]; 2],
             dc: [0.0; 2],
@@ -2156,6 +2272,7 @@ impl SpringTank {
         for d in &mut self.delay {
             d.reset();
         }
+        self.sway.iter_mut().for_each(Wander::reset);
         self.lp_z = [[0.0; 2]; 2];
         self.dc = [0.0; 2];
         for f in &mut self.filt {
@@ -2179,8 +2296,10 @@ impl SpringTank {
         self.len[c] + SPRING_STAGES as f32 * stage
     }
 
-    fn process(&mut self, x: [f32; 2]) -> [f32; 2] {
+    /// `depth` samples of sway, moving `step` of its way a sample.
+    fn process(&mut self, x: [f32; 2], depth: f32, step: f32) -> [f32; 2] {
         let (k, pos) = (self.k, self.pos);
+        let x = [x[0] + (x[1] - x[0]) * SPRING_CROSS, x[1] + (x[0] - x[1]) * SPRING_CROSS];
         let [b0, b1, b2, a1, a2] = self.lp;
         let dc_k = 1.0 - (-std::f32::consts::TAU * 40.0 / self.fs).exp();
         let mut out = [0.0f32; 2];
@@ -2195,7 +2314,8 @@ impl SpringTank {
                 v = y;
             }
             self.delay[c].write(v);
-            let mut y = self.delay[c].at(self.len[c] as usize);
+            self.sway[c].step = step;
+            let mut y = self.delay[c].at_between(self.len[c] + depth * self.sway[c].next());
             let z = &mut self.lp_z[c];
             let o = b0 * y + z[0];
             z[0] = b1 * y - a1 * o + z[1];
@@ -2221,7 +2341,9 @@ mod tests {
         for k in 0..LINES {
             let mut v = [0.0f32; LINES];
             v[k] = 1.0;
-            hadamard(&mut v);
+            let mut wide: Lines = std::array::from_fn(|i| [v[i]; CONTROL]);
+            hadamard(&mut wide);
+            v = std::array::from_fn(|i| wide[i][CONTROL - 1]);
             let e: f32 = v.iter().map(|x| x * x).sum();
             assert!((e - 1.0).abs() < 1e-6);
         }

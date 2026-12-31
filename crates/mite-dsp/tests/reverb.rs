@@ -4,7 +4,7 @@
 
 use mite_dsp::eq::{BandSettings, BandType};
 use mite_dsp::reverb::{
-    DecayBand, DecayShape, LINES, Reverb, ReverbSettings, decay_at, design_absorption, line_len,
+    DecayBand, DecayShape, LINES, Reverb, ReverbKind, ReverbSettings, decay_at, design_absorption, line_len,
 };
 use mite_dsp::reverb_quality::{highpass, peakiness, periodicity};
 
@@ -584,4 +584,47 @@ fn a_decay_cut_shortens_the_tail_past_its_corner_as_drawn() {
         f64::from(fs),
     );
     assert!((decay_at(&off, 125.0, f64::from(fs)) - flat).abs() < 1e-9);
+}
+
+/// The energy (both sides) of each 5 ms of the response, averaged over neighbours, dB.
+fn build_up(s: &ReverbSettings) -> Vec<f64> {
+    let fs = 48_000.0;
+    let [l, r] = render(fs, s, &impulse(16_800), 512);
+    let e: Vec<f64> = l.chunks_exact(240).zip(r.chunks_exact(240)).map(|(a, b)| a.iter().chain(b).map(|v| f64::from(v * v)).sum()).collect();
+    e.windows(2).map(|w| 10.0 * ((w[0] + w[1]) / 2.0).max(1e-12).log10()).collect()
+}
+
+#[test]
+fn the_tail_does_not_swell_back_after_a_hole() {
+    // Once within 6 dB of its loudest, a room only falls: with the outputs read in the middle of
+    // the lines, the tail came back 5.7 dB (Room 50 %) to 9.4 dB (Hall 50 %) after a hole.
+    for kind in [ReverbKind::Room, ReverbKind::Hall, ReverbKind::Chamber] {
+        for (size, decay_s) in [(0.0, 0.6), (0.5, 2.0), (1.0, 4.0)] {
+            for early in [0.0, 0.5] {
+                let db = build_up(&ReverbSettings { kind, size, decay_s, early, predelay_ms: 0.0, ..ReverbSettings::default() });
+                let max = |v: &[f64]| v.iter().copied().fold(f64::MIN, f64::max);
+                let from = db.iter().position(|&d| d > max(&db) - 6.0).unwrap_or(0);
+                let hole = (from..db.len()).map(|k| max(&db[k..]) - db[k]).fold(0.0, f64::max);
+                assert!(hole < 5.6, "{kind:?} size {size} early {early}: comes back {hole:.1} dB");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_panned_sound_is_heard_on_its_side_first_and_on_both_later() {
+    let fs = 48_000.0;
+    let (x, z) = (impulse(24_000), vec![0.0f32; 24_000]);
+    for kind in [ReverbKind::Room, ReverbKind::Hall, ReverbKind::Chamber, ReverbKind::Spring] {
+        let s = ReverbSettings { kind, size: 1.0, predelay_ms: 0.0, ..ReverbSettings::default() };
+        let mut v = Reverb::new(fs, &s);
+        let (mut a, mut b) = (z.clone(), z.clone());
+        v.process([&x, &z], [&mut a, &mut b], true, &s);
+        let ratio = |t: std::ops::Range<usize>| {
+            let e = |x: &[f32]| x[t.clone()].iter().map(|v| f64::from(v * v)).sum::<f64>();
+            10.0 * (e(&a) / e(&b).max(1e-12)).log10()
+        };
+        assert!(ratio(0..2400) > 1.0, "{kind:?}: {:.1} dB at first", ratio(0..2400));
+        assert!(ratio(7200..24_000) < 8.0, "{kind:?}: {:.1} dB later", ratio(7200..24_000));
+    }
 }
