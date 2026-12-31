@@ -606,7 +606,10 @@ impl<S: Measured> AutoLink<S> {
         *lock(&shared.bell) = Some(bell.clone());
         let worker = Worker::start_tidy("mite-auto-gain", &bell, QUIET, {
             let shared = shared.clone();
-            move || work(shared, reader, answer)
+            // Read here, not when the thread gets going: a touch in between would be missed, and
+            // the move it announces never answered (seen on a loaded machine, 2026-12-31).
+            let seen = (shared.touches.load(Ordering::Acquire), shared.loads.load(Ordering::Acquire));
+            move || work(shared, seen, reader, answer)
         });
         let touches = shared.touches();
         let mut link = Self { shared, recorder: Recorder::new(Arc::new(Ring::new(rate))), requests, asked: None, answers, answered: None, offline: false, touches, untouched: usize::MAX / 2, waited: 0, late: false, worker };
@@ -717,10 +720,10 @@ impl Quick {
     }
 }
 
-/// The worker: its state, and the turn it does each time it is called.
-fn work<S: Measured>(shared: Arc<AutoGain>, mut requests: RequestReader<S>, mut answered: TripleWriter<S>) -> impl FnMut(Turn) {
+/// The worker: its state, and the turn it does each time it is called. The touches and loads seen
+/// before it.
+fn work<S: Measured>(shared: Arc<AutoGain>, (mut touches, mut loads): (u32, u32), mut requests: RequestReader<S>, mut answered: TripleWriter<S>) -> impl FnMut(Turn) {
     let mut settings: Option<S> = None;
-    let (mut touches, mut loads) = (shared.touches.load(Ordering::Acquire), shared.loads.load(Ordering::Acquire));
     let mut moved: Option<Instant> = None;
     let mut quick = Quick::default();
     let watch: Rc<dyn Fn() -> bool> = Rc::new(requests.watch());
