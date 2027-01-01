@@ -55,7 +55,7 @@ REAPER's undo as well. The others go along from wherever they are.
 | Box ±12 | EQ band 3, the cardboard between 420 and 850 Hz | Shape sustain 0.1 dB |
 | Crack ±12 | EQ band 7, loudest third between 1.15 and 1.75 kHz | Shape attack 0.1 dB, Comp threshold −0.3 dB |
 | Snap ±12 | EQ band 4, a bell between 3.4 and 4.8 kHz | Shape attack 0.35 dB, Comp attack longer |
-| Air ±12 | EQ band 5, a shelf from 10 kHz | the shelf begins higher, Sat tone 0.2 dB |
+| Sizzle ±12 (id `air`) | EQ band 5, a bell at 8 kHz, Q 1.4 | Sat tone 0.2 dB |
 | Ring ±18 | the range of EQ band 6, spectral, over 200 to 400 Hz | Comp release shorter |
 | Wires −24…+12 | the bottom mic's fader | Shape sustain 0.08 dB |
 | Drive 0…36 | Sat's drive | Sat punch −0.5 dB (spares the hits) |
@@ -81,7 +81,7 @@ for both (they would undo each other). `examples/conflicts.rs` plays a real snar
 is left of it beside each other one. Nothing on the shared returns is moved: kick and toms go there too.
 
 Third set (user, 2027-01-01): "differentiate 4k and 8k, not boost in the same way", "enrich macros so they do multiple things instead of mapping
-1 to 1". Build keeps them apart too: a bell at the stick, and a shelf from 10 kHz with a lower target (on kick and toms at most 2.5 dB: up there their mics hear cymbals).
+1 to 1". Build keeps them apart too: a bell at the stick, and on the snare a bell at 8 kHz (user, 2027-01-01: "i wouldnt keep air for snare but bell on 8khz"), on the others a shelf with a lower target (on kick and toms at most 2.5 dB: up there their mics hear cymbals).
 
 Second set (user, 2027-01-01): "saturation is not used at all. wires is just air … wires should be blend of bottom mic. crack should be
 1.4 khz or something there. 8k or 4k is just snap"; and no EQ picture on the page, dials only. Sat had been on but took 1 to 1.5 dB

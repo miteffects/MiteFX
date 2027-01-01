@@ -501,9 +501,9 @@ fn tone(part: Part, s: &Spectrum) -> Vec<Tone> {
                 cut(BandType::LowCut, (0.55 * note).clamp(70.0, 120.0).round(), DEFAULT_SLOPE),
                 bell(hz(note), 2.5, 1.2),
                 bell(hz(box_hz), s.toward(top, (420.0, 850.0), -12.0, (-8.0, -3.0)), 1.3),
-                // The stick, and apart from it the air over it: a narrower band, and a shelf that begins higher.
+                // The stick, and an octave over it the sizzle: a bell too, no shelf (user, 2027-01-01).
                 bell(hz(s.top(3400.0, 4800.0).0), s.toward(top, (3200.0, 5200.0), -11.0, (2.5, 7.0)), 1.3),
-                shelf(BandType::HighShelf, 10_000.0, s.toward(top, (8500.0, 13_000.0), -19.0, (1.0, 5.0))),
+                bell(8000.0, s.toward(top, (6500.0, 9800.0), -15.0, (1.0, 5.0)), 1.4),
                 // The crack: where the stick and the shell meet, under the snap.
                 bell(hz(s.top(1150.0, 1750.0).0), s.toward(top, (1100.0, 1800.0), -11.0, (1.0, 4.0)), 1.2),
             ]

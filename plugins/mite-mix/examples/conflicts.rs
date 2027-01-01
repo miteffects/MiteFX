@@ -35,7 +35,7 @@ fn wav(path: &std::path::Path) -> Option<Sound> {
 
 
 /// What is listened for.
-const PARTS: [&str; 12] = ["note", "ring", "box", "crack", "snap", "air", "attack", "tail", "crest", "drive", "peak", "loud"];
+const PARTS: [&str; 12] = ["note", "ring", "box", "crack", "snap", "sizzle", "attack", "tail", "crest", "drive", "peak", "loud"];
 
 fn band(x: &Sound, hits: &[usize], lo: f32, hi: f32, ms: (f32, f32)) -> f32 {
     use mite_dsp::eq::{design, BandSettings, BandType};
@@ -84,7 +84,7 @@ fn listen(y: &Sound, hits: &[usize], rings: &[f32]) -> [f32; 12] {
     let b = |lo, hi| band(y, hits, lo, hi, all) - loud;
     let ring = rings.iter().map(|r| tone(y, hits, *r)).sum::<f32>().log10() * 10.0 - loud;
     let (front, body, tail) = (band(y, hits, 30.0, 20_000.0, (0.0, 8.0)), band(y, hits, 30.0, 20_000.0, (15.0, 60.0)), band(y, hits, 30.0, 20_000.0, (100.0, 250.0)));
-    [b(130.0, 190.0), ring, b(400.0, 600.0), b(1000.0, 1700.0), b(3400.0, 5400.0), b(9000.0, 16_000.0), front - body, tail - body, peak - loud, 0.0, peak, loud]
+    [b(130.0, 190.0), ring, b(400.0, 600.0), b(1000.0, 1700.0), b(3400.0, 5400.0), b(7000.0, 9200.0), front - body, tail - body, peak - loud, 0.0, peak, loud]
 }
 
 fn hear_raw(x: &Sound, hits: &[usize], rings: &[f32]) -> [f32; 12] {

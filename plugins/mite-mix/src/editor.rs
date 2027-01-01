@@ -119,7 +119,7 @@ impl Drop for MixView {
 fn dial(i: usize) -> Knob {
     let at = Point::new(MIDDLE + 74.0 + 104.0 * (i % 4) as f64, TOP + 58.0 + 140.0 * (i / 4) as f64);
     let mut k = Knob::new(SNARE[i], SNARE[i].name, if SNARE[i].min < 0.0 { KnobKind::Bipolar } else { KnobKind::Unipolar }, at, DIAL);
-    k.label = ["BODY", "BOX", "CRACK", "SNAP", "AIR", "RING", "WIRES", "DRIVE", "PUNCH", "SMASH", "ROOM"][i];
+    k.label = ["BODY", "BOX", "CRACK", "SNAP", "SIZZLE", "RING", "WIRES", "DRIVE", "PUNCH", "SMASH", "ROOM"][i];
     k
 }
 
