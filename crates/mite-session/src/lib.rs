@@ -6,4 +6,4 @@ mod names;
 mod plan;
 
 pub use names::{recognise, Guess, Mic, Part};
-pub use plan::{plan, Chain, NewTrack, Plan, Place, Send, Track};
+pub use plan::{arrange, plan, Chain, NewTrack, Plan, Place, Send, Track};

@@ -63,6 +63,8 @@ pub struct NewTrack {
 pub struct Send {
     pub from: Place,
     pub to: Place,
+    /// A place to start from, until it is measured.
+    pub db: i32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -90,8 +92,8 @@ pub fn plan(tracks: &[Track]) -> Plan {
     let is_drums = |t: &Track| t.name.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| ["drums", "drum", "bubnjevi", "kit"].contains(&w));
 
     let buses = [(Part::Kick, "KICK"), (Part::Snare, "SNARE"), (Part::Tom, "TOMS")];
-    let wanted: Vec<_> = buses.iter().map(|&(p, name)| (name, old_bus(&|t| part(t) == Some(p)), loose(p))).collect();
-    if wanted.iter().all(|(_, old, loose)| old.is_none() && loose.is_empty()) {
+    let wanted: Vec<_> = buses.iter().map(|&(p, name)| (p, name, old_bus(&|t| part(t) == Some(p)), loose(p))).collect();
+    if wanted.iter().all(|(_, _, old, loose)| old.is_none() && loose.is_empty()) {
         return plan;
     }
     let drums = match old_bus(&is_drums) {
@@ -99,10 +101,10 @@ pub fn plan(tracks: &[Track]) -> Plan {
         None => plan.add("DRUMS", Chain::Drums, None, Vec::new()),
     };
     let mut feed = Vec::new();
-    for (name, old, loose) in wanted {
+    for (p, name, old, loose) in wanted {
         match old {
-            Some(i) => feed.push(Place::Old(i)),
-            None if !loose.is_empty() => feed.push(plan.add(name, Chain::Drum, Some(drums), loose)),
+            Some(i) => feed.push((p, Place::Old(i))),
+            None if !loose.is_empty() => feed.push((p, plan.add(name, Chain::Drum, Some(drums), loose))),
             None => {}
         }
     }
@@ -119,10 +121,65 @@ pub fn plan(tracks: &[Track]) -> Plan {
         let there = tracks.iter().any(|t| t.is_return && is_drums(t) && words.iter().any(|w| t.name.to_lowercase().contains(w)));
         if !there {
             let to = plan.add(name, chain, None, Vec::new());
-            plan.sends.extend(feed.iter().map(|&from| Send { from, to }));
+            plan.sends.extend(feed.iter().map(|&(p, from)| {
+                // The snare carries both; the kick's low end is the first thing to fill them up.
+                let db = match (p, chain) {
+                    (Part::Kick, Chain::Fat) => -9,
+                    (Part::Snare, Chain::Fat) => -3,
+                    (Part::Kick, _) => -12,
+                    _ => -6,
+                };
+                Send { from, to, db }
+            }));
         }
     }
     plan
+}
+
+/// Every track top to bottom once `plan` is carried out, with how deep it is in folders. What is
+/// new comes together where the first of its sources was, or after the drums that were there.
+pub fn arrange(tracks: &[Track], plan: &Plan) -> Vec<(Place, usize)> {
+    let moved = |i: usize| plan.new.iter().any(|n| n.holds.contains(&i));
+    let root = |mut i: usize| {
+        while let Some(f) = tracks[i].folder {
+            i = f;
+        }
+        i
+    };
+    // The last root that is there already and feeds something new, or holds some of it.
+    let old: Vec<usize> = plan.new.iter().filter_map(|n| n.folder).chain(plan.sends.iter().map(|s| s.from)).filter_map(|p| if let Place::Old(i) = p { Some(root(i)) } else { None }).collect();
+    let first = (0..tracks.len()).find(|&i| moved(i));
+    let roots: Vec<usize> = (0..tracks.len()).filter(|&i| tracks[i].folder.is_none()).collect();
+    // The place among the roots before which the new ones go.
+    let at = match (old.iter().max(), first) {
+        (Some(&i), _) => roots.iter().position(|&r| r == i).map_or(0, |p| p + 1),
+        (None, Some(i)) => roots.iter().position(|&r| r == i).unwrap_or(0),
+        (None, None) => roots.len(),
+    };
+
+    fn put(p: Place, depth: usize, tracks: &[Track], plan: &Plan, moved: &dyn Fn(usize) -> bool, out: &mut Vec<(Place, usize)>) {
+        out.push((p, depth));
+        let mut inside: Vec<Place> = Vec::new();
+        if let Place::Old(i) = p {
+            inside.extend((0..tracks.len()).filter(|&k| tracks[k].folder == Some(i) && !moved(k)).map(Place::Old));
+        }
+        inside.extend((0..plan.new.len()).filter(|&k| plan.new[k].folder == Some(p)).map(Place::New));
+        if let Place::New(i) = p {
+            inside.extend(plan.new[i].holds.iter().map(|&k| Place::Old(k)));
+        }
+        for p in inside {
+            put(p, depth + 1, tracks, plan, moved, out);
+        }
+    }
+
+    let mut order: Vec<Place> = roots.iter().take(at).filter(|&&i| !moved(i)).map(|&i| Place::Old(i)).collect();
+    order.extend((0..plan.new.len()).filter(|&k| plan.new[k].folder.is_none()).map(Place::New));
+    order.extend(roots.iter().skip(at).filter(|&&i| !moved(i)).map(|&i| Place::Old(i)));
+    let mut out = Vec::new();
+    for p in order {
+        put(p, 0, tracks, plan, &moved, &mut out);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -166,11 +223,35 @@ mod tests {
         let p = plan(&s);
         assert_eq!(p.new.iter().map(|t| t.name).collect::<Vec<_>>(), ["SNARE", "DRUM ROOM"]);
         assert_eq!(p.new[0].folder, Some(Place::Old(0)));
-        assert_eq!(p.sends, [Send { from: Place::Old(1), to: Place::New(1) }, Send { from: Place::New(0), to: Place::New(1) }]);
+        assert_eq!(p.sends, [Send { from: Place::Old(1), to: Place::New(1), db: -12 }, Send { from: Place::New(0), to: Place::New(1), db: -6 }]);
     }
 
     #[test]
     fn no_drums_no_plan() {
         assert_eq!(plan(&session(&[("Bass", None), ("Vox", None)])), Plan::default());
+    }
+
+    fn drawn(s: &[Track], p: &Plan) -> Vec<String> {
+        let all = arrange(s, p);
+        assert_eq!(all.len(), s.len() + p.new.len(), "every track once");
+        all.iter().map(|(t, d)| format!("{}{}", "  ".repeat(*d), match t { Place::Old(i) => s[*i].name.as_str(), Place::New(i) => p.new[*i].name })).collect()
+    }
+
+    #[test]
+    fn the_drums_come_together_where_the_first_of_them_was() {
+        let s = session(&[("Click", None), ("Kick In", None), ("OH L", None), ("SN Top", None), ("Bass", None), ("HH", None)]);
+        assert_eq!(drawn(&s, &plan(&s)), ["Click", "DRUMS", "  KICK", "    Kick In", "  SNARE", "    SN Top", "  HH", "OH", "  OH L", "DRUM FAT", "DRUM ROOM", "Bass"]);
+    }
+
+    #[test]
+    fn new_ones_join_the_drums_that_are_there() {
+        let s = session(&[("Bass", None), ("DRUMS", None), ("KICK", Some(1)), ("Kick In", Some(2)), ("Vox", None), ("SN Top", None)]);
+        assert_eq!(drawn(&s, &plan(&s)), ["Bass", "DRUMS", "  KICK", "    Kick In", "  SNARE", "    SN Top", "DRUM FAT", "DRUM ROOM", "Vox"]);
+    }
+
+    #[test]
+    fn nothing_to_do_moves_nothing() {
+        let s = session(&[("A", None), ("B", Some(0)), ("C", Some(1)), ("D", None)]);
+        assert_eq!(arrange(&s, &Plan::default()), [(Place::Old(0), 0), (Place::Old(1), 1), (Place::Old(2), 2), (Place::Old(3), 0)]);
     }
 }

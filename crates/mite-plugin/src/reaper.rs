@@ -53,6 +53,7 @@ struct Api {
     files: Option<Files>,
     layout: Option<Layout>,
     dirty: Option<unsafe extern "C" fn(*mut c_void)>,
+    session: Option<crate::session::SessionApi>,
 }
 
 /// What says where an item is and what it plays.
@@ -165,6 +166,7 @@ impl Api {
                 track_value: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *const c_char) -> f64>(f(c"GetMediaTrackInfo_Value")?),
                 files: files(),
                 layout: layout(),
+                session: crate::session::SessionApi::load(&get),
                 dirty: f(c"MarkProjectDirty").map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void)>(p)),
             })
         }
@@ -277,6 +279,11 @@ impl TrackItems {
             }
         };
         (!parent.is_null()).then_some(parent)
+    }
+
+    /// The whole project, and what changes it (`session`). `None` off the main thread.
+    pub(crate) fn session_api(&self) -> Option<(&crate::session::SessionApi, *mut c_void)> {
+        Some((self.api.session.as_ref()?, self.parent(3)?))
     }
 
     /// A number for the project (the tab) the instance is in, to tell it from the others open; 0

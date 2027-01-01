@@ -35,15 +35,23 @@ pub struct Dropdown {
     pub min_width: f64,
     /// The band of the window the list must stay inside (top, bottom).
     pub area: (f64, f64),
+    /// Where the names begin, past the icons.
+    pub indent: f64,
 }
 
 impl Dropdown {
     pub fn new(anchor: Rect, items: &'static [&'static str], current: usize, area: (f64, f64)) -> Self {
-        Self { anchor, items, shown: (0..items.len()).collect(), current, hover: None, min_width: 150.0, area }
+        Self { anchor, items, shown: (0..items.len()).collect(), current, hover: None, min_width: 150.0, area, indent: 44.0 }
     }
 
     pub fn with_shown(mut self, shown: Vec<usize>) -> Self {
         self.shown = shown;
+        self
+    }
+
+    /// A list of names alone.
+    pub fn without_icons(mut self) -> Self {
+        self.indent = 10.0;
         self
     }
 
@@ -108,7 +116,7 @@ impl Dropdown {
             icon(cx.scene, i, Point::new(r.x0 + 12.0, mid - 6.0), ink);
             let text = if current { theme.text_strong } else { theme.text_hi };
             let style = TextStyle::BODY.weighted(if current { 700.0 } else { 500.0 });
-            cx.text.draw(cx.scene, self.items[i], r.x0 + 44.0, mid - 8.0, style, text, Align::Left);
+            cx.text.draw(cx.scene, self.items[i], r.x0 + self.indent, mid - 8.0, style, text, Align::Left);
         }
     }
 

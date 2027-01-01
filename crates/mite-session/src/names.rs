@@ -20,6 +20,30 @@ pub enum Part {
     Backing,
 }
 
+impl Part {
+    pub const ALL: [Part; 14] = [Part::Kick, Part::Snare, Part::Tom, Part::Hat, Part::Overhead, Part::DrumRoom, Part::Percussion, Part::Bass, Part::Guitar, Part::Lead, Part::Acoustic, Part::Keys, Part::Vocal, Part::Backing];
+
+    /// What it is called in a window and in a saved state (frozen).
+    pub fn name(self) -> &'static str {
+        match self {
+            Part::Kick => "Kick",
+            Part::Snare => "Snare",
+            Part::Tom => "Tom",
+            Part::Hat => "Hat, ride",
+            Part::Overhead => "Overhead",
+            Part::DrumRoom => "Drum room",
+            Part::Percussion => "Percussion",
+            Part::Bass => "Bass",
+            Part::Guitar => "Guitar",
+            Part::Lead => "Lead guitar",
+            Part::Acoustic => "Acoustic guitar",
+            Part::Keys => "Keys",
+            Part::Vocal => "Vocal",
+            Part::Backing => "Backing vocal",
+        }
+    }
+}
+
 /// Which microphone or side of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Mic {

@@ -32,7 +32,7 @@ cargo run -p mite_gain --example snapshot -- out.png 2   # editor → PNG (GPU, 
 - `crates/mite-ui`: tokens (from `docs/design/tokens.json`), text (embedded Manrope), widgets, the header `Session`, effects (bloom, glass), window, offscreen render.
 - `crates/mite-ara`: ARA 2's C API (bindgen output, regenerate with `crates/mite-ara/gen`), the plug-in side of an ARA document, a test host.
 - `crates/mite-embed`: the embeddable plugins behind one typed interface (`Embedded`), for hosts that are not a plugin wrapper: the Nova DAW (`~/nova-rs`). The plugins themselves never depend on it, so the standalone bundles are unchanged.
-- `crates/mite-mix`: MiteMix without a host: what each track is, what a session still needs (`docs/design/mix-brief.md`).
+- `crates/mite-session`: MiteMix without a host: what each track is, what a session still needs (`docs/design/mix-brief.md`).
 - `crates/mite-plugin`: the only nih-plug glue; `state` (versions, migrations) and `testing` (CLAP test host, golden states).
 - `plugins/<name>`: the plugin crates; an embeddable one keeps its engine, params and editor in `plugins/<name>/core` (`mite_<name>_core`), which the Nova DAW links; Comp, Delay, Verb, Mod, Double, Tuner, EQ, Gate, Sat and Limit have one. A test that needs two plugins' engines links their cores: two plugin crates in one binary clash on the entry points.
 - `xtask/tests/practices.rs`: checks of the repository itself. Every plugin has `tests/gates.rs` (`gate_tests!`) and `tests/ux.rs` (`ux_tests!`).

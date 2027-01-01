@@ -13,10 +13,11 @@ pub mod matrix;
 pub mod midi;
 mod params;
 pub mod reaper;
+pub mod session;
 pub mod rest;
 pub mod state;
 pub mod testing;
 
 pub use version::version_label;
 pub use editor::{create_editor, create_editor_with, SharedParamHost};
-pub use params::{bool_param, choice_param, float_param, float_param_named};
+pub use params::{bool_param, choice_param, float_param, float_param_named, log_position};

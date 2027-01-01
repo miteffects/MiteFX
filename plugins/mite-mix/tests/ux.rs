@@ -1,0 +1,89 @@
+//! The shared editor gates (`mite_ui::testing`), and the whole way from a list to a built session.
+
+mod common;
+
+use common::{desk, BARE};
+use mite_mix::editor::{MixView, ACCENT};
+use mite_session::Part;
+use mite_ui::kurbo::Point;
+use mite_ui::{MemoryParamHost, Modifiers, MouseButton, UiEvent, View};
+
+fn make() -> (MixView, MemoryParamHost) {
+    (MixView::new(desk(&BARE).0), MemoryParamHost::new())
+}
+
+mite_ui::ux_tests!(ACCENT, make);
+
+fn click(v: &mut MixView, pos: Point) {
+    let (host, mods) = (MemoryParamHost::new(), Modifiers::default());
+    v.event(&UiEvent::PointerDown { pos, button: MouseButton::Left, mods }, &host);
+    v.event(&UiEvent::PointerUp { pos, button: MouseButton::Left, mods }, &host);
+    v.tick(&host);
+}
+
+#[test]
+fn build_makes_what_was_shown_and_then_has_nothing_left_to_do() {
+    let (desk, project) = desk(&BARE);
+    let mut v = MixView::new(desk.clone());
+    assert_eq!(desk.picture().plan.new.len(), 7);
+    click(&mut v, MixView::build_point());
+    let names = |p: &common::Fake| p.0.lock().unwrap().1.iter().map(|t| t.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&project), ["Click", "DRUMS", "KICK", "Kick In", "Kick Sub", "SNARE", "SN Top", "SN Bot", "TOMS", "Rack", "Floor", "HH", "OH", "OH L", "OH R", "DRUM FAT", "DRUM ROOM", "Bass DI", "GTR L", "GTR R", "Mark", "Lead Vox", "BGV 1"]);
+    assert!(desk.note().starts_with("7 tracks added"), "{}", desk.note());
+    assert!(desk.picture().plan.new.is_empty(), "built once, nothing is missing: {:?}", desk.picture().plan);
+    click(&mut v, MixView::build_point());
+    assert_eq!(project.1.lock().unwrap().len(), 1, "a second press does nothing");
+}
+
+#[test]
+fn a_project_changed_since_is_left_alone() {
+    let (desk, project) = desk(&BARE);
+    let shown = desk.picture();
+    project.0.lock().unwrap().1[3].name = "Something".into();
+    desk.build(shown);
+    assert!(project.1.lock().unwrap().is_empty());
+    assert_eq!(desk.note(), "The project has changed since");
+}
+
+/// However it goes on: an undo step left open would swallow all that the user does after it.
+#[test]
+fn the_undo_step_is_always_closed_once() {
+    let closed = |p: &common::Fake| p.2.load(std::sync::atomic::Ordering::Acquire);
+    let (gone, project) = desk(&BARE);
+    gone.build(gone.picture());
+    assert_eq!(closed(&project), 0);
+    gone.set_host(None);
+    assert_eq!(closed(&project), 1, "the plugin was removed");
+    let (_stays, late) = {
+        let (d, p) = desk(&BARE);
+        d.build(d.picture());
+        (d, p)
+    };
+    let start = std::time::Instant::now();
+    while closed(&late) == 0 && start.elapsed().as_secs() < 20 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert_eq!((closed(&late), closed(&project)), (1, 1), "the settings never came");
+}
+
+#[test]
+fn what_the_user_says_counts_and_is_kept() {
+    let (desk, _) = desk(&BARE);
+    desk.say(13, Some(Part::Snare));
+    assert!(desk.picture().plan.new.iter().any(|n| n.name == "SNARE" && n.holds == [3, 4, 13]));
+    desk.say(5, None);
+    desk.say(6, None);
+    assert!(desk.picture().plan.new.iter().all(|n| n.name != "TOMS"), "left alone");
+    let again = common::desk(&BARE).0;
+    again.set_said(desk.said());
+    assert_eq!(again.picture(), desk.picture());
+}
+
+#[test]
+fn a_track_without_a_host_is_no_trouble() {
+    let desk = std::sync::Arc::new(mite_mix::desk::Desk::default());
+    let mut v = MixView::new(desk.clone());
+    click(&mut v, MixView::build_point());
+    assert!(!desk.has_host());
+}

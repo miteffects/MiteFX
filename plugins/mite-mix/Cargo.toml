@@ -1,0 +1,24 @@
+[package]
+name = "mite_mix"
+description = "Mite Mix: builds a mix's folders, sends and chains in REAPER, and works them from one window"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[dependencies]
+mite-core.workspace = true
+mite-plugin.workspace = true
+mite-session.workspace = true
+mite-ui.workspace = true
+nih_plug.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+baseview.workspace = true
+png = "0.18"

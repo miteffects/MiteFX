@@ -559,6 +559,9 @@ impl Gates {
         // The first parameter of the sound: the IDs in the state are text, the host's a hash, so
         // it is found by what the controller moves.
         let infos = p.params();
+        if infos.is_empty() {
+            return (0.0, true, true);
+        }
         let ids: Vec<String> = state["params"].as_object().expect("params").keys().cloned().collect();
         let value = |p: &ClapInstance, i: &ParamInfo| p.param_value(i.id).unwrap_or(f64::NAN);
         let input = test_signal(self.sample_rate, 40 * 512);

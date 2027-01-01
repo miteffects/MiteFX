@@ -1,8 +1,8 @@
 //! Reads a REAPER project file (never writes it) and prints what MiteMix takes each track for and
-//! what it would add: `cargo run -p mite-mix --example rpp -- song.rpp [bare]`. With `bare` only the
+//! what it would add: `cargo run -p mite-session --example rpp -- song.rpp [bare]`. With `bare` only the
 //! recorded tracks count, as if they had just been imported.
 
-use mite_mix::{plan, recognise, Place, Track};
+use mite_session::{plan, recognise, Place, Track};
 
 fn main() {
     let mut args = std::env::args().skip(1);

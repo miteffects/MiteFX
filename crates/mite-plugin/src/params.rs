@@ -39,7 +39,26 @@ pub fn bool_param(spec: &'static BoolSpec, name: String) -> BoolParam {
 /// A skew whose midpoint is the geometric mean of the range, the closest nih-plug's power-law
 /// range gets to a true log mapping. Exact log ranges are a Phase 1 item (EQ frequencies).
 fn log_like_skew(spec: &ParamSpec) -> f32 {
-    let geometric_mean = (spec.min * spec.max).sqrt();
-    let t = (geometric_mean - spec.min) / (spec.max - spec.min);
+    skew(spec.min, spec.max)
+}
+
+fn skew(min: f32, max: f32) -> f32 {
+    let t = ((min * max).sqrt() - min) / (max - min);
     0.5_f32.ln() / t.ln()
+}
+
+/// Where the host has `v` of a log parameter from `min` to `max`, for setting another plugin's.
+pub fn log_position(min: f32, max: f32, v: f32) -> f64 {
+    f64::from(((v - min) / (max - min)).powf(skew(min, max)))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_log_position_is_where_the_host_has_it() {
+        static RATIO: mite_core::ParamSpec = mite_core::ParamSpec { id: "r", name: "R", unit: "", min: 1.0, max: 100.0, default: 4.0, scale: mite_core::ParamScale::Log, smoothing_ms: 0.0, decimals: 1, wheel_step: 1.0, wheel_step_fine: 1.0, display: mite_core::ParamDisplay::Ratio };
+        use nih_plug::prelude::Param;
+        let p = super::float_param(&RATIO);
+        assert!((f64::from(p.preview_normalized(8.0)) - super::log_position(1.0, 100.0, 8.0)).abs() < 1e-5);
+    }
 }

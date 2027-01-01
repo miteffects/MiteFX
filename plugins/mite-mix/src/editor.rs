@@ -1,0 +1,326 @@
+//! Mite Mix's window: on the left the project's tracks and what each is taken for, on the right the
+//! project as Build would leave it, what is new lit.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use mite_session::{Part, Place};
+use mite_ui::kurbo::{Affine, Line, Point, Rect, RoundedRect, Stroke};
+use mite_ui::paint::{glow_fill, raised};
+use mite_ui::peniko::{Color, Fill};
+use mite_ui::widgets::brand::{draw_mark, draw_title};
+use mite_ui::widgets::dropdown::{Dropdown, DropdownEvent};
+use mite_ui::widgets::Help;
+use mite_ui::{Align, DrawCx, Key, MouseButton, ParamHost, TextStyle, UiEvent, View};
+
+use crate::desk::{Desk, Picture};
+
+pub const ACCENT: &str = "utility";
+pub const WIDTH: f64 = 860.0;
+pub const HEIGHT: f64 = 600.0;
+const HEADER: f64 = 48.0;
+const HELP: f64 = 28.0;
+const FOOT: f64 = 56.0;
+const ROW: f64 = 25.0;
+const TOP: f64 = HEADER + 34.0;
+const BOTTOM: f64 = HEIGHT - HELP - FOOT;
+const MIDDLE: f64 = 400.0;
+const BUILD: Rect = Rect::new(WIDTH - 156.0, BOTTOM + 11.0, WIDTH - 20.0, BOTTOM + 45.0);
+/// Text is placed by the top of its line: this far above the middle of its row.
+const LINE: f64 = 7.5;
+/// How often the project is asked whether it has changed.
+const LOOK: Duration = Duration::from_millis(250);
+
+/// What a track can be said to be, and last that it is none of these.
+const PARTS: [&str; 15] = ["Kick", "Snare", "Tom", "Hat, ride", "Overhead", "Drum room", "Percussion", "Bass", "Guitar", "Lead guitar", "Acoustic guitar", "Keys", "Vocal", "Backing vocal", "Leave alone"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Over {
+    Part(usize),
+    Track,
+    After(usize),
+    Build,
+}
+
+pub struct MixView {
+    desk: Arc<Desk>,
+    shown: Arc<Picture>,
+    drawn: Option<u32>,
+    looked: Option<Instant>,
+    /// Lines scrolled away on the left and on the right.
+    first: [usize; 2],
+    over: Option<Over>,
+    menu: Option<(usize, Dropdown)>,
+}
+
+/// Lines that fit.
+fn room() -> usize {
+    ((BOTTOM - TOP - 6.0) / ROW) as usize
+}
+
+impl MixView {
+    pub fn new(desk: Arc<Desk>) -> Self {
+        Self { shown: desk.picture(), desk, drawn: None, looked: None, first: [0; 2], over: None, menu: None }
+    }
+
+    /// A track is a source when it holds no others and is fed by none: those have a part.
+    fn source(&self, i: usize) -> bool {
+        self.shown.tracks.get(i).is_some_and(|t| !t.is_folder && !t.is_return)
+    }
+
+    fn part_rect(&self, i: usize) -> Rect {
+        let y = TOP + (i as f64 - self.first[0] as f64) * ROW;
+        Rect::new(MIDDLE - 160.0, y + 2.0, MIDDLE - 20.0, y + ROW - 2.0)
+    }
+
+    /// Where a track's part is (tests, pictures).
+    pub fn part_point(&self, i: usize) -> Point {
+        self.part_rect(i).center()
+    }
+
+    pub fn build_point() -> Point {
+        BUILD.center()
+    }
+
+    fn lines(&self, side: usize) -> usize {
+        [self.shown.tracks.len(), self.shown.order.len()][side]
+    }
+
+    fn scroll(&mut self, side: usize, by: isize) -> bool {
+        let first = self.first[side].saturating_add_signed(by).min(self.lines(side).saturating_sub(room()));
+        std::mem::replace(&mut self.first[side], first) != first
+    }
+
+    fn at(&self, p: Point) -> Option<Over> {
+        if BUILD.contains(p) {
+            return Some(Over::Build);
+        }
+        if !(TOP..BOTTOM).contains(&p.y) || !(0.0..WIDTH).contains(&p.x) {
+            return None;
+        }
+        let side = usize::from(p.x > MIDDLE);
+        let line = ((p.y - TOP) / ROW) as usize;
+        let i = line + self.first[side];
+        if line >= room() || i >= self.lines(side) {
+            return None;
+        }
+        Some(match side {
+            0 if self.source(i) && self.part_rect(i).contains(p) => Over::Part(i),
+            0 => Over::Track,
+            _ => Over::After(i),
+        })
+    }
+
+    fn unsure(&self) -> usize {
+        (0..self.shown.tracks.len()).filter(|&i| self.source(i) && self.shown.tracks[i].is.is_some_and(|g| !g.sure)).count()
+    }
+
+    fn help(&self) -> String {
+        match self.over {
+            Some(Over::Part(i)) if self.shown.tracks[i].is.is_some_and(|g| !g.sure) => "A guess — click to say what it is".into(),
+            Some(Over::Part(_)) => "What this track is — click to change it".into(),
+            Some(Over::Track) => "Your tracks, as they are now".into(),
+            Some(Over::After(i)) => match self.shown.order.get(i) {
+                Some((Place::New(n), _)) => self.shown.plan.new[*n].chain.effects().join("  ›  "),
+                _ => "Yours, with everything on it".into(),
+            },
+            Some(Over::Build) => "Adds what is lit, in one undo step — nothing of yours is changed".into(),
+            None => "Mite Mix — sets up the mix, never touches the sound".into(),
+        }
+    }
+
+    fn draw_tracks(&self, cx: &mut DrawCx<'_>) {
+        let theme = cx.theme;
+        for (i, t) in self.shown.tracks.iter().enumerate().skip(self.first[0]).take(room()) {
+            let y = TOP + (i - self.first[0]) as f64 * ROW + ROW / 2.0;
+            let depth = std::iter::successors(t.folder, |f| self.shown.tracks[*f].folder).count();
+            let x = 20.0 + 14.0 * depth.min(6) as f64;
+            let source = self.source(i);
+            fitted(cx, &t.name, x, y, self.part_rect(i).x0 - x - 10.0, if source { theme.text_hi } else { theme.text_mid }, if t.is_folder { 700.0 } else { 500.0 });
+            if !source {
+                continue;
+            }
+            let r = self.part_rect(i);
+            let (hot, asks) = (self.over == Some(Over::Part(i)), t.is.is_some_and(|g| !g.sure));
+            let edge = if asks { theme.warn } else if hot { theme.text_mid } else { theme.panel_control_border };
+            raised(cx.scene, RoundedRect::from_rect(r, 6.0), theme.panel_control, edge, false);
+            let ink = match t.is { None => theme.text_lo, Some(_) if asks => theme.warn, Some(_) => theme.text_hi };
+            cx.text.draw(cx.scene, t.is.map_or("—", |g| g.part.name()), r.x0 + 10.0, y - LINE, TextStyle::BODY, ink, Align::Left);
+            if asks {
+                cx.text.draw(cx.scene, "?", r.x1 - 10.0, y - LINE, TextStyle::BODY.weighted(800.0), theme.warn, Align::Right);
+            }
+        }
+    }
+
+    fn draw_after(&self, cx: &mut DrawCx<'_>) {
+        let theme = cx.theme;
+        let p = &self.shown;
+        for (line, (place, depth)) in p.order.iter().enumerate().skip(self.first[1]).take(room()) {
+            let y = TOP + (line - self.first[1]) as f64 * ROW + ROW / 2.0;
+            let x = MIDDLE + 24.0 + 18.0 * *depth as f64;
+            // The folder's line down to each of its tracks.
+            if *depth > 0 {
+                let l = x - 12.0;
+                // Up to the track before it in the same folder, or to the folder's own name.
+                let above = (0..line).rev().find(|&k| p.order[k].1 <= *depth).unwrap_or(0);
+                let gap = if p.order[above].1 < *depth { 9.0 } else { 0.0 };
+                let from = (y - (line - above) as f64 * ROW + gap).max(TOP);
+                cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, theme.line, None, &Line::new((l, from), (l, y)));
+                cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, theme.line, None, &Line::new((l, y), (l + 7.0, y)));
+            }
+            match *place {
+                Place::Old(i) => fitted(cx, &p.tracks[i].name, x, y, WIDTH - 20.0 - x, theme.text_mid, 500.0),
+                Place::New(i) => {
+                    let n = &p.plan.new[i];
+                    let dot = RoundedRect::from_rect(Rect::from_center_size((x + 3.0, y), (6.0, 6.0)), 3.0);
+                    glow_fill(cx, &dot, theme.gain_up, 4.0);
+                    let w = cx.text.draw(cx.scene, n.name, x + 13.0, y - LINE, TextStyle::BODY.weighted(700.0), theme.text_hi, Align::Left);
+                    let from: Vec<&str> = p.plan.sends.iter().filter(|s| s.to == *place).map(|s| match s.from { Place::Old(i) => p.tracks[i].name.as_str(), Place::New(i) => p.plan.new[i].name }).collect();
+                    let from = if from.is_empty() { String::new() } else { format!("‹ {}", from.join(", ")) };
+                    let left = x + 13.0 + f64::from(w) + 12.0;
+                    fitted(cx, &from, left, y, WIDTH - 20.0 - left, theme.gain_up, 500.0);
+                }
+            }
+        }
+    }
+
+    fn draw_bar(&self, cx: &mut DrawCx<'_>, side: usize, x: f64) {
+        let lines = self.lines(side);
+        if lines > room() {
+            let (top, h) = (TOP, BOTTOM - TOP - 6.0);
+            let at = |k: usize| top + h * k as f64 / lines as f64;
+            cx.scene.fill(Fill::NonZero, Affine::IDENTITY, cx.theme.text_lo, None, &RoundedRect::new(x, at(self.first[side]), x + 3.0, at(self.first[side] + room()), 1.5));
+        }
+    }
+}
+
+/// `text` on the line with its middle at `y`, cut short where there is no more `room`.
+fn fitted(cx: &mut DrawCx<'_>, text: &str, x: f64, y: f64, room: f64, color: Color, weight: f32) {
+    let style = TextStyle::BODY.weighted(weight);
+    let all = text.chars().count();
+    let shown = (0..=all).rev().map(|n| if n == all { text.to_owned() } else { text.chars().take(n).collect::<String>().trim_end().to_owned() + "…" }).find(|t| f64::from(cx.text.measure(t, style)) <= room);
+    if let Some(t) = shown {
+        cx.text.draw(cx.scene, &t, x, y - LINE, style, color, Align::Left);
+    }
+}
+
+impl View for MixView {
+    fn logical_size(&self) -> (f64, f64) {
+        (WIDTH, HEIGHT)
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx<'_>) {
+        let theme = cx.theme;
+        self.drawn = Some(self.desk.changes());
+        let line = |cx: &mut DrawCx<'_>, a: (f64, f64), b: (f64, f64)| cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, cx.theme.line, None, &Line::new(a, b));
+        cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.window, None, &Rect::new(0.0, 0.0, WIDTH, HEIGHT));
+        cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.display, None, &Rect::new(0.0, HEADER, WIDTH, BOTTOM));
+        draw_mark(cx, 14.0, 11.0, 26.0);
+        draw_title(cx, 48.0, 14.0, "Mix");
+        line(cx, (0.0, HEADER - 0.5), (WIDTH, HEADER - 0.5));
+        line(cx, (0.0, BOTTOM - 0.5), (WIDTH, BOTTOM - 0.5));
+        line(cx, (MIDDLE, HEADER), (MIDDLE, BOTTOM));
+        for (x, title) in [(20.0, "TRACKS"), (MIDDLE + 24.0, "AFTER BUILD")] {
+            cx.text.draw(cx.scene, title, x, HEADER + 12.0, TextStyle::LABEL, theme.text_lo, Align::Left);
+        }
+        self.draw_tracks(cx);
+        self.draw_after(cx);
+        self.draw_bar(cx, 0, MIDDLE - 9.0);
+        self.draw_bar(cx, 1, WIDTH - 9.0);
+
+        let new = self.shown.plan.new.len();
+        let (note, unsure) = (self.desk.note(), self.unsure());
+        let (says, ink) = match () {
+            () if !self.desk.has_host() => ("Mite Mix works in REAPER only".to_owned(), theme.warn),
+            () if !note.is_empty() => (note, theme.text_hi),
+            () if unsure > 0 => (format!("{unsure} to check"), theme.warn),
+            () if new == 0 => ("Nothing to add".to_owned(), theme.text_mid),
+            () => (String::new(), theme.text_mid),
+        };
+        fitted(cx, &says, 20.0, BUILD.center().y, BUILD.x0 - 40.0, ink, 600.0);
+        let hot = self.over == Some(Over::Build) && new > 0;
+        raised(cx.scene, RoundedRect::from_rect(BUILD, 8.0), theme.panel_control, if new > 0 { theme.gain_up } else { theme.panel_control_border }, theme.shadows);
+        if hot {
+            cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.gain_up.multiply_alpha(0.16), None, &RoundedRect::from_rect(BUILD, 8.0));
+        }
+        cx.text.draw(cx.scene, "Build", BUILD.center().x, BUILD.center().y - 8.5, TextStyle::BODY.sized(13.5).weighted(700.0), if new > 0 { theme.text_hi } else { theme.text_disabled }, Align::Center);
+
+        Help::default().text(self.help()).draw(cx, Rect::new(0.0, HEIGHT - HELP, WIDTH, HEIGHT));
+        if let Some((_, menu)) = &self.menu {
+            menu.draw(cx, theme.accent, |_, _, _, _| {});
+        }
+    }
+
+    fn event(&mut self, event: &UiEvent, _host: &dyn ParamHost) -> bool {
+        if let Some((i, menu)) = &mut self.menu {
+            let i = *i;
+            if matches!(event, UiEvent::KeyDown { key: Key::Escape, .. }) {
+                self.menu = None;
+                return true;
+            }
+            match menu.event(event) {
+                DropdownEvent::Open => {}
+                DropdownEvent::Closed => self.menu = None,
+                DropdownEvent::Picked(k) => {
+                    self.menu = None;
+                    self.desk.say(i, Part::ALL.get(k).copied());
+                    self.shown = self.desk.picture();
+                }
+            }
+            return true;
+        }
+        match *event {
+            UiEvent::PointerMove { pos, .. } => {
+                let over = self.at(pos);
+                std::mem::replace(&mut self.over, over) != over
+            }
+            UiEvent::PointerLeft => self.over.take().is_some(),
+            UiEvent::Wheel { pos, lines, .. } => {
+                let moved = self.scroll(usize::from(pos.x > MIDDLE), if lines > 0.0 { -3 } else { 3 });
+                self.over = self.at(pos);
+                moved
+            }
+            UiEvent::PointerDown { pos, button: MouseButton::Left, .. } | UiEvent::DoubleClick { pos, .. } => match self.at(pos) {
+                Some(Over::Part(i)) => {
+                    let now = self.shown.tracks[i].is.map_or(PARTS.len() - 1, |g| Part::ALL.iter().position(|p| *p == g.part).unwrap_or(0));
+                    self.menu = Some((i, Dropdown::new(self.part_rect(i), &PARTS, now, (HEADER, HEIGHT - HELP)).without_icons()));
+                    true
+                }
+                Some(Over::Build) => {
+                    self.desk.build(self.shown.clone());
+                    true
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    fn tick(&mut self, _host: &dyn ParamHost) -> bool {
+        if self.looked.is_none_or(|t| t.elapsed() > LOOK) {
+            self.looked = Some(Instant::now());
+            self.desk.look();
+        }
+        let now = self.desk.picture();
+        if !Arc::ptr_eq(&now, &self.shown) {
+            // (A menu of a list that is no more.)
+            if now.seen != self.shown.seen {
+                self.menu = None;
+                self.over = None;
+            }
+            self.shown = now;
+            self.scroll(0, 0);
+            self.scroll(1, 0);
+        }
+        self.drawn != Some(self.desk.changes())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_menu_lists_every_part_in_order() {
+        let names: Vec<&str> = mite_session::Part::ALL.iter().map(|p| p.name()).collect();
+        assert_eq!(names, super::PARTS[..names.len()]);
+    }
+}

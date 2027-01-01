@@ -84,7 +84,7 @@ MiteFX/
 │   │                         undo model, A/B/C/D snapshots, preset format
 │   ├── mite-ui/            ← design tokens, Vello scene kit, widget library, shaders/,
 │   │                         interaction model, AccessKit bridge, fonts/
-│   ├── mite-mix/           ← MiteMix without a host: what each track is, what the session needs
+│   ├── mite-session/       ← MiteMix without a host: what each track is, what the session needs
 │   ├── mite-plugin/        ← THE ONLY crate that imports nih-plug. Adapts MiteProcessor
 │   │                         + MiteEditor to CLAP/VST3. clap-wrapper glue for AU.
 │   └── mite-test/          ← offline render harness, null/THD/aliasing measurements, golden IO

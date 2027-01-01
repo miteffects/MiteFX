@@ -13,6 +13,7 @@ authors = ["MiteFX contributors"]
 [workspace.dependencies]
 mite-dsp = { path = "crates/mite-dsp" }
 mite-core = { path = "crates/mite-core" }
+mite-session = { path = "crates/mite-session" }
 mite-ui = { path = "crates/mite-ui" }
 mite-plugin = { path = "crates/mite-plugin" }
 mite-ara = { path = "crates/mite-ara" }

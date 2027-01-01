@@ -1531,10 +1531,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "mite-mix"
-version = "0.3.0-dev"
-
-[[package]]
 name = "mite-nam"
 version = "0.3.0-dev"
 dependencies = [
@@ -1556,6 +1552,10 @@ dependencies = [
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "mite-session"
+version = "0.3.0-dev"
 
 [[package]]
 name = "mite-ui"
@@ -1850,6 +1850,20 @@ dependencies = [
  "mite-ui",
  "nih_plug",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "mite_mix"
+version = "0.3.0-dev"
+dependencies = [
+ "baseview",
+ "mite-core",
+ "mite-plugin",
+ "mite-session",
+ "mite-ui",
+ "nih_plug",
+ "png",
  "serde_json",
 ]
 

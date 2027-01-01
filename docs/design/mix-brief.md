@@ -45,14 +45,25 @@ the bus; Smash and Room are the two sends.
 
 ## Built
 
-- **`crates/mite-mix`** (2027-01-01), no host in it: `recognise` (English and Croatian names, microphones,
+- **`crates/mite-session`** (2027-01-01), no host in it: `recognise` (English and Croatian names, microphones,
   the folder's word; says when it is unsure) and `plan` (what is missing). On a real mixed session it adds
   nothing; on the same session's bare recordings it gives back the drum layout its owner had made by hand.
-  Try it on a project file, which it only reads: `cargo run -p mite-mix --example rpp -- song.rpp [bare]`.
+  Try it on a project file, which it only reads: `cargo run -p mite-session --example rpp -- song.rpp [bare]`.
+
+- **`plugins/mite-mix`** (2027-01-01, "Mite Mix", held back from releases), on any track or the master:
+  the tracks with what each is taken for (a menu corrects it, kept with the project), the project as
+  Build would leave it, and Build. REAPER's side is `mite_plugin::session`. If the project has changed
+  since it was drawn, nothing is done.
+  - The chains on the buses are there but switched off, until their settings are measured: an effect at
+    its defaults would change the sound for no reason. DRUM FAT (−34 dB, 8:1, 3 ms, 80 ms) and DRUM
+    ROOM (1.2 s, all wet) are on. Sends start at −3 to −12 dB, least from the kick.
+  - The undo step stays open until the new effects have their settings (an effect that plays takes them
+    with its next audio block): closed at once, a later undo would bring back their defaults.
+  - Checked in REAPER with VST3 and CLAP: effects, sends, folders and selection that were there stay,
+    one undo gives back the project as it was, redo the built one.
 
 ## Next
 
-1. Carry the plan out in REAPER from a plugin, in one undo step; the confirm list.
-2. Listening to what names leave open. Measured settings and a rough balance.
-3. The window with macros.
-4. Bass, guitars, vocals, keys, each with its sends.
+1. Listening to what names leave open. Measured settings and a rough balance.
+2. The window with macros.
+3. Bass, guitars, vocals, keys, each with its sends.

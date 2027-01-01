@@ -1,0 +1,294 @@
+//! The whole project as REAPER lets a plugin see and change it (reaper_plugin_functions.h), for
+//! Mite Mix: the tracks, and one careful change to them. Main thread only, like `reaper`.
+
+use std::ffi::{c_char, c_int, c_void, CStr, CString};
+
+use crate::reaper::TrackItems;
+
+type Ptr = *mut c_void;
+
+/// A track of the project.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SessionTrack {
+    /// REAPER's name for it that never changes.
+    pub id: String,
+    pub name: String,
+    /// The folder it is in, as a place in the list.
+    pub folder: Option<usize>,
+    pub is_folder: bool,
+    pub items: usize,
+    pub receives: usize,
+}
+
+/// An effect to put on a new track.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Effect {
+    pub name: &'static str,
+    /// Switched off it waits for its settings.
+    pub on: bool,
+    /// Parameters by name, normalized.
+    pub set: Vec<(&'static str, f64)>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Add {
+    pub name: String,
+    pub effects: Vec<Effect>,
+}
+
+/// The project as it will be. Tracks are counted through: the ones there first, then the new.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Change {
+    /// The tracks there when this was worked out, in order: if they are others now, nothing is done.
+    pub seen: Vec<SessionTrack>,
+    pub add: Vec<Add>,
+    /// Every track once, top to bottom, with how deep in folders it is.
+    pub order: Vec<(usize, usize)>,
+    /// From, to, and how loud (gain).
+    pub sends: Vec<(usize, usize, f64)>,
+}
+
+/// A change made, its undo step still open: REAPER keeps an effect's settings in that step, and an
+/// effect that is playing has them from its next audio block on.
+#[derive(Debug, Default)]
+pub struct Open {
+    /// Effects that are not installed.
+    pub missing: Vec<&'static str>,
+    /// Track, effect, parameter and its value.
+    settings: Vec<(usize, c_int, c_int, f64)>,
+}
+
+/// REAPER's functions, by their names there.
+pub(crate) struct SessionApi {
+    current: unsafe extern "C" fn(c_int, *mut c_char, c_int) -> Ptr,
+    count: unsafe extern "C" fn(Ptr) -> c_int,
+    track: unsafe extern "C" fn(Ptr, c_int) -> Ptr,
+    text: unsafe extern "C" fn(Ptr, *const c_char, *mut c_char, bool) -> bool,
+    value: unsafe extern "C" fn(Ptr, *const c_char) -> f64,
+    set_value: unsafe extern "C" fn(Ptr, *const c_char, f64) -> bool,
+    items: unsafe extern "C" fn(Ptr) -> c_int,
+    sends: unsafe extern "C" fn(Ptr, c_int) -> c_int,
+    send: unsafe extern "C" fn(Ptr, Ptr) -> c_int,
+    set_send: unsafe extern "C" fn(Ptr, c_int, c_int, *const c_char, f64) -> bool,
+    insert: unsafe extern "C" fn(c_int, bool),
+    select_only: unsafe extern "C" fn(Ptr),
+    reorder: unsafe extern "C" fn(c_int, c_int) -> bool,
+    add_fx: unsafe extern "C" fn(Ptr, *const c_char, bool, c_int) -> c_int,
+    fx_params: unsafe extern "C" fn(Ptr, c_int) -> c_int,
+    fx_param_name: unsafe extern "C" fn(Ptr, c_int, c_int, *mut c_char, c_int) -> bool,
+    set_fx_param: unsafe extern "C" fn(Ptr, c_int, c_int, f64) -> bool,
+    fx_param: unsafe extern "C" fn(Ptr, c_int, c_int) -> f64,
+    exists: unsafe extern "C" fn(Ptr, Ptr, *const c_char) -> bool,
+    enable_fx: unsafe extern "C" fn(Ptr, c_int, bool),
+    begin: unsafe extern "C" fn(Ptr),
+    end: unsafe extern "C" fn(Ptr, *const c_char, c_int),
+    hold_ui: unsafe extern "C" fn(c_int),
+    relist: unsafe extern "C" fn(bool),
+}
+
+impl SessionApi {
+    pub(crate) fn load(get: impl Fn(&CStr) -> Ptr) -> Option<Self> {
+        macro_rules! f {
+            ($name:literal) => {{
+                let p = get($name);
+                if p.is_null() {
+                    return None;
+                }
+                // SAFETY: REAPER's function of this name has the type of the field it goes to.
+                unsafe { std::mem::transmute(p) }
+            }};
+        }
+        Some(Self {
+            current: f!(c"EnumProjects"),
+            count: f!(c"CountTracks"),
+            track: f!(c"GetTrack"),
+            text: f!(c"GetSetMediaTrackInfo_String"),
+            value: f!(c"GetMediaTrackInfo_Value"),
+            set_value: f!(c"SetMediaTrackInfo_Value"),
+            items: f!(c"GetTrackNumMediaItems"),
+            sends: f!(c"GetTrackNumSends"),
+            send: f!(c"CreateTrackSend"),
+            set_send: f!(c"SetTrackSendInfo_Value"),
+            insert: f!(c"InsertTrackAtIndex"),
+            select_only: f!(c"SetOnlyTrackSelected"),
+            reorder: f!(c"ReorderSelectedTracks"),
+            add_fx: f!(c"TrackFX_AddByName"),
+            fx_params: f!(c"TrackFX_GetNumParams"),
+            fx_param_name: f!(c"TrackFX_GetParamName"),
+            set_fx_param: f!(c"TrackFX_SetParamNormalized"),
+            fx_param: f!(c"TrackFX_GetParamNormalized"),
+            exists: f!(c"ValidatePtr2"),
+            enable_fx: f!(c"TrackFX_SetEnabled"),
+            begin: f!(c"Undo_BeginBlock2"),
+            end: f!(c"Undo_EndBlock2"),
+            hold_ui: f!(c"PreventUIRefresh"),
+            relist: f!(c"TrackList_AdjustWindows"),
+        })
+    }
+
+    /// # Safety
+    /// Main thread; `track` exists.
+    unsafe fn get_text(&self, track: Ptr, what: &CStr) -> String {
+        // (REAPER asks for room, not for how much of it there is: names are far shorter.)
+        let mut buf = vec![0u8; 1 << 16];
+        // SAFETY: as the caller promises.
+        unsafe { (self.text)(track, what.as_ptr(), buf.as_mut_ptr().cast(), false) };
+        String::from_utf8_lossy(&buf[..buf.iter().position(|b| *b == 0).unwrap_or(0)]).into_owned()
+    }
+
+    /// # Safety
+    /// Main thread; `project` exists.
+    unsafe fn list(&self, project: Ptr) -> (Vec<Ptr>, Vec<SessionTrack>) {
+        let (mut pointers, mut out, mut around): (Vec<Ptr>, Vec<SessionTrack>, Vec<usize>) = (Vec::new(), Vec::new(), Vec::new());
+        // SAFETY: as the caller promises; each track is checked.
+        unsafe {
+            for i in 0..(self.count)(project) {
+                let t = (self.track)(project, i);
+                if t.is_null() {
+                    continue;
+                }
+                let step = (self.value)(t, c"I_FOLDERDEPTH".as_ptr()) as i32;
+                let count = |n: c_int| usize::try_from(n).unwrap_or(0);
+                out.push(SessionTrack { id: self.get_text(t, c"GUID"), name: self.get_text(t, c"P_NAME"), folder: around.last().copied(), is_folder: step > 0, items: count((self.items)(t)), receives: count((self.sends)(t, -1)) });
+                pointers.push(t);
+                if step > 0 {
+                    around.push(out.len() - 1);
+                }
+                for _ in step..0 {
+                    around.pop();
+                }
+            }
+        }
+        (pointers, out)
+    }
+
+    /// # Safety
+    /// Main thread; `track` exists.
+    unsafe fn put(&self, track: Ptr, e: &Effect, open: &mut Open) {
+        // SAFETY: as the caller promises; the effect is checked.
+        unsafe {
+            let Some(fx) = ["VST3:", "CLAP:"].iter().filter_map(|kind| CString::new(format!("{kind}{}", e.name)).ok()).map(|n| (self.add_fx)(track, n.as_ptr(), false, -1)).find(|fx| *fx >= 0) else {
+                if !open.missing.contains(&e.name) {
+                    open.missing.push(e.name);
+                }
+                return;
+            };
+            for p in 0..(self.fx_params)(track, fx) {
+                let mut buf = [0u8; 256];
+                (self.fx_param_name)(track, fx, p, buf.as_mut_ptr().cast(), 255);
+                let name = &buf[..buf.iter().position(|b| *b == 0).unwrap_or(0)];
+                if let Some((_, v)) = e.set.iter().find(|(n, _)| n.as_bytes() == name) {
+                    (self.set_fx_param)(track, fx, p, *v);
+                    open.settings.push((track as usize, fx, p, *v));
+                }
+            }
+            if !e.on {
+                (self.enable_fx)(track, fx, false);
+            }
+        }
+    }
+}
+
+/// How far each track steps into or out of folders, REAPER's way, from how deep they are.
+fn steps(depths: &[usize]) -> Vec<i32> {
+    (0..depths.len()).map(|i| depths.get(i + 1).map_or(0, |d| *d as i32) - depths[i] as i32).collect()
+}
+
+impl TrackItems {
+    /// The project's tracks, top to bottom. `None` off the main thread or where REAPER is too old.
+    pub fn session(&self) -> Option<Vec<SessionTrack>> {
+        let (api, project) = self.session_api()?;
+        // SAFETY: on the main thread, a project that exists.
+        Some(unsafe { api.list(project) }.1)
+    }
+
+    /// Carries `change` out, or says why nothing was done. The undo step stays open until
+    /// [`Self::close_change`], which has to come soon: what the user does meanwhile becomes part of it.
+    pub fn change(&self, change: &Change) -> Result<Open, &'static str> {
+        let (api, project) = self.session_api().ok_or("REAPER does not answer")?;
+        let old = change.seen.len();
+        let mut open = Open::default();
+        // SAFETY: on the main thread, in the project this instance is in, which is the one in
+        // front (the functions without a project mean that one); tracks are checked as they come.
+        unsafe {
+            if (api.current)(-1, std::ptr::null_mut(), 0) != project {
+                return Err("Another project is in front");
+            }
+            let (mut tracks, now) = api.list(project);
+            if now != change.seen {
+                return Err("The project has changed since");
+            }
+            let mut counted: Vec<usize> = change.order.iter().map(|o| o.0).collect();
+            counted.sort_unstable();
+            if counted != (0..old + change.add.len()).collect::<Vec<_>>() || change.order.first().is_some_and(|o| o.1 != 0) || change.order.windows(2).any(|w| w[1].1 > w[0].1 + 1) {
+                return Err("The plan is not one");
+            }
+            (api.begin)(project);
+            (api.hold_ui)(1);
+            for a in &change.add {
+                let at = (api.count)(project);
+                (api.insert)(at, false);
+                let t = (api.track)(project, at);
+                tracks.push(t);
+                if let Ok(name) = CString::new(a.name.as_str()) {
+                    (api.text)(t, c"P_NAME".as_ptr(), name.as_ptr().cast_mut(), true);
+                }
+                for e in &a.effects {
+                    api.put(t, e, &mut open);
+                }
+            }
+            // Flat while they move: a folder would take its tracks along.
+            let chosen: Vec<f64> = tracks.iter().map(|t| (api.value)(*t, c"I_SELECTED".as_ptr())).collect();
+            for t in &tracks {
+                (api.set_value)(*t, c"I_FOLDERDEPTH".as_ptr(), 0.0);
+            }
+            for (to, (i, _)) in change.order.iter().enumerate() {
+                if (api.track)(project, to as c_int) != tracks[*i] {
+                    (api.select_only)(tracks[*i]);
+                    (api.reorder)(to as c_int, 0);
+                }
+            }
+            let depths: Vec<usize> = change.order.iter().map(|o| o.1).collect();
+            for ((i, _), step) in change.order.iter().zip(steps(&depths)) {
+                (api.set_value)(tracks[*i], c"I_FOLDERDEPTH".as_ptr(), f64::from(step));
+            }
+            for (from, to, gain) in &change.sends {
+                let s = (api.send)(tracks[*from], tracks[*to]);
+                if s >= 0 {
+                    (api.set_send)(tracks[*from], 0, s, c"D_VOL".as_ptr(), *gain);
+                }
+            }
+            for (t, was) in tracks.iter().zip(chosen) {
+                (api.set_value)(*t, c"I_SELECTED".as_ptr(), was);
+            }
+            (api.hold_ui)(-1);
+            (api.relist)(false);
+        }
+        Ok(open)
+    }
+
+    /// Whether every effect has its settings.
+    pub fn arrived(&self, open: &Open) -> bool {
+        let Some((api, project)) = self.session_api() else { return true };
+        // SAFETY: on the main thread; a track the user removed meanwhile is not asked.
+        open.settings.iter().all(|&(t, fx, p, v)| unsafe { !(api.exists)(project, t as Ptr, c"MediaTrack*".as_ptr()) || ((api.fx_param)(t as Ptr, fx, p) - v).abs() < 0.01 })
+    }
+
+    /// Ends the undo step of a [`Self::change`].
+    pub fn close_change(&self) {
+        if let Some((api, project)) = self.session_api() {
+            // SAFETY: on the main thread, a project that exists.
+            unsafe { (api.end)(project, c"Mite Mix: build".as_ptr(), -1) };
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn folders_open_and_close_where_the_depths_say() {
+        // DRUMS { KICK { in, out }, SNARE { top } }, OH { l }
+        assert_eq!(super::steps(&[0, 1, 2, 2, 1, 2, 0, 1]), [1, 1, 0, -1, 1, -2, 1, -1]);
+        assert_eq!(super::steps(&[0, 0]), [0, 0]);
+    }
+}

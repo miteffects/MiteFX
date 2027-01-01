@@ -295,7 +295,8 @@ impl ParamHost for NihParamHost {
     }
 
     fn midi(&self) -> Option<&dyn mite_ui::MidiLinks> {
-        Some(self.midi.as_ref())
+        // (Nothing to learn in a plugin without parameters.)
+        (!self.ptrs.is_empty()).then_some(self.midi.as_ref() as &dyn mite_ui::MidiLinks)
     }
 }
 

@@ -62,3 +62,6 @@ name = "Mite Organ"
 
 [mite_kit]
 name = "Mite Kit"
+
+[mite_mix]
+name = "Mite Mix"
