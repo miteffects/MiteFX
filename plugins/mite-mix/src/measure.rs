@@ -404,8 +404,9 @@ struct Squeeze {
 /// Comp's characters by their place in its list.
 const CLEAN: usize = 0;
 const BUS: usize = 4;
-/// How far under the drums the crushed copy lies, dB: to be heard when it is taken away.
-const FAT_UNDER_DB: f32 = 9.0;
+/// How far under the drums the crushed copy lies, dB: to be heard. (At 9 it added 1 dB to the kit;
+/// user, 2027-01-01: "doesnt come as loud as i would expect".)
+pub const FAT_UNDER_DB: f32 = 4.0;
 
 /// The overheads stay under this, dBFS: a snare in two or three of them adds up to more than the
 /// rest of the kit.
@@ -434,6 +435,8 @@ const fn cut(kind: BandType, hz: f32, slope: usize) -> Tone {
 
 /// 12 dB/oct.
 const GENTLE: usize = 1;
+/// 18 dB/oct.
+const STEEPER: usize = 2;
 
 impl Tone {
     fn band(&self) -> BandSettings {
@@ -605,9 +608,9 @@ pub fn lined_up(tracks: &[Track], sounds: &[Option<Sound>]) -> Vec<Option<Sound>
     }).collect()
 }
 
-/// What a crushed copy is better without: the lowest octave, which would hold the compressor down,
-/// and the box.
-pub const FAT_TONE: [Tone; 4] = [cut(BandType::LowCut, 90.0, DEFAULT_SLOPE), bell(500.0, -5.0, 0.9), bell(1500.0, -2.5, 1.0), shelf(BandType::HighShelf, 6000.0, 3.0)];
+/// What a crushed copy is better without: the lows, which would hold the compressor down, the box,
+/// and what hisses over 10 kHz (the cuts: user, 2027-01-01).
+pub const FAT_TONE: [Tone; 5] = [cut(BandType::LowCut, 150.0, GENTLE), bell(500.0, -5.0, 0.9), bell(1500.0, -2.5, 1.0), shelf(BandType::HighShelf, 6000.0, 3.0), cut(BandType::HighCut, 10_000.0, STEEPER)];
 
 /// A reverb beside the drums.
 pub struct Space {
@@ -841,11 +844,17 @@ pub fn measure(tracks: &[Track], plan: &Plan, sounds: &[Option<Sound>]) -> Measu
                 Some(effects)
             }
             Chain::Fat => {
-                let mut t = Through::new(sent());
-                t.eq(&FAT_TONE, 0.0);
-                let level_db = under - FAT_UNDER_DB - t.sound.loudness();
-                t.compress(&here, &Squeeze { character: CLEAN, ratio: 8.0, attack_ms: FAST_MS, release_ms: 80.0, cut_db: 12.0, level_db });
-                t.saturate_to(&here, BESIDE, 3.0);
+                let fat = |level_db: f32| {
+                    let mut t = Through::new(sent());
+                    t.eq(&FAT_TONE, 0.0);
+                    t.compress(&here, &Squeeze { character: CLEAN, ratio: 8.0, attack_ms: FAST_MS, release_ms: 80.0, cut_db: 12.0, level_db });
+                    t.saturate_to(&here, BESIDE, 3.0);
+                    t
+                };
+                // (How loud it comes out is only known behind the tube.)
+                let wanted = under - FAT_UNDER_DB;
+                let first = wanted - sent().loudness();
+                let t = fat(first + wanted - fat(first).sound.loudness());
                 let effects = t.effects.clone();
                 done.push((i, t));
                 Some(effects)

@@ -229,3 +229,17 @@ fn tape_in_the_chains_and_tube_beside_them() {
         assert!(drive > 0.7 && drive < 32.0, "{}: {drive} dB", n.name);
     }
 }
+
+/// The crushed copy has no lows and no hiss: a gentle cut under 150 Hz, a steeper one over 10 kHz.
+#[test]
+fn the_parallel_track_is_cut_at_both_ends() {
+    use mite_eq_core::params::{FREQ, SLOPE};
+    let (plan, set) = set_for(0.8);
+    let i = plan.new.iter().position(|n| n.name == "DRUM FAT").expect("parallel");
+    for (on, freq, slope, hz, place) in [("Band 1 On", "Band 1 Frequency", "Band 1 Slope", 150.0, 1.0), ("Band 5 On", "Band 5 Frequency", "Band 5 Slope", 10_000.0, 2.0)] {
+        assert_eq!(value(&set, i, "Mite EQ", on), 1.0);
+        let is = mite_plugin::log_value(FREQ.min, FREQ.max, value(&set, i, "Mite EQ", freq));
+        assert!((is / hz - 1.0).abs() < 0.01, "{freq}: {is}");
+        assert!((value(&set, i, "Mite EQ", slope) * (SLOPE.choices.len() - 1) as f64 - place).abs() < 1e-6, "{slope}");
+    }
+}

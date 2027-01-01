@@ -133,7 +133,7 @@ faders are still at 0 dB, as the first builds left them, they come down for the 
     12 on DRUM FAT). **Slow in the chain, fast beside it** (user, 2027-01-01: "it smashes faster than 10 ms which i would avoid for snare
     especially since we have parallel comp which should be fast attack"): 30 ms on every drum, OH and DRUMS, 0.5 ms on DRUM FAT, and no dial
     takes the snare's under 10 ms (tested); Sat is driven until the hits stand 1 to 3 dB less over the rest. Every effect leaves the level
-    as it was, but the overheads are held under −4 dBFS: on a real kit the snare in them went 3 dB over. DRUM FAT lies 9 dB under the drums, DRUM SHORT 14, DRUM LONG 18. A 6 dB softer recording gets 6 dB lower
+    as it was, but the overheads are held under −4 dBFS: on a real kit the snare in them went 3 dB over. DRUM FAT lies 4 dB under the drums (behind its tube; 9 added only 1 dB to the kit, user: "doesnt come as loud as i would expect"; its EQ cuts under 150 Hz at 12 dB/oct and over 10 kHz at 18, user), DRUM SHORT 14, DRUM LONG 18. A 6 dB softer recording gets 6 dB lower
     thresholds (tested).
   - **Nothing is added switched off** (user, 2027-01-01: "every instrument fx chain is muted … verb has 0 eq"):
     Both reverbs have a low cut, a dip at the box and a high cut.
