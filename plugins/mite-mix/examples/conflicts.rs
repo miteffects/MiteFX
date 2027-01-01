@@ -1,6 +1,6 @@
 //! Whether a drum's macros get in each other's way, on a real recording (a folder as `measure`'s):
 //!
-//!     cargo run --profile fasttest -p mite_mix --example conflicts -- <folder> [kick|toms]
+//!     cargo run --profile fasttest -p mite_mix --example conflicts -- <folder> [kick|toms|oh|mono]
 //!
 //! Every dial both ways: what it does to each part of the sound; then every pair, for how much of
 //! what a dial does is left with the other one turned up or down.
@@ -38,6 +38,13 @@ const SNARE: [&str; 12] = ["body", "ring", "box", "crack", "snap", "sizzle", "at
 const KICK: [&str; 12] = ["weight", "thump", "box", "knock", "click", "edge", "attack", "tail", "crest", "drive", "peak", "loud"];
 
 const TOMS: [&str; 12] = ["weight", "body", "box", "knock", "stick", "edge", "attack", "tail", "crest", "drive", "peak", "loud"];
+
+const OVER: [&str; 12] = ["kit", "box", "harsh", "ping", "air", "width", "attack", "tail", "crest", "drive", "peak", "loud"];
+
+/// The overheads: `oh` with the pair panned left and right, `mono` all in the middle.
+fn over() -> bool {
+    std::env::args().nth(2).is_some_and(|a| a == "oh" || a == "mono")
+}
 
 /// The kick, or the toms, which are laid out like it.
 fn kick() -> bool {
@@ -95,6 +102,11 @@ fn listen(y: &Sound, hits: &[usize], rings: &[f32]) -> [f32; 12] {
     let b = |lo, hi| band(y, hits, lo, hi, all) - loud;
     let ring = rings.iter().map(|r| tone(y, hits, *r)).sum::<f32>().log10() * 10.0 - loud;
     let (front, body, tail) = (band(y, hits, 30.0, 20_000.0, (0.0, 8.0)), band(y, hits, 30.0, 20_000.0, (15.0, 60.0)), band(y, hits, 30.0, 20_000.0, (100.0, 250.0)));
+    if over() {
+        let part = |way: f32| Sound { rate: y.rate, sides: std::array::from_fn(|_| y.sides[0].iter().zip(&y.sides[1]).map(|(l, r)| 0.5 * (l + way * r)).collect()) };
+        let width = part(-1.0).loudness() - part(1.0).loudness();
+        return [b(60.0, 150.0), b(380.0, 530.0), b(2400.0, 3700.0), b(5000.0, 7200.0), b(11_000.0, 16_000.0), width, front - body, tail - body, peak - loud, 0.0, peak, loud];
+    }
     if toms() {
         return [b(68.0, 92.0), b(128.0, 175.0), b(380.0, 530.0), b(1500.0, 2150.0), b(3800.0, 5400.0), b(7000.0, 9200.0), front - body, tail - body, peak - loud, 0.0, peak, loud];
     }
@@ -109,7 +121,7 @@ fn hear_raw(x: &Sound, hits: &[usize], rings: &[f32]) -> [f32; 12] {
 }
 
 fn main() {
-    let (kind, parts) = if toms() { (2, TOMS) } else if kick() { (0, KICK) } else { (1, SNARE) };
+    let (kind, parts) = if over() { (3, OVER) } else if toms() { (2, TOMS) } else if kick() { (0, KICK) } else { (1, SNARE) };
     let dials = &KINDS[kind].dials;
     let folder = std::env::args().nth(1).expect("a folder");
     let mut files: Vec<_> = std::fs::read_dir(&folder).expect("folder").filter_map(|f| Some(f.ok()?.path())).filter(|p| p.extension().is_some_and(|e| e == "wav")).collect();
@@ -117,6 +129,12 @@ fn main() {
     let tracks: Vec<Track> = files.iter().map(|f| { let name = f.file_stem().unwrap_or_default().to_string_lossy().into_owned(); Track { is: recognise(&name, &[]), name, folder: None, is_folder: false, has_kit: false, effects: Vec::new(), is_return: false } }).collect();
     let plan = plan(&tracks);
     let sounds: Vec<Option<Sound>> = files.iter().map(|f| wav(f)).collect();
+    // A pair, left and right.
+    let sounds: Vec<Option<Sound>> = sounds.into_iter().zip(&tracks).map(|(x, t)| {
+        let way = if std::env::args().nth(2).is_some_and(|a| a == "oh") { match t.name.as_str() { "OH L" => [1.0, 0.0], "OH R" => [0.0, 1.0], _ => return x } } else { return x };
+        let x = x?;
+        Some(Sound { rate: x.rate, sides: [x.sides[0].iter().map(|v| v * way[0]).collect(), x.sides[1].iter().map(|v| v * way[1]).collect()] })
+    }).collect();
     let set = measure(&tracks, &plan, &sounds);
     for (n, e) in plan.new.iter().zip(&set.effects) {
         for e in e.iter().flatten().filter(|e| e.name == "Mite Sat") {
@@ -125,23 +143,27 @@ fn main() {
     }
     let sounds = lined_up(&tracks, &sounds);
     let mine: Vec<usize> = (0..tracks.len()).filter(|&i| tracks[i].is.is_some_and(|g| g.part == KINDS[kind].part)).collect();
-    let bottom = |i: usize| tracks[i].is.is_some_and(|g| matches!(g.mic, Some(mite_session::Mic::Bottom | mite_session::Mic::Sub))) || tracks[i].name.to_lowercase().contains("floor");
-    // 12 s from its middle; the bottom mic by itself, for Wires.
-    let cut = |x: &Sound| { let n = (12.0 * x.rate) as usize; let a = (x.len() - n) / 2; Sound { rate: x.rate, sides: [x.sides[0][a..a + n].to_vec(), x.sides[1][a..a + n].to_vec()] } };
+    let bottom = |i: usize| tracks[i].is.is_some_and(|g| matches!(g.mic, Some(mite_session::Mic::Bottom | mite_session::Mic::Sub))) || tracks[i].name.to_lowercase().contains("floor") && !over();
+    // 12 s from its middle (6 of the overheads); the bottom mic by itself, for Wires.
+    let cut = |x: &Sound| { let n = (if over() { 6.0 } else { 12.0 } * x.rate) as usize; let a = (x.len() - n) / 2; Sound { rate: x.rate, sides: [x.sides[0][a..a + n].to_vec(), x.sides[1][a..a + n].to_vec()] } };
     let sum = |b: bool| { let mut all: Option<Sound> = None; for &i in mine.iter().filter(|&&i| bottom(i) == b) { let y = cut(sounds[i].as_ref().expect("sound")); match &mut all { Some(a) => a.add(&y, 1.0), None => all = Some(y) } } all.expect("a mic") };
-    let (top, bot) = (sum(false), sum(true));
+    let (top, bot) = (sum(false), if over() { let x = sum(false); Sound::silent(x.rate, x.len()) } else { sum(true) });
     let mix = |g: f32| { let mut a = top.clone(); a.add(&bot, g); a };
     let hits = hits(&mix(1.0));
 
-    let snare = plan.new.iter().position(|n| n.name == if toms() { "TOMS" } else if kick() { "KICK" } else { "SNARE" }).expect("bus");
-    let bus_tracks = [(if toms() { "TOMS" } else if kick() { "KICK" } else { "SNARE" }, None, true, false), (if toms() { "Floor" } else if kick() { "Kick Sub" } else { "SN Bot" }, Some(0), false, false), ("DRUM FAT", None, false, true), ("DRUM SHORT", None, false, true), ("DRUM LONG", None, false, true)]
-        .map(|(n, folder, is_folder, is_return)| Track { name: n.into(), folder, is_folder, is_return, is: recognise(n, &[]), has_kit: false, effects: if is_folder { vec!["Mite EQ".into()] } else { Vec::new() } });
+    let snare = plan.new.iter().position(|n| n.name == if over() { "OH" } else if toms() { "TOMS" } else if kick() { "KICK" } else { "SNARE" }).expect("bus");
+    let bus_tracks = [(if over() { "OH" } else if toms() { "TOMS" } else if kick() { "KICK" } else { "SNARE" }, None, true, false), (if over() { "OH L" } else if toms() { "Floor" } else if kick() { "Kick Sub" } else { "SN Bot" }, Some(0), false, false), ("DRUM FAT", None, false, true), ("DRUM SHORT", None, false, true), ("DRUM LONG", None, false, true)]
+        .map(|(n, folder, is_folder, is_return)| Track { name: n.into(), folder, is_folder, is_return, is: recognise(n, &[]), has_kit: false, effects: if is_folder { vec!["Mite EQ".into(), "Mite Sat".into()] } else { Vec::new() } });
     let bus = macros::bus(kind, &bus_tracks, &["s", "b", "f", "h", "l"]).expect("bus");
     let mut start: Levels = bus.handles().into_iter().map(|h| (h.clone(), match h { Handle::Param { name, .. } => if name.ends_with(" On") { 0.0 } else { 0.5 }, _ => 1.0 })).collect();
     for e in set.effects[snare].as_ref().expect("measured") {
         for (name, v) in &e.set {
             start.insert(Handle::Param { track: "s".into(), effect: e.name, name }, *v);
         }
+    }
+    for (n, e) in plan.new.iter().zip(&set.effects).filter(|(n, _)| over() && n.name == "OH") {
+        let v = |fx: &str, name: &str| e.iter().flatten().find(|e| e.name == fx).and_then(|e| e.set.iter().find(|s| s.0 == name)).map_or(f64::NAN, |s| s.1);
+        println!("{}: mono {}, threshold {:.1}, out {:.1}, drive {:.1}, whole mix down {}", n.name, set.mono, v("Mite Comp", "Stage 1 Threshold") * 60.0 - 60.0, v("Mite Sat", "Output") * 48.0 - 24.0, v("Mite Sat", "Band 1 Drive") * 60.0, set.down_db);
     }
     // The three notes that stand out most between 200 and 400 Hz.
     let notes: Vec<(f32, f32)> = (195..=405).map(|hz| (hz as f32, 10.0 * tone(&mix(1.0), &hits, hz as f32).max(1e-12).log10())).collect();
@@ -156,7 +178,7 @@ fn main() {
             let m = bus.moved(*i, &now, *to, &base);
             now.extend(m);
         }
-        let g = now[&Handle::Fader("b".into())] as f32;
+        let g = now.get(&Handle::Fader("b".into())).map_or(1.0, |v| *v as f32);
         let mut out = hear(&mix(g), &hits, &now, &rings);
         // What the saturation adds: how far from the same without it, level for level.
         out[9] = { let mut dry = now.clone(); dry.iter_mut().filter(|(h, _)| matches!(h, Handle::Param { effect: "Mite Sat", name, .. } if name.ends_with("Drive"))).for_each(|(_, v)| *v = 0.0); hear(&mix(g), &hits, &dry, &rings)[8] - out[8] };
@@ -197,8 +219,11 @@ fn main() {
             println!("{:>6} {} {}", dials[i].name, if k == 0 { " - " } else { " + " }, (0..12).map(|p| format!("{:>+6.1}", t[p] - zero[p])).collect::<Vec<_>>().join(" "));
         }
     }
+    if std::env::args().nth(2).is_some_and(|a| a == "mono") {
+        return;
+    }
     // What each is there for.
-    if !kick() {
+    if !kick() && !over() {
     // Ring, note by note.
     let at = |to: f64| {
         let now = play(&[(5, to)]).1;
@@ -210,7 +235,7 @@ fn main() {
         println!("{name:>10} {}", (0..24).map(|k| 190.0 + 10.0 * k as f32).map(|hz| format!("{:>+5.1}", 10.0 * (tone(y, &hits, hz) / tone(&none, &hits, hz)).log10())).collect::<Vec<_>>().join(" "));
     }
     }
-    let own = if kick() { [0, 1, 2, 3, 4, 5, usize::MAX, 9, usize::MAX, usize::MAX, usize::MAX] } else { [0, 2, 3, 4, 5, 1, usize::MAX, 9, usize::MAX, usize::MAX, usize::MAX] };
+    let own = if over() { [0, 1, 2, 3, 4, 5, 7, 9, usize::MAX, usize::MAX, usize::MAX] } else if kick() { [0, 1, 2, 3, 4, 5, usize::MAX, 9, usize::MAX, usize::MAX, usize::MAX] } else { [0, 2, 3, 4, 5, 1, usize::MAX, 9, usize::MAX, usize::MAX, usize::MAX] };
     println!("\nwhat is left of each (row) with another (column) up / down, %");
     println!("{:>8} {}", "", dials.map(|s| format!("{:>11}", s.name)).join(" "));
     for i in (0..COUNT).filter(|&i| own[i] != usize::MAX) {

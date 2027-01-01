@@ -37,7 +37,7 @@ DRUMS          Comp > EQ > Sat
   SNARE        Shape > EQ > Comp > Sat        top, bottom, side
   TOMS         Shape > EQ > Comp > Sat
   hat, rooms, percussion
-OH             Comp > EQ                      beside the drums: what crushes them leaves the cymbals alone
+OH             Shape > EQ > Comp > Sat               beside the drums: what crushes them leaves the cymbals alone
 DRUM FAT       EQ > Comp > Sat                parallel, sends from KICK, SNARE and TOMS
 DRUM SHORT     Verb, 0.7 s room, all wet      sends from KICK, SNARE and TOMS
 DRUM LONG      Verb, 2.4 s chamber, all wet   sends from SNARE and TOMS
@@ -86,7 +86,17 @@ to the reverbs; FAT takes 22 dB off and lies 1.8 dB under the drums, SHORT 8, LO
 that recording and are not taken over.
 
 **Rebuild keeps what a hand has set** (2027-01-02): a drum with a dial off where Build put it stays as it is, and with it all that is shared
-(DRUMS, OH, FAT, the reverbs), which would change its sound too. Shift and Rebuild sets everything anew.
+(DRUMS, FAT, the reverbs; not OH, which has dials of its own), which would change its sound too. Shift and Rebuild sets everything anew.
+
+**The overheads** (user, 2027-01-02: "let's finish with overheads … we are affecting overheads as a whole"; "doesn't have to have mid side measurements since
+im also planning to have standard spaced pairs"): the bus only, never a microphone, so mid-side, a spaced pair or one mic are all the same to it.
+Kit (shelf under 160 Hz), Box 450 Hz, Harsh (a spectral band at 3 kHz; cymbals are dense, so 0.4 of it is the band itself), Ping 6 kHz, Air (shelf over
+11 kHz), Width (the sides over 250 Hz, and 0.4 of that again over 8 kHz; the lows stay in the middle), Wash (sustain), Drive, Glue (the
+ratio), Smash and Room. Build leaves Width, Wash, Smash and Room at 0: the sends to DRUM FAT and DRUM SHORT are there, closed. Rebuild adds them too. Microphones that are
+all panned to the middle are said to be: Width has nothing to turn then. The level is held under −4 dBFS at the end of the chain, behind the saturation.
+
+**A drum built before it had macros** has no note of what Build did to it. Build sets whole tenths and whole-dB sends; anything else was a hand, and
+Rebuild leaves it.
 
 **Tape in the chains, tube beside them** (user, 2027-01-01): Sat on every drum and DRUMS is its Tape model; DRUM FAT got a Sat of its own, Tube,
 after the compressor, driven until its hits come to +3 dBFS (crushed, they say nothing by their peaks). The kick's takes 1 dB off the hits, not 2: harder driven, it made the 400 Hz that Box takes out.
@@ -172,5 +182,5 @@ faders are still at 0 dB, as the first builds left them, they come down for the 
 ## Next
 
 1. Listening to what names leave open. A rough balance of the faders.
-2. Macros for kick, toms and overheads, once the snare's are judged by ear.
+2. (Done: macros for kick, toms and overheads.)
 3. Bass, guitars, vocals, keys, each with its sends.

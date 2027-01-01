@@ -16,7 +16,7 @@ fn main() {
             depth += 1;
             if line.starts_with("<TRACK") {
                 in_track = Some(depth);
-                tracks.push(Track { name: String::new(), folder: folders.last().copied(), is_folder: false, is_return: false, is: None });
+                tracks.push(Track { name: String::new(), folder: folders.last().copied(), is_folder: false, is_return: false, is: None, has_kit: false, effects: Vec::new() });
                 items.push(0);
             } else if line.starts_with("<ITEM") && in_track.is_some() {
                 *items.last_mut().unwrap() += 1;

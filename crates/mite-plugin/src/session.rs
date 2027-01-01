@@ -92,7 +92,7 @@ pub struct Change {
     pub again: Vec<Again>,
     /// Every track once, top to bottom, with how deep in folders it is.
     pub order: Vec<(usize, usize)>,
-    /// From, to, and how loud (gain).
+    /// From, to, and how loud (gain). One that is there stays as it is.
     pub sends: Vec<(usize, usize, f64)>,
 }
 
@@ -523,6 +523,10 @@ impl TrackItems {
                 (api.set_value)(tracks[*i], c"I_FOLDERDEPTH".as_ptr(), f64::from(step));
             }
             for (from, to, gain) in &change.sends {
+                let there = |s: c_int| (api.send_info)(tracks[*from], 0, s, c"P_DESTTRACK".as_ptr(), std::ptr::null_mut()) == tracks[*to];
+                if (0..(api.sends)(tracks[*from], 0)).any(there) {
+                    continue;
+                }
                 let s = (api.send)(tracks[*from], tracks[*to]);
                 if s >= 0 {
                     (api.set_send)(tracks[*from], 0, s, c"D_VOL".as_ptr(), *gain);

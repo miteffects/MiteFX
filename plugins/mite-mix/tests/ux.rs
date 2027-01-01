@@ -275,7 +275,7 @@ fn what_build_did_is_kept_with_the_project() {
     let (_v, desk, project) = mixed();
     drag(&mut MixView::new(desk.clone()), MixView::dial_point(0), 0.0);
     let id = project.0.lock().unwrap().1.iter().find(|t| t.name == "SNARE").expect("bus").id.clone();
-    assert_eq!(desk.built().len(), 3, "kick, snare and toms");
+    assert_eq!(desk.built().len(), 4, "kick, snare, toms and overheads");
     let h = mite_plugin::session::Handle::Param { track: id, effect: "Mite EQ", name: "Band 2 Gain" };
     let from = desk.stands((SNARE, 0)).expect("body");
     *project.4 .0.lock().unwrap().get_mut(&h).expect("gain") += 3.0 / 60.0;
@@ -306,8 +306,9 @@ fn rebuild_sets_its_own_tracks_anew_and_nothing_else() {
     click(&mut v, MixView::rebuild_point());
     built(&desk);
     let change = project.1.lock().unwrap().last().cloned().expect("rebuilt");
-    assert_eq!((project.1.lock().unwrap().len(), change.again.len(), change.add.len(), change.sends.len(), change.first.len()), (2, 8, 0, 0, 0), "{}", desk.note());
+    assert_eq!((project.1.lock().unwrap().len(), change.again.len(), change.add.len(), change.sends.len(), change.first.len()), (2, 8, 0, 2, 0), "{}", desk.note());
     assert!(change.again.iter().all(|a| a.gain.is_none()), "a fader was set by hand");
+    assert!(change.sends.iter().all(|s| s.2 == 0.0), "what it adds is silent");
     let now = project.0.lock().unwrap().1.clone();
     assert!(before.iter().zip(&now).all(|(a, b)| (&a.name, a.folder, a.gain) == (&b.name, b.folder, b.gain)));
     assert!(now.iter().find(|t| t.name == "SNARE").unwrap().effects.iter().any(|e| e.0.contains("Mite EQ")));
@@ -358,8 +359,8 @@ fn rebuild_keeps_the_drums_set_by_hand() {
     built(&desk);
     let change = project.1.lock().unwrap().last().cloned().expect("rebuilt");
     let names: Vec<String> = change.again.iter().map(|a| change.seen[a.track].name.clone()).collect();
-    assert_eq!(names, ["TOMS"]);
-    assert!(desk.note().starts_with("1 track set anew") && desk.note().contains("KICK, SNARE kept as you set them"), "{}", desk.note());
+    assert_eq!(names, ["TOMS", "OH"]);
+    assert!(desk.note().starts_with("2 tracks set anew") && desk.note().contains("KICK, SNARE kept as you set them"), "{}", desk.note());
     for t in ["KICK", "SNARE"] {
         let id = &change.seen.iter().find(|s| s.name == t).expect("bus").id;
         assert_eq!(desk.built()[id], bases[id], "{t}: what Build did is still what it was");
@@ -386,4 +387,45 @@ fn the_toms_have_macros_of_their_own() {
     assert!(on(&project, "TOMS", "Mite EQ", "Band 6 Gain") > was + 0.02);
     assert_eq!(*project.4 .1.lock().unwrap(), ["Mite Mix: Toms Body"]);
     assert_eq!((desk.boards()[KICK].stands, desk.boards()[SNARE].stands), (boards[KICK].stands, boards[SNARE].stands));
+}
+
+/// The overheads as a whole have a page too; what goes beside them waits silent.
+#[test]
+fn the_overheads_have_macros_of_their_own() {
+    let (mut v, desk, project) = mixed();
+    click(&mut v, MixView::page_point(3));
+    let boards = desk.boards();
+    assert!(boards[3].stands.iter().all(Option::is_some), "{:?}", boards[3].stands);
+    assert_eq!((boards[3].stands[5], boards[3].stands[9], boards[3].stands[10]), (Some(0.0), Some(0.0), Some(0.0)), "not widened, not crushed, not sent");
+    let mics = || { let p = project.0.lock().unwrap(); let all = project.4 .0.lock().unwrap(); p.1.iter().filter(|t| t.name.starts_with("OH ")).map(|t| all[&mite_plugin::session::Handle::Fader(t.id.clone())]).collect::<Vec<_>>() };
+    let was = mics();
+    drag(&mut v, MixView::dial_point(5), 30.0);
+    drag(&mut v, MixView::dial_point(9), 30.0);
+    rest(&desk);
+    assert!(on(&project, "OH", "Mite EQ", "Band 7 Gain") > 0.52 && on(&project, "OH", "Mite EQ", "Band 8 Gain") > 0.505);
+    assert_eq!(on(&project, "OH", "Mite EQ", "Band 7 Stereo"), 1.0, "only the sides");
+    assert!(desk.stands((3, 9)).expect("smash") > 1.0);
+    assert_eq!(*project.4 .1.lock().unwrap(), ["Mite Mix: OH Width", "Mite Mix: OH Smash"]);
+    assert_eq!((mics(), desk.boards()[SNARE].stands), (was, boards[SNARE].stands));
+}
+
+/// A drum turned by hand before Mite Mix wrote down what Build did to it: it is the user's too.
+#[test]
+fn rebuild_keeps_a_drum_it_knows_nothing_of() {
+    let (mut v, desk, project) = mixed();
+    let toms = project.0.lock().unwrap().1.iter().find(|t| t.name == "TOMS").expect("bus").id.clone();
+    let mut known = desk.built();
+    known.remove(&toms);
+    desk.set_built(known.clone());
+    assert!(desk.by_hand().is_empty(), "as Build left it: {:?}", desk.boards()[2]);
+    click(&mut v, MixView::page_point(2));
+    drag(&mut v, MixView::dial_point(2), -17.0);
+    rest(&desk);
+    assert_eq!(desk.by_hand().len(), 1, "{:?}", desk.boards()[2]);
+    click(&mut v, MixView::rebuild_point());
+    built(&desk);
+    let change = project.1.lock().unwrap().last().cloned().expect("rebuilt");
+    let names: Vec<String> = change.again.iter().map(|a| change.seen[a.track].name.clone()).collect();
+    assert_eq!(names, ["KICK", "SNARE", "OH"]);
+    assert!(desk.note().contains("TOMS kept as you set it") && desk.note().contains("OH is mono"), "{}", desk.note());
 }

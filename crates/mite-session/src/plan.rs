@@ -49,7 +49,7 @@ impl Chain {
         match self {
             Chain::Drum => &["Mite Shape", "Mite EQ", "Mite Comp", "Mite Sat"],
             Chain::Drums => &["Mite Comp", "Mite EQ", "Mite Sat"],
-            Chain::Overheads => &["Mite Comp", "Mite EQ"],
+            Chain::Overheads => &["Mite Shape", "Mite EQ", "Mite Comp", "Mite Sat"],
             Chain::Fat => &["Mite EQ", "Mite Comp", "Mite Sat"],
             Chain::Short | Chain::Long => &["Mite Verb"],
         }
@@ -103,15 +103,24 @@ fn is_drums(t: &Track) -> bool {
     t.name.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| ["drums", "drum", "bubnjevi", "kit"].contains(&w))
 }
 
+/// What goes where: a kick in a long reverb is mud, and so are cymbals.
+fn goes(from: Part, to: Chain) -> bool {
+    to != Chain::Long || !matches!(from, Part::Kick | Part::Overhead)
+}
+
 /// The session's return of this kind for its drums.
 pub fn beside(tracks: &[Track], chain: Chain) -> Option<usize> {
     let words = BESIDE.iter().find(|b| b.2 == chain)?.1;
     tracks.iter().position(|t| t.is_return && is_drums(t) && words.iter().any(|w| t.name.to_lowercase().contains(w)))
 }
 
+/// A send that is there to be turned up, and silent until then, dB.
+pub const CLOSED: i32 = -150;
+
 /// As the user had them on a real kit (2027-01-02), the toms as far under the snare as before.
 fn send_db(from: Part, to: Chain) -> i32 {
     match (from, to) {
+        (Part::Overhead, _) => CLOSED,
         (Part::Kick | Part::Snare, Chain::Fat) => 1,
         (Part::Kick, _) => -5,
         _ => -2,
@@ -125,8 +134,9 @@ pub fn built(tracks: &[Track]) -> Option<(Plan, Vec<usize>)> {
     let chains = [("DRUMS", Chain::Drums), ("KICK", Chain::Drum), ("SNARE", Chain::Drum), ("TOMS", Chain::Drum), ("OH", Chain::Overheads), ("DRUM FAT", Chain::Fat), ("DRUM SHORT", Chain::Short), ("DRUM ROOM", Chain::Short), ("DRUM LONG", Chain::Long)];
     let mut ours: Vec<(usize, &'static str, Chain)> = Vec::new();
     for (name, chain) in chains {
-        // (The EQ of the single drums came later, and so did what saturates FAT.)
-        let has = |t: &Track| chain.effects().iter().filter(|e| !matches!((chain, **e), (Chain::Drum, "Mite EQ") | (Chain::Fat, "Mite Sat"))).all(|e| t.effects.iter().any(|h| h.contains(e)));
+        // (The EQ of the single drums came later, and so did what saturates FAT, and what shapes and
+        // saturates the overheads.)
+        let has = |t: &Track| chain.effects().iter().filter(|e| !matches!((chain, **e), (Chain::Drum, "Mite EQ") | (Chain::Fat | Chain::Overheads, "Mite Sat") | (Chain::Overheads, "Mite Shape"))).all(|e| t.effects.iter().any(|h| h.contains(e)));
         if let Some(i) = tracks.iter().position(|t| t.name == name && has(t)).filter(|_| ours.iter().all(|o| o.2 == Chain::Drum || o.2 != chain)) {
             ours.push((i, name, chain));
         }
@@ -143,9 +153,9 @@ pub fn built(tracks: &[Track]) -> Option<(Plan, Vec<usize>)> {
         plan.new.push(NewTrack { name, chain, folder: around(i), holds });
     }
     for (k, o) in ours.iter().enumerate().filter(|o| BESIDE.iter().any(|b| b.2 == o.1 .2)) {
-        for (j, b) in ours.iter().enumerate().filter(|b| b.1 .2 == Chain::Drum) {
-            let part = match b.1 { "KICK" => Part::Kick, "SNARE" => Part::Snare, _ => Part::Tom };
-            if o.2 != Chain::Long || part != Part::Kick {
+        for (j, b) in ours.iter().enumerate().filter(|b| matches!(b.1 .2, Chain::Drum | Chain::Overheads)) {
+            let part = match b.1 { "KICK" => Part::Kick, "SNARE" => Part::Snare, "OH" => Part::Overhead, _ => Part::Tom };
+            if goes(part, o.2) {
                 plan.sends.push(Send { from: Place::New(j), to: Place::New(k), db: send_db(part, o.2) });
             }
         }
@@ -191,13 +201,14 @@ pub fn plan(tracks: &[Track]) -> Plan {
         plan.new[d].holds = others;
     }
     let overheads = loose(Part::Overhead);
-    if !overheads.is_empty() && old_bus(&|t| part(t) == Some(Part::Overhead)).is_none() {
-        plan.add("OH", Chain::Overheads, None, overheads);
+    match old_bus(&|t| part(t) == Some(Part::Overhead)) {
+        Some(i) => feed.push((Part::Overhead, Place::Old(i))),
+        None if !overheads.is_empty() => feed.push((Part::Overhead, plan.add("OH", Chain::Overheads, None, overheads))),
+        None => {}
     }
     for (name, _, chain) in BESIDE {
-        // (A kick in a long reverb is mud.)
-        let feed: Vec<_> = feed.iter().filter(|f| chain != Chain::Long || f.0 != Part::Kick).collect();
-        if feed.is_empty() {
+        let feed: Vec<_> = feed.iter().filter(|f| goes(f.0, chain)).collect();
+        if feed.iter().all(|f| f.0 == Part::Overhead) {
             continue;
         }
         if beside(tracks, chain).is_none() {
@@ -279,7 +290,7 @@ mod tests {
         assert_eq!((named(&p, "KICK").holds, named(&p, "SNARE").holds, named(&p, "TOMS").holds), (vec![0, 3], vec![2, 4], vec![5, 6]));
         assert_eq!((named(&p, "KICK").folder, named(&p, "OH").folder), (Some(Place::New(0)), None), "the cymbals stay out of what is crushed");
         assert_eq!(named(&p, "DRUMS").holds, [8]);
-        assert_eq!(p.sends.len(), 8);
+        assert_eq!((p.sends.len(), p.sends.iter().filter(|s| s.db == CLOSED).count()), (10, 2), "the overheads' wait silent");
         assert_eq!(p.kit, [0, 1, 2, 3, 4, 5, 6, 7], "every mic but the hat");
         assert!(p.new.iter().all(|t| !t.holds.contains(&9) && !t.holds.contains(&10)), "what is no drum stays where it is");
     }
@@ -344,7 +355,7 @@ mod tests {
         let (p, at) = built(&s).expect("built");
         assert_eq!(at, [0, 1, 3, 7, 9, 10]);
         assert_eq!((&p.new[2].holds[..], p.new[2].folder, &p.new[0].holds[..]), (&[4, 5][..], Some(Place::New(0)), &[6][..]));
-        assert_eq!(p.sends.len(), 3, "two to FAT, the snare to LONG: {:?}", p.sends);
+        assert_eq!(p.sends.len(), 4, "three to FAT, the snare to LONG: {:?}", p.sends);
         // A bus with other effects on it is not one of them.
         on(&mut s, 3, &["Pro-Q 4"]);
         assert_eq!(built(&s).expect("built").1, [0, 1, 7, 9, 10]);

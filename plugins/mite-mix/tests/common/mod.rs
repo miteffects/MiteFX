@@ -80,6 +80,9 @@ impl Project for Fake {
             }
         }
         for (from, to, gain) in &c.sends {
+            if self.4 .0.lock().unwrap().contains_key(&Handle::Send(all[*from].id.clone(), all[*to].id.clone())) {
+                continue;
+            }
             all[*to].receives += 1;
             self.4 .0.lock().unwrap().insert(Handle::Send(all[*from].id.clone(), all[*to].id.clone()), *gain);
         }

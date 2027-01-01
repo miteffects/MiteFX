@@ -11,7 +11,7 @@ use mite_plugin::reaper::TrackItems;
 use mite_plugin::session::{Add, Again, Change, Effect, Handle, Open, SessionTrack};
 use crate::macros::{self, Base, Board, Bus, Levels};
 use crate::measure::{model_at, BESIDE, IN_CHAIN, eq_set, measure, verb_set, Measured, Sound, FAT_TONE, LONG, SHORT};
-use mite_session::{arrange, built, plan, recognise, Chain, Guess, Part, Place, Plan, Track};
+use mite_session::{arrange, built, plan, recognise, CLOSED, Chain, Guess, Part, Place, Plan, Track};
 
 pub type Job = Box<dyn FnOnce() + Send>;
 pub type OnMain = Arc<dyn Fn(Job) + Send + Sync>;
@@ -243,7 +243,7 @@ pub fn change(p: &Picture, measured: &Measured) -> Change {
         first: kit_on(p),
         again: Vec::new(),
         order: p.order.iter().map(|(t, depth)| (at(*t), *depth)).collect(),
-        sends: p.plan.sends.iter().map(|s| (at(s.from), at(s.to), 10f64.powf(f64::from(s.db) / 20.0))).collect(),
+        sends: p.plan.sends.iter().map(|s| (at(s.from), at(s.to), if s.db <= CLOSED { 0.0 } else { 10f64.powf(f64::from(s.db) / 20.0) })).collect(),
     }
 }
 
@@ -253,13 +253,19 @@ fn earlier(p: &Picture) -> Option<(Picture, Vec<usize>)> {
     Some((Picture { plan, ..p.clone() }, at))
 }
 
+/// What has a page of macros of its own.
+fn own(chain: Chain) -> bool {
+    matches!(chain, Chain::Drum | Chain::Overheads)
+}
+
 /// New effects for what an earlier build made, and Mite Kit where it is missing. Nothing moves,
 /// faders and sends stay. (The first builds left every fader at 0 dB: then nobody has set them,
 /// and they come down for the headroom.)
 /// `kept`: the drums a hand has set, by their tracks. They stay as they are, and so does all that is
 /// shared, which would change them too.
 fn change_again(p: &Picture, old: &Picture, at: &[usize], measured: &Measured, kept: &[usize]) -> Change {
-    let anew = |k: usize| kept.is_empty() || (old.plan.new[k].chain == Chain::Drum && !kept.contains(&at[k]));
+    let anew = |k: usize| kept.is_empty() || (own(old.plan.new[k].chain) && !kept.contains(&at[k]));
+    let track = |place: Place| if let Place::New(k) = place { Some(at[k]) } else { None };
     let out = |k: usize| old.plan.new[k].folder.is_none();
     let untouched = (0..at.len()).filter(|&k| out(k)).all(|k| p.seen[at[k]].gain == (1.0, 1.0));
     let down = 10f64.powf(f64::from(measured.down_db) / 20.0);
@@ -268,6 +274,8 @@ fn change_again(p: &Picture, old: &Picture, at: &[usize], measured: &Measured, k
         first: kit_on(p),
         again: at.iter().zip(&measured.effects).enumerate().filter(|(k, _)| anew(*k)).filter_map(|(k, (&track, e))| Some(Again { track, effects: e.clone()?, gain: (untouched && out(k)).then_some(down) })).collect(),
         order: (0..p.tracks.len()).map(|i| (i, std::iter::successors(p.tracks[i].folder, |f| p.tracks[*f].folder).count())).collect(),
+        // (Silent ones that came later. What is sent already stays as it is.)
+        sends: old.plan.sends.iter().filter(|s| s.db <= CLOSED).filter_map(|s| Some((track(s.from)?, track(s.to)?, 0.0))).collect(),
         ..Change::default()
     }
 }
@@ -291,6 +299,11 @@ struct Work {
     /// Tracks nothing could be measured for.
     unset: Vec<String>,
     words: String,
+}
+
+/// Width has nothing to work on.
+fn mono(m: &Measured) -> String {
+    if m.mono { "OH is mono: pan its mics, or Width does nothing".into() } else { String::new() }
 }
 
 impl Work {
@@ -656,7 +669,7 @@ impl Desk {
     pub fn rebuild(self: &Arc<Self>, shown: Arc<Picture>, all: bool) {
         let kept = if all { Vec::new() } else { self.by_hand() };
         let Some((old, at)) = earlier(&shown) else { return };
-        if !kept.is_empty() && at.iter().zip(&old.plan.new).all(|(t, n)| n.chain != Chain::Drum || kept.contains(t)) {
+        if !kept.is_empty() && at.iter().zip(&old.plan.new).all(|(t, n)| !own(n.chain) || kept.contains(t)) {
             lock(&self.inner).note = "Every drum is set by hand and stays — Shift and Rebuild sets all anew".into();
             self.changed();
             return;
@@ -668,7 +681,7 @@ impl Desk {
     pub fn by_hand(&self) -> Vec<usize> {
         let inner = lock(&self.inner);
         inner.boards.iter().filter(|b| {
-            let Some(base) = inner.picture.seen.get(b.track).and_then(|t| inner.built.get(&t.id)) else { return false };
+            let Some(base) = inner.picture.seen.get(b.track).and_then(|t| inner.built.get(&t.id)) else { return b.off_the_grid() };
             macros::KINDS[b.kind].dials.iter().zip(b.stands).any(|(d, v)| matches!((v, base.get(d.id)), (Some(v), Some(was)) if (v - was).abs() > MOVED))
         }).map(|b| b.track).collect()
     }
@@ -693,6 +706,7 @@ impl Desk {
                     let change = change_again(&shown, &old, &at, &measured, kept);
                     let unset = at.iter().zip(&measured.effects).filter(|m| m.1.is_none() && !kept.contains(m.0)).map(|(i, _)| shown.seen[*i].name.clone()).collect();
                     let words = if kept.is_empty() { String::new() } else { format!("{} kept as you set {}", kept.iter().map(|i| shown.seen[*i].name.as_str()).collect::<Vec<_>>().join(", "), if kept.len() == 1 { "it" } else { "them" }) };
+                    let words = [words, mono(&measured)].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" · ");
                     return Some(Work { change, shown: shown.clone(), unset, words });
                 }
                 let (sounds, repeats) = Self::hear(&desk, &shown)?;
@@ -702,7 +716,7 @@ impl Desk {
                     desk.without(shown.clone(), &repeats)
                 };
                 let measured = measure(&shown.tracks, &shown.plan, &sounds);
-                Some(Work::build(shown, &measured, words))
+                Some(Work::build(shown, &measured, [words, mono(&measured)].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" · ")))
             }));
             let Some(desk) = desk.upgrade() else { return };
             desk.on_main(|_, p| p.done_reading());
