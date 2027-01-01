@@ -52,15 +52,24 @@ REAPER's undo as well. The others go along from wherever they are.
 | | leads | goes along, for each dB |
 |---|---|---|
 | Body ±9 | EQ band 2 (the note) | Shape sustain 0.35 dB |
-| Crack ±9 | EQ band 4 | Shape attack 0.5 dB |
-| Wires ±9 | EQ band 5 (top) | the bottom mic's fader 0.7 dB |
-| Ring ±12 | EQ band 6, Q 8, on the note that rings longest | |
+| Crack ±9 | EQ band 7, loudest third between 1.15 and 1.75 kHz | |
+| Snap ±9 | EQ band 4, 4.5 kHz | EQ band 5 (top) 0.6 dB, Shape attack 0.35 dB |
+| Ring ±12 | EQ bands 6, 8, 9, 10, Q 12, one on each ring | all alike |
+| Wires −24…+12 | the bottom mic's fader | |
+| Drive ±18 | Sat's drive | Sat's output −0.2 dB |
 | Smash ±12 | the send to DRUM FAT | |
 | Room ±12 | the send to DRUM SHORT | the send to DRUM LONG, 1 dB |
 
-Ring has a band of its own: Build finds the note 60 to 360 ms after the hits and takes off what stands over 10 dB (6 at most);
-with less the band waits at 0 dB. A turn is one undo step (held open while it is turned, or REAPER makes one of every effect touched), closed 0.4 s after the hand let go (turns of the wheel are one). The
-window draws the EQ as it is; its points are the macros' bands and can be dragged. What Build set is kept with the project
+Second set (user, 2027-01-01): "saturation is not used at all. wires is just air … wires should be blend of bottom mic. crack should be
+1.4 khz or something there. 8k or 4k is just snap"; and no EQ picture on the page, dials only. Sat had been on but took 1 to 1.5 dB
+off the hits; it takes 3 on the snare, 2 on kick and toms, 1 on DRUMS.
+
+**Ring** was asked for as a spectral EQ on 200 to 400 Hz. Mite EQ's spectral mode delays by its frame, and nothing here may delay, so
+Build finds the notes themselves (up to four, in all the hits there are, 20 to 320 ms after each) and gives each a very narrow band. What stands more
+than 12 dB over its surroundings is turned down by half of the rest, never the drum's own note.
+
+A turn is one undo step (held open while it is turned, or REAPER makes one of every effect touched), closed 0.4 s after the hand let go (turns of the wheel are one).
+What Build set is kept with the project
 (state 2). Bleed waits: it needs a gate, and a badly set one eats ghost notes.
 
 **Rebuild** gives the tracks an earlier build made new effects, measured again, in the place of the old ones. They are known by
@@ -82,7 +91,7 @@ faders are still at 0 dB, as the first builds left them, they come down for the 
     the plugins' own engines on its busiest 12 s. Shape brings the attack up to a punch per drum (19, 25,
     24 dB over what follows; +6.6, +4.4, +4.0 dB on the recording it was tuned by) and the ring where it
     stands clear of the bleed; Comp takes 4 dB off the middle hit (2 dB on DRUMS, 6 on OH,
-    caught in 0.3 ms, 12 on DRUM FAT); Sat is driven until the hits stand 1 to 1.5 dB less over the rest. Every effect leaves the level
+    caught in 0.3 ms, 12 on DRUM FAT); Sat is driven until the hits stand 1 to 3 dB less over the rest. Every effect leaves the level
     as it was, but the overheads are held under −4 dBFS: on a real kit the snare in them went 3 dB over. DRUM FAT lies 9 dB under the drums, DRUM SHORT 14, DRUM LONG 18. A 6 dB softer recording gets 6 dB lower
     thresholds (tested).
   - **Nothing is added switched off** (user, 2027-01-01: "every instrument fx chain is muted … verb has 0 eq"):

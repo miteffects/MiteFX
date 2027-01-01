@@ -189,21 +189,29 @@ fn a_build_sets_what_it_heard() {
     assert!(desk.note().contains("added and set"), "{}", desk.note());
 }
 
-/// What rings on after the hit is found, and turned down the more it stands out. Without any the
-/// band is there all the same, for the macro, and does nothing.
+/// The notes a snare rings on are found, each has its own narrow band, and what stands far out is
+/// turned down. Without any one band is there all the same, and does nothing.
 #[test]
-fn the_ring_of_a_snare_is_found() {
-    let band = |ring: f32| {
+fn the_rings_of_a_snare_are_found() {
+    let bands = |ring: f32| {
         let mut all = kit(0.8);
-        all[1].iter_mut().zip(drum(617.0, 1.0, 0.5, ring)).for_each(|(a, b)| *a += b);
+        for hz in [247.0, 331.0] {
+            all[1].iter_mut().zip(drum(hz, 1.0, 0.5, ring)).for_each(|(a, b)| *a += b);
+        }
         let tracks: Vec<Track> = NAMES.iter().map(|n| Track { name: (*n).into(), folder: None, is_folder: false, has_kit: false, effects: Vec::new(), is_return: false, is: recognise(n, &[]) }).collect();
         let plan = plan(&tracks);
         let sounds: Vec<_> = all.into_iter().map(|x| Some(Sound { rate: FS, sides: [x.clone(), x] })).collect();
         let set = measure(&tracks, &plan, &sounds).effects;
         let i = plan.new.iter().position(|n| n.name == "SNARE").expect("bus");
-        assert_eq!(value(&set, i, "Mite EQ", "Band 6 On"), 1.0);
-        (mite_plugin::log_value(10.0, 30_000.0, value(&set, i, "Mite EQ", "Band 6 Frequency")), value(&set, i, "Mite EQ", "Band 6 Gain") * 60.0 - 30.0)
+        let eq = set[i].as_ref().expect("set").iter().find(|e| e.name == "Mite EQ").expect("EQ").set.clone();
+        let of = |n: String| eq.iter().find(|s| s.0 == n).map(|s| s.1);
+        let crack = mite_plugin::log_value(10.0, 30_000.0, of("Band 7 Frequency".into()).expect("crack"));
+        assert!((1100.0..1800.0).contains(&crack), "{crack}");
+        [6, 8, 9, 10].into_iter().filter_map(|b| Some((mite_plugin::log_value(10.0, 30_000.0, of(format!("Band {b} Frequency"))?), of(format!("Band {b} Gain"))? * 60.0 - 30.0))).collect::<Vec<_>>()
     };
-    let (hz, db) = band(0.1);
-    assert!((hz - 617.0).abs() < 6.0 && (-6.05..-3.0).contains(&db), "{hz} Hz {db} dB");
+    let found = bands(0.1);
+    for hz in [247.0, 331.0] {
+        assert!(found.iter().any(|f| (f.0 - hz).abs() < 4.0 && (-4.05..-1.0).contains(&f.1)), "{hz}: {found:?}");
+    }
+    assert!(!bands(0.0).is_empty());
 }

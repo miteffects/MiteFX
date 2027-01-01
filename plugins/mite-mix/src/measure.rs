@@ -331,9 +331,9 @@ struct Want {
 /// taken down again.
 fn want(part: Part) -> Want {
     match part {
-        Part::Kick => Want { punch: 19.0, ring: 2.0, attack_ms: 10.0, cut_db: 4.0, shave: 1.0 },
-        Part::Snare => Want { punch: 25.0, ring: 1.5, attack_ms: 8.0, cut_db: 4.0, shave: 1.5 },
-        _ => Want { punch: 24.0, ring: 3.0, attack_ms: 15.0, cut_db: 4.0, shave: 1.0 },
+        Part::Kick => Want { punch: 19.0, ring: 2.0, attack_ms: 10.0, cut_db: 4.0, shave: 2.0 },
+        Part::Snare => Want { punch: 25.0, ring: 1.5, attack_ms: 8.0, cut_db: 4.0, shave: 3.0 },
+        _ => Want { punch: 24.0, ring: 3.0, attack_ms: 15.0, cut_db: 4.0, shave: 2.0 },
     }
 }
 
@@ -465,13 +465,15 @@ fn tone(part: Part, s: &Spectrum) -> Vec<Tone> {
         }
         Part::Snare => {
             let (note, top) = s.top(140.0, 260.0);
-            let (box_hz, _) = s.top(340.0, 850.0);
+            let (box_hz, _) = s.top(420.0, 850.0);
             vec![
                 cut(BandType::LowCut, (0.55 * note).clamp(70.0, 120.0).round(), DEFAULT_SLOPE),
                 bell(hz(note), 2.5, 1.2),
-                bell(hz(box_hz), s.toward(top, (340.0, 850.0), -12.0, (-8.0, -3.0)), 1.3),
+                bell(hz(box_hz), s.toward(top, (420.0, 850.0), -12.0, (-8.0, -3.0)), 1.3),
                 bell(4500.0, s.toward(top, (3200.0, 6300.0), -12.0, (2.5, 7.0)), 0.8),
                 shelf(BandType::HighShelf, 8500.0, s.toward(top, (7500.0, 12_000.0), -15.0, (2.5, 8.0))),
+                // The crack: where the stick and the shell meet, under the snap.
+                bell(hz(s.top(1150.0, 1750.0).0), s.toward(top, (1100.0, 1800.0), -11.0, (1.0, 4.0)), 1.2),
             ]
         }
         Part::Overhead => {
@@ -499,16 +501,17 @@ fn tone(part: Part, s: &Spectrum) -> Vec<Tone> {
     }
 }
 
-/// The note a snare rings on once the hit is over: the one that stands most over what is around it.
-/// A narrow band there takes off what is over 10 dB; with less it waits at 0 dB for the Ring macro.
-fn ring(x: &Sound, hits: &[usize]) -> Tone {
+/// The notes a snare rings on between 200 and 400 Hz once the stick is gone, in all the hits there are: the one that stands most
+/// over what is around it first: a very narrow band on each, for the Ring macro. What is over 12 dB
+/// is taken off, half of it. (Mite EQ's spectral mode would find them by itself, but delays.)
+fn rings(x: &Sound, hits: &[usize], note: f32) -> Vec<Tone> {
     let n = x.ms(300.0).next_power_of_two();
     let fft = realfft::RealFftPlanner::<f32>::new().plan_fft_forward(n);
     let mut power = vec![0.0f64; n / 2 + 1];
     let (mut input, mut output) = (fft.make_input_vec(), fft.make_output_vec());
-    // From 60 ms after the hit, for as long as one rings.
+    // From 20 ms after the hit, for as long as one rings.
     let long = x.ms(300.0);
-    for (h, side) in hits.iter().flat_map(|h| x.sides.iter().map(move |s| (h + x.ms(60.0), s))) {
+    for (h, side) in hits.iter().flat_map(|h| x.sides.iter().map(move |s| (h + x.ms(20.0), s))) {
         for (k, v) in input.iter_mut().enumerate() {
             let w = if k < long { (std::f32::consts::PI * k as f32 / long as f32).sin().powi(2) } else { 0.0 };
             *v = side.get(h + k).copied().unwrap_or(0.0) * w;
@@ -525,9 +528,22 @@ fn ring(x: &Sound, hits: &[usize]) -> Tone {
         let around = median(power[bin(hz(k) * 0.75)..=bin(hz(k) * 1.33)].iter().map(|p| *p as f32).collect());
         10.0 * (power[k] as f32 / around.max(1e-20)).max(1e-6).log10()
     };
-    let (k, top) = (bin(280.0)..=bin(1300.0)).map(|k| (k, over(k))).fold((bin(500.0), f32::MIN), |m, v| if v.1 > m.1 { v } else { m });
-    bell(hz(k).round(), -round((top - 10.0).clamp(0.0, 6.0)), 8.0)
+    let mut found: Vec<(f32, f32)> = (bin(RINGS_HZ.0)..=bin(RINGS_HZ.1)).filter(|&k| power[k] >= power[k - 1] && power[k] > power[k + 1]).map(|k| (hz(k), over(k))).collect();
+    found.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let mut out: Vec<(f32, f32)> = Vec::new();
+    for f in found {
+        // (Two in one band's width are one; the first is there whatever it is.)
+        if out.len() < RINGS && (f.1 > 4.0 || out.is_empty()) && out.iter().all(|o| (o.0 - f.0).abs() > 22.0) {
+            out.push(f);
+        }
+    }
+    // The drum's own note is no fault of it.
+    out.iter().map(|&(hz, top)| bell(hz.round(), if (hz / note).ln().abs() < 0.12 { 0.0 } else { -round((0.5 * (top - 12.0)).clamp(0.0, 4.0)) }, 12.0)).collect()
 }
+
+/// Where a snare's rings are looked for, and how many at most.
+const RINGS_HZ: (f32, f32) = (200.0, 400.0);
+const RINGS: usize = 4;
 
 /// The microphones as Mite Kit will line them up, where it is sure. (It does the same on its own
 /// once it is there; what is measured here must be measured on that.)
@@ -582,13 +598,17 @@ pub const LONG: Space = Space { kind: ReverbKind::Chamber as usize, decay_s: 2.4
 type Set = Vec<(&'static str, f64)>;
 
 /// What a host calls the settings of EQ's first bands.
-pub const EQ_NAMES: [[&str; 6]; 6] = [
+pub const EQ_NAMES: [[&str; 6]; 10] = [
     ["Band 1 On", "Band 1 Type", "Band 1 Frequency", "Band 1 Gain", "Band 1 Q", "Band 1 Slope"],
     ["Band 2 On", "Band 2 Type", "Band 2 Frequency", "Band 2 Gain", "Band 2 Q", "Band 2 Slope"],
     ["Band 3 On", "Band 3 Type", "Band 3 Frequency", "Band 3 Gain", "Band 3 Q", "Band 3 Slope"],
     ["Band 4 On", "Band 4 Type", "Band 4 Frequency", "Band 4 Gain", "Band 4 Q", "Band 4 Slope"],
     ["Band 5 On", "Band 5 Type", "Band 5 Frequency", "Band 5 Gain", "Band 5 Q", "Band 5 Slope"],
     ["Band 6 On", "Band 6 Type", "Band 6 Frequency", "Band 6 Gain", "Band 6 Q", "Band 6 Slope"],
+    ["Band 7 On", "Band 7 Type", "Band 7 Frequency", "Band 7 Gain", "Band 7 Q", "Band 7 Slope"],
+    ["Band 8 On", "Band 8 Type", "Band 8 Frequency", "Band 8 Gain", "Band 8 Q", "Band 8 Slope"],
+    ["Band 9 On", "Band 9 Type", "Band 9 Frequency", "Band 9 Gain", "Band 9 Q", "Band 9 Slope"],
+    ["Band 10 On", "Band 10 Type", "Band 10 Frequency", "Band 10 Gain", "Band 10 Q", "Band 10 Slope"],
 ];
 
 /// EQ's parameters for `tone`, and its output, dB.
@@ -633,7 +653,12 @@ fn drum(x: &Sound, part: Part) -> Option<Through> {
     t.shape(&here, &want);
     let mut tone = tone(part, &Spectrum::of(&t.sound, &here));
     if part == Part::Snare {
-        tone.push(ring(&t.sound, &here));
+        // (After the first five: a ring, the crack, more rings. The macros know them by their places.)
+        let mut rings = rings(x, &found, tone[1].hz).into_iter();
+        let crack = tone.pop();
+        tone.push(rings.next().unwrap_or(bell(300.0, 0.0, 12.0)));
+        tone.extend(crack);
+        tone.extend(rings);
     }
     t.eq(&tone, 0.0);
     t.compress(&here, &Squeeze { character: CLEAN, ratio: 4.0, attack_ms: want.attack_ms, release_ms: (0.35 * gap).clamp(50.0, 150.0).round(), cut_db: want.cut_db, level_db: 0.0 });
@@ -735,7 +760,7 @@ pub fn measure(tracks: &[Track], plan: &Plan, sounds: &[Option<Sound>]) -> Measu
                 let mut t = Through::new(kit.clone());
                 t.compress(&here, &Squeeze { character: BUS, ratio: 2.0, attack_ms: 30.0, release_ms: 120.0, cut_db: 2.0, level_db: 0.0 });
                 t.eq(&DRUMS_TONE, 0.0);
-                t.saturate(&here, 1.5);
+                t.saturate(&here, 1.0);
                 let effects = t.effects.clone();
                 done.push((i, t));
                 Some(effects)

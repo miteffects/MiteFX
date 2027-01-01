@@ -509,7 +509,7 @@ impl Desk {
             let mut inner = lock(&self.inner);
             let base = inner.built.entry(bus.id.clone()).or_default();
             bus.learn(&now, base);
-            Board { track: bus.track, stands: std::array::from_fn(|i| bus.stands(i, &now, base)), bands: bus.bands(&now) }
+            Board { track: bus.track, stands: std::array::from_fn(|i| bus.stands(i, &now, base)) }
         });
         let mut inner = lock(&self.inner);
         if inner.board.as_deref() != board.as_ref() {
@@ -537,7 +537,7 @@ impl Desk {
         }
         let mut inner = lock(&self.inner);
         let base = inner.built.entry(bus.id.clone()).or_default();
-        base.retain(|k, _| !fresh && macros::SNARE.iter().zip(macros::BAND).any(|(s, band)| s.id == k && band.is_none()));
+        base.retain(|k, _| !fresh && bus.leads_outside(k));
         bus.learn(&now, base);
     }
 

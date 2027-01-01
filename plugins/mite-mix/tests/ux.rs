@@ -209,18 +209,17 @@ fn a_macro_moves_the_real_settings_in_one_undo_step() {
     let board = desk.board().expect("a snare");
     assert!(board.stands.iter().all(|s| s.is_some_and(|s| s.abs() < 1e-6)), "the middle is what was measured: {:?}", board.stands);
     let (gain, attack) = (of(&project, "Mite EQ", "Band 4 Gain"), of(&project, "Mite Shape", "Band 1 Attack"));
-    drag(&mut v, MixView::dial_point(1), 40.0);
-    let by = f64::from(desk.stands(1).expect("there"));
+    drag(&mut v, MixView::dial_point(2), 40.0);
+    let by = f64::from(desk.stands(2).expect("there"));
     assert!(by > 2.0);
     assert!((of(&project, "Mite EQ", "Band 4 Gain") - gain - by / 60.0).abs() < 1e-5);
-    assert!((of(&project, "Mite Shape", "Band 1 Attack") - attack - 0.5 * by / 36.0).abs() < 1e-5);
+    assert!((of(&project, "Mite Shape", "Band 1 Attack") - attack - 0.35 * by / 36.0).abs() < 1e-5);
     assert!(project.4 .1.lock().unwrap().is_empty());
     rest(&desk);
     desk.look();
-    assert_eq!(*project.4 .1.lock().unwrap(), ["Mite Mix: Snare Crack"]);
-    // Back again on the curve itself, by a double click: exactly as it was.
-    let at = v.node_point(1).expect("its band");
-    v.event(&UiEvent::DoubleClick { pos: at, mods: Modifiers::default() }, &MemoryParamHost::new());
+    assert_eq!(*project.4 .1.lock().unwrap(), ["Mite Mix: Snare Snap"]);
+    // Back again by a double click: exactly as it was.
+    v.event(&UiEvent::DoubleClick { pos: MixView::dial_point(2), mods: Modifiers::default() }, &MemoryParamHost::new());
     assert!((of(&project, "Mite EQ", "Band 4 Gain") - gain).abs() < 1e-9 && (of(&project, "Mite Shape", "Band 1 Attack") - attack).abs() < 1e-9);
     rest(&desk);
     assert_eq!(project.4 .1.lock().unwrap().len(), 2);
@@ -248,11 +247,11 @@ fn a_macro_in_the_hand_is_let_go_when_the_window_goes() {
 #[test]
 fn two_macros_in_a_row_are_two_steps() {
     let (mut v, desk, project) = mixed();
-    drag(&mut v, MixView::dial_point(4), 20.0);
-    drag(&mut v, MixView::dial_point(5), -20.0);
+    drag(&mut v, MixView::dial_point(6), 20.0);
+    drag(&mut v, MixView::dial_point(7), -20.0);
     rest(&desk);
     assert_eq!(*project.4 .1.lock().unwrap(), ["Mite Mix: Snare Smash", "Mite Mix: Snare Room"]);
-    assert!(desk.stands(4).unwrap() > 1.0 && desk.stands(5).unwrap() < -1.0);
+    assert!(desk.stands(6).unwrap() > 1.0 && desk.stands(7).unwrap() < -1.0);
 }
 
 #[test]
