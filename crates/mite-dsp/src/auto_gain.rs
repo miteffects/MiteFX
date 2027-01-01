@@ -918,10 +918,19 @@ mod tests {
             link.follow([&silence, &silence], None, &s);
             ms
         };
+        // What the whole sample takes on this machine, now: a busy one stretches every sleep (a
+        // macOS runner answered after 842 ms, past the 500 once allowed here).
+        let sample = Sample::from_text(&Sample::pack(&std::array::from_fn(|_| x.clone()), 48_000.0, true)).unwrap();
+        let whole = || {
+            let t = Instant::now();
+            let _ = Slow(0.0).makeup_db(&sample);
+            t.elapsed().as_millis()
+        };
         shared.touch();
         for db in [12.0, -6.0, 9.0, 3.0] {
-            let ms = wait(&mut link, Slow(db));
-            assert!(ms < 500, "{db} dB answered after {ms} ms");
+            let (ms, whole) = (wait(&mut link, Slow(db)), whole());
+            println!("{db} dB: {ms} ms, the whole sample {whole} ms");
+            assert!(ms * 10 < whole * 7, "{db} dB answered after {ms} ms, the whole sample takes {whole} ms");
         }
         assert!(link.heard().is_none(), "a settled move is played");
         // The next move is held until its answer, one by automation (no touch lately) is not.
