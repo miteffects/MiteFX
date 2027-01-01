@@ -128,6 +128,9 @@ struct Turning {
     let_go: Option<Instant>,
 }
 
+/// A dial further than this from where Build put it was moved by hand.
+const MOVED: f64 = 0.1;
+
 /// So long after a macro was let go its undo step is made: turns of the wheel are one.
 const REST: Duration = Duration::from_millis(400);
 /// An effect that does not answer by then is not waited for.
@@ -189,7 +192,7 @@ fn effects(chain: Chain) -> Vec<Effect> {
                 // −34 dB, 8:1, 0.5 ms, 80 ms: it holds everything down.
                 (Chain::Fat, "Mite Comp") => vec![("Auto Makeup", 0.0), ("Stage 1 Threshold", 26.0 / 60.0), ("Stage 1 Ratio", log_position(1.0, 100.0, 8.0)), ("Stage 1 Attack", log_position(0.05, 250.0, 0.5)), ("Stage 1 Release", log_position(5.0, 2500.0, 80.0))],
                 (Chain::Fat, "Mite EQ") => eq_set(&FAT_TONE, 0.0),
-                (Chain::Fat, "Mite Sat") => vec![("Oversampling", 0.0), ("Band 1 Model", model_at(BESIDE)), ("Band 1 Drive", 12.0 / 36.0)],
+                (Chain::Fat, "Mite Sat") => vec![("Oversampling", 0.0), ("Band 1 Model", model_at(BESIDE)), ("Band 1 Drive", 20.0 / 60.0)],
                 (_, "Mite Sat") => vec![("Oversampling", 0.0), ("Band 1 Model", model_at(IN_CHAIN))],
                 (Chain::Short, _) => verb_set(&SHORT, 0.0),
                 (Chain::Long, _) => verb_set(&LONG, 0.0),
@@ -253,14 +256,17 @@ fn earlier(p: &Picture) -> Option<(Picture, Vec<usize>)> {
 /// New effects for what an earlier build made, and Mite Kit where it is missing. Nothing moves,
 /// faders and sends stay. (The first builds left every fader at 0 dB: then nobody has set them,
 /// and they come down for the headroom.)
-fn change_again(p: &Picture, old: &Picture, at: &[usize], measured: &Measured) -> Change {
+/// `kept`: the drums a hand has set, by their tracks. They stay as they are, and so does all that is
+/// shared, which would change them too.
+fn change_again(p: &Picture, old: &Picture, at: &[usize], measured: &Measured, kept: &[usize]) -> Change {
+    let anew = |k: usize| kept.is_empty() || (old.plan.new[k].chain == Chain::Drum && !kept.contains(&at[k]));
     let out = |k: usize| old.plan.new[k].folder.is_none();
     let untouched = (0..at.len()).filter(|&k| out(k)).all(|k| p.seen[at[k]].gain == (1.0, 1.0));
     let down = 10f64.powf(f64::from(measured.down_db) / 20.0);
     Change {
         seen: p.seen.clone(),
         first: kit_on(p),
-        again: at.iter().zip(&measured.effects).enumerate().filter_map(|(k, (&track, e))| Some(Again { track, effects: e.clone()?, gain: (untouched && out(k)).then_some(down) })).collect(),
+        again: at.iter().zip(&measured.effects).enumerate().filter(|(k, _)| anew(*k)).filter_map(|(k, (&track, e))| Some(Again { track, effects: e.clone()?, gain: (untouched && out(k)).then_some(down) })).collect(),
         order: (0..p.tracks.len()).map(|i| (i, std::iter::successors(p.tracks[i].folder, |f| p.tracks[*f].folder).count())).collect(),
         ..Change::default()
     }
@@ -641,35 +647,53 @@ impl Desk {
     /// listens to it, on a thread of its own.
     pub fn build(self: &Arc<Self>, shown: Arc<Picture>) {
         if !shown.plan.is_empty() {
-            self.start(shown, false);
+            self.start(shown, None);
         }
     }
 
     /// Measures what an earlier build made and gives it new effects, by what Mite Mix knows now.
-    pub fn rebuild(self: &Arc<Self>, shown: Arc<Picture>) {
-        if earlier(&shown).is_some() {
-            self.start(shown, true);
+    /// Drums set by hand stay as they are, unless it is to be `all`.
+    pub fn rebuild(self: &Arc<Self>, shown: Arc<Picture>, all: bool) {
+        let kept = if all { Vec::new() } else { self.by_hand() };
+        let Some((old, at)) = earlier(&shown) else { return };
+        if !kept.is_empty() && at.iter().zip(&old.plan.new).all(|(t, n)| n.chain != Chain::Drum || kept.contains(t)) {
+            lock(&self.inner).note = "Every drum is set by hand and stays — Shift and Rebuild sets all anew".into();
+            self.changed();
+            return;
         }
+        self.start(shown, Some(kept));
     }
 
-    fn start(self: &Arc<Self>, shown: Arc<Picture>, again: bool) {
+    /// The tracks of the drums whose dials are not where Build put them.
+    pub fn by_hand(&self) -> Vec<usize> {
+        let inner = lock(&self.inner);
+        inner.boards.iter().filter(|b| {
+            let Some(base) = inner.picture.seen.get(b.track).and_then(|t| inner.built.get(&t.id)) else { return false };
+            macros::KINDS[b.kind].dials.iter().zip(b.stands).any(|(d, v)| matches!((v, base.get(d.id)), (Some(v), Some(was)) if (v - was).abs() > MOVED))
+        }).map(|b| b.track).collect()
+    }
+
+    /// `again`: an earlier build, with the drums that stay as they are.
+    fn start(self: &Arc<Self>, shown: Arc<Picture>, again: Option<Vec<usize>>) {
         if !self.has_host() || self.heard.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_err() {
             return;
         }
         self.stop.store(false, Ordering::Release);
         self.changed();
+        let rebuilds = again.is_some();
         let desk = Arc::downgrade(self);
         let started = mite_core::background::spawn("mite-mix-listen", move || {
             let heard = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                if again {
+                if let Some(kept) = &again {
                     let (old, at) = earlier(&shown)?;
                     // (What lies in a folder is heard in it, whoever it repeats.)
                     let (sounds, _) = Self::hear(&desk, &old)?;
                     desk.upgrade()?.say_heard(92);
                     let measured = measure(&old.tracks, &old.plan, &sounds);
-                    let change = change_again(&shown, &old, &at, &measured);
-                    let unset = at.iter().zip(&measured.effects).filter(|m| m.1.is_none()).map(|(i, _)| shown.seen[*i].name.clone()).collect();
-                    return Some(Work { change, shown: shown.clone(), unset, words: String::new() });
+                    let change = change_again(&shown, &old, &at, &measured, kept);
+                    let unset = at.iter().zip(&measured.effects).filter(|m| m.1.is_none() && !kept.contains(m.0)).map(|(i, _)| shown.seen[*i].name.clone()).collect();
+                    let words = if kept.is_empty() { String::new() } else { format!("{} kept as you set {}", kept.iter().map(|i| shown.seen[*i].name.as_str()).collect::<Vec<_>>().join(", "), if kept.len() == 1 { "it" } else { "them" }) };
+                    return Some(Work { change, shown: shown.clone(), unset, words });
                 }
                 let (sounds, repeats) = Self::hear(&desk, &shown)?;
                 let (shown, words) = {
@@ -686,7 +710,7 @@ impl Desk {
             // (What cannot be measured is built all the same. Made anew it is not: it was measured once.)
             let work = match heard {
                 Ok(Some(w)) => Some(w),
-                _ if stopped || again => None,
+                _ if stopped || rebuilds => None,
                 _ => Some(Work::build(shown, &Measured::default(), String::new())),
             };
             if work.is_none() && !stopped {
@@ -720,7 +744,7 @@ impl Desk {
                         says.push(format!("{new} tracks added{}", if unset.is_empty() && missing.is_empty() { " and set" } else { "" }));
                     }
                     if again > 0 {
-                        says.push(format!("{again} tracks set anew"));
+                        says.push(format!("{again} track{} set anew", if again == 1 { "" } else { "s" }));
                     }
                     if !missing.is_empty() {
                         says.push(format!("not installed: {missing}"));

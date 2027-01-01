@@ -293,32 +293,32 @@ impl Through {
     }
 
     /// Drives it until its hits stand `shave` dB less over the rest.
-    fn saturate(&mut self, hits: &[usize], model: Model, shave: f32) {
+    fn saturate(&mut self, hits: &[usize], model: Model, shave: f32, (bright, spare): (f32, f32)) {
         let x = &self.sound;
         let crest = |y: &Sound| median(hits.iter().map(|&h| y.peak(h, y.ms(8.0))).collect()) - y.loudness();
         let with = |drive: f32| {
             let mut s = SatSettings { auto_gain: false, ..SatSettings::default() };
-            (s.bands[0].drive_db, s.bands[0].model) = (drive, model);
+            (s.bands[0].drive_db, s.bands[0].model, s.bands[0].tone_db, s.bands[0].punch_db) = (drive, model, bright, spare);
             s
         };
         let play = |drive: f32| Played::Sat(with(drive), 0.0).play(x);
         let before = crest(x);
         let drive = round(solve(0.0, 36.0, shave, |d| before - crest(&play(d))));
-        self.drive(model, drive);
+        self.drive(model, drive, (bright, spare));
     }
 
     /// What is crushed already has no hits to measure by: they are driven to `over` dBFS.
     fn saturate_to(&mut self, hits: &[usize], model: Model, over: f32) {
         let x = &self.sound;
         let peak = median(hits.iter().map(|&h| x.peak(h, x.ms(60.0))).collect());
-        self.drive(model, round((over - peak).clamp(6.0, 30.0)));
+        self.drive(model, round((over - peak).clamp(6.0, 30.0)), (0.0, 0.0));
     }
 
-    fn drive(&mut self, model: Model, drive: f32) {
+    fn drive(&mut self, model: Model, drive: f32, (bright, spare): (f32, f32)) {
         use mite_sat_core::params as sat;
         let mut s = SatSettings { auto_gain: false, ..SatSettings::default() };
-        (s.bands[0].drive_db, s.bands[0].model) = (drive, model);
-        self.go("Mite Sat", "Auto Gain", vec![("Oversampling", 0.0), ("Band 1 Model", model_at(model)), ("Band 1 Drive", at(&sat::B_DRIVE, drive))], Played::Sat(s, 0.0));
+        (s.bands[0].drive_db, s.bands[0].model, s.bands[0].tone_db, s.bands[0].punch_db) = (drive, model, bright, spare);
+        self.go("Mite Sat", "Auto Gain", vec![("Oversampling", 0.0), ("Band 1 Model", model_at(model)), ("Band 1 Drive", at(&sat::B_DRIVE, drive)), ("Band 1 Tone", at(&sat::B_TONE, bright)), ("Band 1 Punch", at(&sat::B_PUNCH, spare))], Played::Sat(s, 0.0));
     }
 
     /// An EQ, louder than it came by `level_db`.
@@ -365,6 +365,12 @@ struct Want {
     cut_db: f32,
     /// How much the saturation takes off the hits, dB.
     shave: f32,
+    ratio: f32,
+    /// Against back before the next hit.
+    release: f32,
+    /// The saturation's tone, and how far it spares the hits, dB.
+    bright: f32,
+    spare: f32,
 }
 
 /// In the chain itself a compressor lets the hit through and holds what follows; what is fast is
@@ -381,13 +387,14 @@ pub fn model_at(m: Model) -> f64 {
 
 const FAST_MS: f32 = 0.5;
 
-/// From a mix its owner was happy with (2027-01-02): attack brought up, some ring, then the peaks
-/// taken down again.
+/// Kick and snare as the user set them on a real kit (2027-01-02: "i have set up sound on kick and
+/// snare … save those settings"), here and in [`tone`]: what depends on how loud it was recorded is
+/// said against its hits, and comes out as they had it on that kit.
 fn want(part: Part) -> Want {
     match part {
-        Part::Kick => Want { punch: 19.0, ring: 2.0, attack_ms: SLOW_MS, cut_db: 4.0, shave: 1.0 },
-        Part::Snare => Want { punch: 25.0, ring: 1.5, attack_ms: SLOW_MS, cut_db: 4.0, shave: 3.0 },
-        _ => Want { punch: 24.0, ring: 3.0, attack_ms: SLOW_MS, cut_db: 4.0, shave: 2.0 },
+        Part::Kick => Want { punch: 17.9, ring: 1.6, attack_ms: SLOW_MS, cut_db: 6.6, shave: 1.45, ratio: 9.0, release: 1.0, bright: 0.8, spare: -1.7 },
+        Part::Snare => Want { punch: 24.3, ring: 1.7, attack_ms: SLOW_MS, cut_db: 4.9, shave: 3.3, ratio: 7.9, release: 1.2, bright: 0.35, spare: 0.0 },
+        _ => Want { punch: 24.0, ring: 3.0, attack_ms: SLOW_MS, cut_db: 4.0, shave: 2.0, ratio: 4.0, release: 1.0, bright: 0.0, spare: 0.0 },
     }
 }
 
@@ -406,7 +413,7 @@ const CLEAN: usize = 0;
 const BUS: usize = 4;
 /// How far under the drums the crushed copy lies, dB: to be heard. (At 9 it added 1 dB to the kit;
 /// user, 2027-01-01: "doesnt come as loud as i would expect".)
-pub const FAT_UNDER_DB: f32 = 4.0;
+pub const FAT_UNDER_DB: f32 = 1.8;
 
 /// The overheads stay under this, dBFS: a snare in two or three of them adds up to more than the
 /// rest of the kit.
@@ -513,30 +520,28 @@ fn tone(part: Part, s: &Spectrum) -> Vec<Tone> {
     let hz = |v: f32| if v < 1000.0 { v.round() } else { (v / 10.0).round() * 10.0 };
     match part {
         Part::Kick => {
-            let (_, top) = s.top(40.0, 100.0);
             vec![
                 cut(BandType::LowCut, 28.0, GENTLE),
                 bell(60.0, 3.0, 1.6),
-                bell(400.0, s.toward(top, (300.0, 540.0), -27.0, (-9.0, -4.0)), 1.3),
-                bell(4000.0, s.toward(top, (2800.0, 5600.0), -21.0, (3.0, 9.0)), 1.3),
-                // (Up there a kick mic hears cymbals.)
-                bell(8000.0, s.toward(top, (6500.0, 9800.0), -38.0, (0.0, 2.5)), 1.4),
-                bell(120.0, s.toward(top, (100.0, 145.0), -4.0, (-2.0, 2.0)), 1.6),
-                bell(1800.0, s.toward(top, (1400.0, 2300.0), -24.0, (0.0, 4.0)), 1.3),
+                bell(400.0, -7.2, 1.3),
+                bell(4000.0, 5.4, 1.3),
+                bell(8000.0, 6.4, 1.4),
+                bell(120.0, -3.1, 1.6),
+                bell(1800.0, 6.9, 1.3),
             ]
         }
         Part::Snare => {
-            let (note, top) = s.top(140.0, 260.0);
+            let (note, _) = s.top(140.0, 260.0);
             vec![
                 cut(BandType::LowCut, (0.55 * note).clamp(70.0, 120.0).round(), DEFAULT_SLOPE),
-                bell(190.0, 2.5, 1.6),
+                bell(190.0, 4.4, 1.6),
                 // (Clear of what Ring turns, 200 to 400 Hz: user, 2027-01-01.)
-                bell(650.0, s.toward(top, (520.0, 820.0), -12.0, (-8.0, -3.0)), 1.6),
+                bell(650.0, -6.8, 1.6),
                 // The stick, and an octave over it the sizzle: a bell too, no shelf (user, 2027-01-01).
-                bell(hz(s.top(3400.0, 4800.0).0), s.toward(top, (3200.0, 5200.0), -11.0, (2.5, 7.0)), 1.3),
-                bell(8000.0, s.toward(top, (6500.0, 9800.0), -15.0, (1.0, 5.0)), 1.4),
+                bell(hz(s.top(3400.0, 4800.0).0), 4.2, 1.3),
+                bell(8000.0, 6.7, 1.4),
                 // The crack: where the stick and the shell meet, under the snap.
-                bell(hz(s.top(1150.0, 1750.0).0), s.toward(top, (1100.0, 1800.0), -11.0, (1.0, 4.0)), 1.2),
+                bell(hz(s.top(1150.0, 1750.0).0), 1.3, 1.2),
             ]
         }
         Part::Overhead => {
@@ -549,16 +554,18 @@ fn tone(part: Part, s: &Spectrum) -> Vec<Tone> {
                 shelf(BandType::HighShelf, 9500.0, s.toward(top, (8000.0, 14_000.0), -8.0, (2.0, 6.0))),
             ]
         }
-        // (Toms of several sizes in one: a wide lift over all their notes.)
+        // (Toms of several sizes in one: the floor's note and the racks'.)
         _ => {
             let (_, top) = s.top(65.0, 220.0);
-            let (mud_hz, _) = s.top(280.0, 800.0);
             vec![
                 cut(BandType::LowCut, 50.0, GENTLE),
-                bell(110.0, 3.0, 0.7),
-                bell(hz(mud_hz), s.toward(top, (280.0, 800.0), -14.0, (-9.0, -4.0)), 0.8),
-                bell(4200.0, s.toward(top, (2800.0, 6000.0), -11.0, (3.0, 8.0)), 0.8),
-                shelf(BandType::HighShelf, 10_000.0, s.toward(top, (8500.0, 12_000.0), -24.0, (0.0, 2.5))),
+                bell(80.0, 2.0, 1.6),
+                bell(450.0, s.toward(top, (340.0, 600.0), -14.0, (-9.0, -4.0)), 1.3),
+                bell(4500.0, s.toward(top, (3200.0, 6000.0), -11.0, (3.0, 8.0)), 1.3),
+                // (Cymbals, up there.)
+                bell(8000.0, s.toward(top, (6500.0, 9800.0), -20.0, (0.0, 2.5)), 1.4),
+                bell(150.0, 2.0, 1.6),
+                bell(1800.0, s.toward(top, (1400.0, 2300.0), -16.0, (0.0, 4.0)), 1.3),
             ]
         }
     }
@@ -577,7 +584,7 @@ struct Rings {
 }
 
 const RINGS: Rings = Rings { hz: 283.0, q: 1.4, over_db: 1.0, ratio: 20.0, attack_ms: 60.0, release_ms: 1000.0, smooth: 0.0 };
-const RING_BAND: Tone = Tone { rings: Some(0.0), ..bell(RINGS.hz, 0.0, RINGS.q) };
+const RING_BAND: Tone = Tone { rings: Some(-3.8), ..bell(RINGS.hz, 0.0, RINGS.q) };
 
 /// The microphones as Mite Kit will line them up, where it is sure. (It does the same on its own
 /// once it is there; what is measured here must be measured on that.)
@@ -625,9 +632,9 @@ pub struct Space {
 }
 
 /// The room around the kit: as good as glued to it.
-pub const SHORT: Space = Space { kind: ReverbKind::Room as usize, decay_s: 0.7, predelay_ms: 0.0, tone: [cut(BandType::LowCut, 180.0, DEFAULT_SLOPE), bell(450.0, -3.0, 1.0), cut(BandType::HighCut, 10_000.0, GENTLE)], under_db: 14.0 };
+pub const SHORT: Space = Space { kind: ReverbKind::Room as usize, decay_s: 0.7, predelay_ms: 0.0, tone: [cut(BandType::LowCut, 180.0, DEFAULT_SLOPE), bell(450.0, -3.0, 1.0), cut(BandType::HighCut, 10_000.0, GENTLE)], under_db: 8.0 };
 /// The tail behind it, which waits until the hit is over.
-pub const LONG: Space = Space { kind: ReverbKind::Chamber as usize, decay_s: 2.4, predelay_ms: 25.0, tone: [cut(BandType::LowCut, 280.0, DEFAULT_SLOPE), bell(500.0, -3.0, 1.0), cut(BandType::HighCut, 7000.0, GENTLE)], under_db: 18.0 };
+pub const LONG: Space = Space { kind: ReverbKind::Chamber as usize, decay_s: 2.4, predelay_ms: 25.0, tone: [cut(BandType::LowCut, 280.0, DEFAULT_SLOPE), bell(500.0, -3.0, 1.0), cut(BandType::HighCut, 7000.0, GENTLE)], under_db: 15.0 };
 
 type Set = Vec<(&'static str, f64)>;
 
@@ -739,8 +746,8 @@ fn drum(x: &Sound, part: Part) -> Option<Through> {
         tone.insert(RING_PLACE, RING_BAND);
     }
     t.eq(&tone, 0.0);
-    t.compress(&here, &Squeeze { character: CLEAN, ratio: 4.0, attack_ms: want.attack_ms, release_ms: (0.35 * gap).clamp(50.0, 150.0).round(), cut_db: want.cut_db, level_db: 0.0 });
-    t.saturate(&here, IN_CHAIN, want.shave);
+    t.compress(&here, &Squeeze { character: CLEAN, ratio: want.ratio, attack_ms: want.attack_ms, release_ms: (want.release * (0.35 * gap).clamp(50.0, 150.0)).round(), cut_db: want.cut_db, level_db: 0.0 });
+    t.saturate(&here, IN_CHAIN, want.shave, (want.bright, want.spare));
     Some(t)
 }
 
@@ -838,7 +845,7 @@ pub fn measure(tracks: &[Track], plan: &Plan, sounds: &[Option<Sound>]) -> Measu
                 let mut t = Through::new(kit.clone());
                 t.compress(&here, &Squeeze { character: BUS, ratio: 2.0, attack_ms: SLOW_MS, release_ms: 120.0, cut_db: 2.0, level_db: 0.0 });
                 t.eq(&DRUMS_TONE, 0.0);
-                t.saturate(&here, IN_CHAIN, 1.0);
+                t.saturate(&here, IN_CHAIN, 1.0, (0.0, 0.0));
                 let effects = t.effects.clone();
                 done.push((i, t));
                 Some(effects)
@@ -847,7 +854,7 @@ pub fn measure(tracks: &[Track], plan: &Plan, sounds: &[Option<Sound>]) -> Measu
                 let fat = |level_db: f32| {
                     let mut t = Through::new(sent());
                     t.eq(&FAT_TONE, 0.0);
-                    t.compress(&here, &Squeeze { character: CLEAN, ratio: 8.0, attack_ms: FAST_MS, release_ms: 80.0, cut_db: 12.0, level_db });
+                    t.compress(&here, &Squeeze { character: CLEAN, ratio: 8.0, attack_ms: FAST_MS, release_ms: 80.0, cut_db: 22.0, level_db });
                     t.saturate_to(&here, BESIDE, 3.0);
                     t
                 };

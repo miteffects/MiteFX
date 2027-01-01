@@ -35,7 +35,7 @@ pub struct Kind {
 }
 
 /// In the order of their pages.
-pub static KINDS: [Kind; 2] = [Kind { part: Part::Kick, name: "Kick", dials: KICK, says: KICK_SAYS }, Kind { part: Part::Snare, name: "Snare", dials: SNARE, says: SNARE_SAYS }];
+pub static KINDS: [Kind; 3] = [Kind { part: Part::Kick, name: "Kick", dials: KICK, says: KICK_SAYS }, Kind { part: Part::Snare, name: "Snare", dials: SNARE, says: SNARE_SAYS }, Kind { part: Part::Tom, name: "Toms", dials: TOMS, says: TOMS_SAYS }];
 
 /// The kick's, as dials. Their ids are kept in the saved state.
 pub const KICK: [ParamSpec; COUNT] = [
@@ -64,6 +64,35 @@ const KICK_SAYS: [&str; COUNT] = [
     "how hard it is compressed, with the hit left in front",
     "how much goes to DRUM FAT, and the attack",
     "how much goes to the reverb, and the tail",
+];
+
+/// The toms', all of them in one.
+pub const TOMS: [ParamSpec; COUNT] = [
+    spec("weight", "Weight", -12.0, 12.0),
+    spec("body", "Body", -12.0, 12.0),
+    spec("box", "Box", -12.0, 12.0),
+    spec("knock", "Knock", -12.0, 12.0),
+    spec("stick", "Stick", -12.0, 12.0),
+    spec("edge", "Edge", -12.0, 12.0),
+    spec("floor", "Floor", -24.0, 12.0),
+    spec("drive", "Drive", 0.0, 36.0),
+    share("punch", "Punch", 100.0),
+    share("smash", "Smash", 200.0),
+    share("room", "Room", 200.0),
+];
+
+const TOMS_SAYS: [&str; COUNT] = [
+    "80 Hz, the floor tom's note, and a longer tail",
+    "150 Hz, the racks' notes, and the tail with it",
+    "the cardboard at 450 Hz, and the tail with it",
+    "1.8 kHz, where stick and skin meet, and the attack",
+    "4.5 kHz, the stick, a harder attack, and the compressor lets it through",
+    "a bell at 8 kHz, and a brighter saturation",
+    "the floor tom's mic, and the tail",
+    "how hard the saturation is driven, sparing the hits",
+    "how hard it is compressed, with the hit left in front",
+    "how much goes to DRUM FAT, and the attack",
+    "how much goes to both reverbs, and the tail",
 ];
 
 /// The snare's.
@@ -117,9 +146,11 @@ pub struct Bus {
 }
 
 /// Those that lead with a fader or a send.
-const LEADS_OUTSIDE: [&str; 4] = ["bottom", "sub", "smash", "room"];
-/// The bands of a built drum's EQ, by what they are there for (`measure::tone`). The kick's NOTE is
-/// its weight, SNAP its click, CRACK its knock, and where the snare has its ring it has its thump.
+pub const MICS: [&str; 3] = ["bottom", "sub", "floor"];
+const LEADS_OUTSIDE: [&str; 5] = ["bottom", "sub", "floor", "smash", "room"];
+/// The bands of a built drum's EQ, by what they are there for (`measure::tone`). The NOTE of
+/// kick and toms is their weight, SNAP the click or stick, CRACK the knock, and where the snare has
+/// its ring they have thump or body.
 const NOTE: usize = 1;
 const BOX: usize = 2;
 const SNAP: usize = 3;
@@ -138,9 +169,15 @@ pub fn buses(tracks: &[Track], ids: &[&str]) -> Vec<Bus> {
     (0..KINDS.len()).filter_map(|kind| bus(kind, tracks, ids)).collect()
 }
 
+/// A floor tom by its name.
+fn is_floor(name: &str) -> bool {
+    let name = name.to_lowercase();
+    name.contains("floor") || name.split(|c: char| !c.is_alphabetic()).any(|w| w == "ft")
+}
+
 /// The bus of `KINDS[kind]`.
 pub fn bus(kind: usize, tracks: &[Track], ids: &[&str]) -> Option<Bus> {
-    let kick = KINDS[kind].part == Part::Kick;
+    let part = KINDS[kind].part;
     let track = tracks.iter().position(|t| t.is_folder && t.is.is_some_and(|g| g.part == KINDS[kind].part) && t.effects.iter().any(|e| e.contains("Mite EQ")))?;
     let id = (*ids.get(track)?).to_owned();
     let param = |effect, name, per, still| Move { at: Handle::Param { track: id.clone(), effect, name }, per, still };
@@ -150,9 +187,13 @@ pub fn bus(kind: usize, tracks: &[Track], ids: &[&str]) -> Option<Bus> {
     let attack = |much: f64| param("Mite Shape", "Band 1 Attack", much / 36.0, Some(0.5));
     let sustain = |much: f64| param("Mite Shape", "Band 1 Sustain", much / 36.0, Some(0.5));
     let send = |to: Chain| beside(tracks, to).and_then(|t| ids.get(t)).map(|to| Move { at: Handle::Send(id.clone(), (*to).to_owned()), per: 0.01, still: Some(0.0) });
-    // (The mic that is blended in: under a snare; a kick's second one.)
-    let second = |m: Mic| if kick { matches!(m, Mic::Sub | Mic::Out) } else { m == Mic::Bottom };
-    let bottom = (0..tracks.len()).filter(|&i| tracks[i].folder == Some(track) && tracks[i].is.is_some_and(|g| g.mic.is_some_and(second))).filter_map(|i| ids.get(i)).map(|i| Move { at: Handle::Fader((*i).to_owned()), per: 1.0, still: Some(0.0) });
+    // The mic that is blended in: under a snare; a kick's second one; the floor tom's.
+    let second = |t: &Track| t.is.is_some_and(|g| match part {
+        Part::Kick => matches!(g.mic, Some(Mic::Sub | Mic::Out)),
+        Part::Tom => is_floor(&t.name),
+        _ => g.mic == Some(Mic::Bottom),
+    });
+    let bottom = (0..tracks.len()).filter(|&i| tracks[i].folder == Some(track) && second(&tracks[i])).filter_map(|i| ids.get(i)).map(|i| Move { at: Handle::Fader((*i).to_owned()), per: 1.0, still: Some(0.0) });
     let free = |effect, name, per| param(effect, name, per, None);
     let ratio = param("Mite Comp", "Stage 1 Ratio", 0.01 * log_position(comp::S_RATIO.min, comp::S_RATIO.max, HARDEST), Some(0.0));
     // Each does several things that belong together. What leads one is never moved by another: its
@@ -165,7 +206,7 @@ pub fn bus(kind: usize, tracks: &[Track], ids: &[&str]) -> Option<Bus> {
     let snap = vec![gain(SNAP), attack(0.35), free("Mite Comp", "Stage 1 Attack", 0.004)];
     let top = vec![gain(TOP), of("Mite Sat", &sat::B_TONE, "Band 1 Tone", 0.2)];
     let ring = vec![of("Mite EQ", &eq::RANGE, RING_RANGE, 1.0), free("Mite Comp", "Stage 1 Release", -0.006)];
-    let [a, b, c, d, e, f] = if kick { [note, vec![gain(THUMP), sustain(0.1)], cardboard, crack, snap, top] } else { [note, cardboard, crack, snap, top, ring] };
+    let [a, b, c, d, e, f] = if part != Part::Snare { [note, vec![gain(THUMP), sustain(0.1)], cardboard, crack, snap, top] } else { [note, cardboard, crack, snap, top, ring] };
     let moves = [
         a, b, c, d, e, f,
         bottom.chain([sustain(0.08)]).collect(),
@@ -306,7 +347,7 @@ mod tests {
     const SNARES: usize = 1;
 
     fn bus(kind: usize, with: &[(&str, bool)]) -> (Bus, Levels) {
-        let [folder, first, second] = [["KICK", "Kick In", "Kick Sub"], ["SNARE", "SN Top", "SN Bot"]][kind];
+        let [folder, first, second] = [["KICK", "Kick In", "Kick Sub"], ["SNARE", "SN Top", "SN Bot"], ["TOMS", "Rack 1", "Floor"]][kind];
         let tracks: Vec<Track> = [(folder, None, true, false), (first, Some(0), false, false), (second, Some(0), false, false)]
             .into_iter()
             .chain(with.iter().map(|(n, _)| (*n, None, false, true)))
@@ -335,7 +376,7 @@ mod tests {
     /// However Build left it and in whatever order: with every macro at 0 nothing is done.
     #[test]
     fn at_0_nothing_is_done() {
-        for (bus, now, base) in [built(0), built(1)] {
+        for (bus, now, base) in [built(0), built(1), built(2)] {
         for order in [(0..COUNT).collect::<Vec<_>>(), (0..COUNT).rev().collect()] {
             let mut now = now.clone();
             for i in order {
@@ -353,7 +394,7 @@ mod tests {
 
     #[test]
     fn a_macro_goes_from_where_things_are_and_comes_back_exactly() {
-        for (bus, now, base) in [built(0), built(1)] {
+        for (bus, now, base) in [built(0), built(1), built(2)] {
         for i in 0..COUNT {
             let from = bus.stands(i, &now).expect("there");
             assert!(bus.moved(i, &now, from, &base).iter().all(|(h, v)| now[h] == *v));
@@ -372,7 +413,7 @@ mod tests {
     /// The compressor in the chain never catches the hit itself, whatever the dials do.
     #[test]
     fn no_dial_makes_the_attack_faster_than_10_ms() {
-        for (bus, mut now, _) in [built(0), built(1)] {
+        for (bus, mut now, _) in [built(0), built(1), built(2)] {
         let at = |name| Handle::Param { track: "s".into(), effect: "Mite Comp", name };
         now.insert(at("Stage 1 Attack"), log_position(comp::S_ATTACK.min, comp::S_ATTACK.max, 30.0));
         now.insert(at("Stage 1 Ratio"), log_position(comp::S_RATIO.min, comp::S_RATIO.max, 4.0));
@@ -390,7 +431,7 @@ mod tests {
 
     #[test]
     fn no_macro_works_against_another() {
-        for (bus, mut now, base) in [built(0), built(1)] {
+        for (bus, mut now, base) in [built(0), built(1), built(2)] {
         for (i, m) in bus.moves.iter().enumerate() {
             assert!(m.len() > 1, "{}", bus.dials()[i].name);
             for (k, other) in bus.moves.iter().enumerate().filter(|(k, _)| *k != i) {
@@ -430,7 +471,7 @@ mod tests {
             p.param_map().iter().map(|(_, p, _)| unsafe { p.name() }.to_owned()).collect()
         };
         let (c, e, t) = (names(&comp::CompParams::default()), names(&eq::EqParams::default()), names(&sat::SatParams::default()));
-        for h in [bus(0, &[]).0.handles(), bus(1, &[]).0.handles()].concat() {
+        for h in [bus(0, &[]).0.handles(), bus(1, &[]).0.handles(), bus(2, &[]).0.handles()].concat() {
             let Handle::Param { effect, name, .. } = h else { continue };
             let there = match effect { "Mite Comp" => &c, "Mite EQ" => &e, "Mite Sat" => &t, _ => continue };
             assert!(there.iter().any(|n| n == name), "{effect} has no {name}");

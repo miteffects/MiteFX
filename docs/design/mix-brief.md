@@ -76,6 +76,18 @@ REAPER's undo as well. The others go along from wherever they are.
 | Sub −24…+12 | the sub or outside mic's fader | Shape sustain 0.08 dB |
 | Drive, Punch, Smash, Room | as the snare's | (Room: the kick goes to DRUM SHORT only) |
 
+**The toms** (user, 2027-01-02: "then let's go for toms"), all of them in one: Weight 80 Hz, Body 150 Hz, Box 450 Hz, Knock 1.8 kHz, Stick 4.5 kHz,
+Edge 8 kHz, Floor (the floor tom's mic), then Drive, Punch, Smash and Room; bands and what goes along as the kick's.
+
+**The user's kick and snare are where Build starts** (2027-01-02: "i have set up sound on kick and snare … save those settings"): Weight 3, Thump −3.1,
+Box −7.2, Knock 6.9, Click 5.4, Edge 6.4, ratio 9:1; Body 4.4, Box −6.8, Crack 1.3, Snap 4.2, Sizzle 6.7, Ring −3.8, ratio 7.9:1. What depends on the
+recording's level (thresholds, drives, attack) is said against its hits and comes out as they had it on that kit. Sends +1 dB to FAT, −5 and −2
+to the reverbs; FAT takes 22 dB off and lies 1.8 dB under the drums, SHORT 8, LONG 15. Their mic faders (sub +6, bottom −14) belong to
+that recording and are not taken over.
+
+**Rebuild keeps what a hand has set** (2027-01-02): a drum with a dial off where Build put it stays as it is, and with it all that is shared
+(DRUMS, OH, FAT, the reverbs), which would change its sound too. Shift and Rebuild sets everything anew.
+
 **Tape in the chains, tube beside them** (user, 2027-01-01): Sat on every drum and DRUMS is its Tape model; DRUM FAT got a Sat of its own, Tube,
 after the compressor, driven until its hits come to +3 dBFS (crushed, they say nothing by their peaks). The kick's takes 1 dB off the hits, not 2: harder driven, it made the 400 Hz that Box takes out.
 

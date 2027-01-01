@@ -109,13 +109,12 @@ pub fn beside(tracks: &[Track], chain: Chain) -> Option<usize> {
     tracks.iter().position(|t| t.is_return && is_drums(t) && words.iter().any(|w| t.name.to_lowercase().contains(w)))
 }
 
-/// The snare carries both; the kick's low end is the first thing to fill them up.
+/// As the user had them on a real kit (2027-01-02), the toms as far under the snare as before.
 fn send_db(from: Part, to: Chain) -> i32 {
     match (from, to) {
-        (Part::Kick, Chain::Fat) => -9,
-        (Part::Snare, Chain::Fat) => -3,
-        (Part::Kick, _) => -12,
-        _ => -6,
+        (Part::Kick | Part::Snare, Chain::Fat) => 1,
+        (Part::Kick, _) => -5,
+        _ => -2,
     }
 }
 
@@ -297,7 +296,7 @@ mod tests {
         let p = plan(&s);
         assert_eq!(p.new.iter().map(|t| t.name).collect::<Vec<_>>(), ["SNARE", "DRUM SHORT", "DRUM LONG"]);
         assert_eq!(p.new[0].folder, Some(Place::Old(0)));
-        assert_eq!(p.sends, [Send { from: Place::Old(1), to: Place::New(1), db: -12 }, Send { from: Place::New(0), to: Place::New(1), db: -6 }, Send { from: Place::New(0), to: Place::New(2), db: -6 }]);
+        assert_eq!(p.sends, [Send { from: Place::Old(1), to: Place::New(1), db: -5 }, Send { from: Place::New(0), to: Place::New(1), db: -2 }, Send { from: Place::New(0), to: Place::New(2), db: -2 }]);
     }
 
     #[test]

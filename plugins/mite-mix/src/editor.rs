@@ -15,7 +15,7 @@ use mite_ui::widgets::Help;
 use mite_ui::{Align, DrawCx, Key, MouseButton, ParamHost, TextStyle, UiEvent, View};
 
 use crate::desk::{Desk, Picture};
-use crate::macros::{Board, COUNT, KINDS};
+use crate::macros::{Board, COUNT, KINDS, MICS};
 
 pub const ACCENT: &str = "utility";
 pub const WIDTH: f64 = 860.0;
@@ -126,7 +126,7 @@ fn dial(page: usize, i: usize) -> Knob {
     let spec = KINDS[page].dials[i];
     let at = Point::new(MIDDLE + 74.0 + 104.0 * (i % 4) as f64, TOP + 58.0 + 140.0 * (i / 4) as f64);
     let mut k = Knob::new(spec, spec.name, if spec.min < 0.0 { KnobKind::Bipolar } else { KnobKind::Unipolar }, at, DIAL);
-    k.label = [["WEIGHT", "THUMP", "BOX", "KNOCK", "CLICK", "EDGE", "SUB"], ["BODY", "BOX", "CRACK", "SNAP", "SIZZLE", "RING", "WIRES"]][page].get(i).copied().unwrap_or_else(|| ["DRIVE", "PUNCH", "SMASH", "ROOM"][i - 7]);
+    k.label = [["WEIGHT", "THUMP", "BOX", "KNOCK", "CLICK", "EDGE", "SUB"], ["BODY", "BOX", "CRACK", "SNAP", "SIZZLE", "RING", "WIRES"], ["WEIGHT", "BODY", "BOX", "KNOCK", "STICK", "EDGE", "FLOOR"]][page].get(i).copied().unwrap_or_else(|| ["DRIVE", "PUNCH", "SMASH", "ROOM"][i - 7]);
     k
 }
 
@@ -253,9 +253,9 @@ impl MixView {
             },
             Some(Over::Open(_)) => "Its macros".into(),
             Some(Over::Back) => "All tracks".into(),
-            Some(Over::Dial(i)) if self.board().is_none_or(|b| b.stands[i].is_none()) => format!("{}: {} — {}", KINDS[self.page].dials[i].name, KINDS[self.page].says[i], if ["bottom", "sub"].contains(&KINDS[self.page].dials[i].id) { "there is none" } else { "not on these tracks yet, Rebuild puts it there" }),
+            Some(Over::Dial(i)) if self.board().is_none_or(|b| b.stands[i].is_none()) => format!("{}: {} — {}", KINDS[self.page].dials[i].name, KINDS[self.page].says[i], if MICS.contains(&KINDS[self.page].dials[i].id) { "there is none" } else { "not on these tracks yet, Rebuild puts it there" }),
             Some(Over::Dial(i)) => format!("{}: {} — at 0 nothing is done, double click takes it there", KINDS[self.page].dials[i].name, KINDS[self.page].says[i]),
-            Some(Over::Rebuild) if self.desk.listening().is_none() => "Listens again and sets Mite Mix's own effects anew — faders, sends and your effects stay, undo brings the old ones back".into(),
+            Some(Over::Rebuild) if self.desk.listening().is_none() => "Listens again and sets anew what you have not set by hand — with Shift: everything but faders and sends".into(),
             Some(Over::Rebuild) => "Listening to your tracks — click to stop, nothing has changed yet".into(),
             Some(Over::Build) if self.desk.listening().is_some() => "Listening to your tracks — click to stop, nothing has changed yet".into(),
             Some(Over::Build) => "Listens, then adds what is lit, in one undo step — nothing of yours is changed".into(),
@@ -524,7 +524,7 @@ impl View for MixView {
                 }
                 Some(Over::Rebuild) => {
                     self.rebuilds = true;
-                    self.desk.rebuild(self.shown.clone());
+                    self.desk.rebuild(self.shown.clone(), matches!(*event, UiEvent::PointerDown { mods, .. } | UiEvent::DoubleClick { mods, .. } if mods.shift));
                     true
                 }
                 Some(Over::Build) => {

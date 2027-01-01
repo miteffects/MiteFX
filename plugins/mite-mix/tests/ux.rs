@@ -275,7 +275,7 @@ fn what_build_did_is_kept_with_the_project() {
     let (_v, desk, project) = mixed();
     drag(&mut MixView::new(desk.clone()), MixView::dial_point(0), 0.0);
     let id = project.0.lock().unwrap().1.iter().find(|t| t.name == "SNARE").expect("bus").id.clone();
-    assert_eq!(desk.built().len(), 2, "kick and snare");
+    assert_eq!(desk.built().len(), 3, "kick, snare and toms");
     let h = mite_plugin::session::Handle::Param { track: id, effect: "Mite EQ", name: "Band 2 Gain" };
     let from = desk.stands((SNARE, 0)).expect("body");
     *project.4 .0.lock().unwrap().get_mut(&h).expect("gain") += 3.0 / 60.0;
@@ -302,7 +302,7 @@ fn rebuild_sets_its_own_tracks_anew_and_nothing_else() {
     };
     desk.look();
     v.tick(&MemoryParamHost::new());
-    assert!(desk.boards().iter().all(|b| b.kind == KICK));
+    assert!(desk.boards().iter().all(|b| b.kind != SNARE));
     click(&mut v, MixView::rebuild_point());
     built(&desk);
     let change = project.1.lock().unwrap().last().cloned().expect("rebuilt");
@@ -342,4 +342,48 @@ fn the_kick_has_macros_of_its_own() {
     }
     assert!((on(&project, "KICK", "Mite Shape", "Band 1 Attack") - 0.5).abs() < 1e-9 && (on(&project, "KICK", "Mite Shape", "Band 1 Sustain") - 0.5).abs() < 1e-9);
     assert!(on(&project, "KICK", "Mite Sat", "Band 1 Drive") == 0.0 && on(&project, "KICK", "Mite Comp", "Stage 1 Ratio") == 0.0);
+}
+
+/// What a hand has set stays when the rest is set anew, and what all drums share with it.
+#[test]
+fn rebuild_keeps_the_drums_set_by_hand() {
+    let (mut v, desk, project) = mixed();
+    drag(&mut v, MixView::dial_point(3), 30.0);
+    click(&mut v, MixView::page_point(KICK));
+    drag(&mut v, MixView::dial_point(1), -30.0);
+    rest(&desk);
+    assert_eq!(desk.by_hand().len(), 2);
+    let bases = desk.built();
+    click(&mut v, MixView::rebuild_point());
+    built(&desk);
+    let change = project.1.lock().unwrap().last().cloned().expect("rebuilt");
+    let names: Vec<String> = change.again.iter().map(|a| change.seen[a.track].name.clone()).collect();
+    assert_eq!(names, ["TOMS"]);
+    assert!(desk.note().starts_with("1 track set anew") && desk.note().contains("KICK, SNARE kept as you set them"), "{}", desk.note());
+    for t in ["KICK", "SNARE"] {
+        let id = &change.seen.iter().find(|s| s.name == t).expect("bus").id;
+        assert_eq!(desk.built()[id], bases[id], "{t}: what Build did is still what it was");
+    }
+    // With Shift all of it.
+    let (pos, mods) = (MixView::rebuild_point(), Modifiers { shift: true, ..Modifiers::default() });
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    desk.look();
+    v.tick(&MemoryParamHost::new());
+    v.event(&UiEvent::PointerDown { pos, button: MouseButton::Left, mods }, &MemoryParamHost::new());
+    built(&desk);
+    assert_eq!(project.1.lock().unwrap().last().expect("rebuilt").again.len(), 8, "{}", desk.note());
+}
+
+#[test]
+fn the_toms_have_macros_of_their_own() {
+    let (mut v, desk, project) = mixed();
+    click(&mut v, MixView::page_point(2));
+    let boards = desk.boards();
+    assert!(boards[2].stands.iter().all(Option::is_some), "{:?}", boards[2].stands);
+    let was = on(&project, "TOMS", "Mite EQ", "Band 6 Gain");
+    drag(&mut v, MixView::dial_point(1), 30.0);
+    rest(&desk);
+    assert!(on(&project, "TOMS", "Mite EQ", "Band 6 Gain") > was + 0.02);
+    assert_eq!(*project.4 .1.lock().unwrap(), ["Mite Mix: Toms Body"]);
+    assert_eq!((desk.boards()[KICK].stands, desk.boards()[SNARE].stands), (boards[KICK].stands, boards[SNARE].stands));
 }

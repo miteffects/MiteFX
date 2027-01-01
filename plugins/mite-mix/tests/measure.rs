@@ -189,14 +189,13 @@ fn a_build_sets_what_it_heard() {
     assert!(desk.note().contains("added and set"), "{}", desk.note());
 }
 
-/// A snare's EQ has a spectral band where snares ring, without delay, and it does nothing until Ring
-/// is turned; every effect of a drum has its auto gain on, and the sound to measure it on.
+/// A snare's EQ has a spectral band where snares ring, without delay, turned as the user had it; every effect of a drum has its auto gain on, and the sound to measure it on.
 #[test]
 fn a_snare_has_a_spectral_band_and_every_effect_its_auto_gain() {
     let (plan, set) = set_for(0.8);
     let i = plan.new.iter().position(|n| n.name == "SNARE").expect("bus");
-    for (name, v) in [("Spectral Zero Latency", 1.0), ("Band 6 On", 1.0), ("Band 6 Dynamic", 1.0), ("Band 6 Spectral", 1.0), ("Band 6 Spectral Relative", 1.0), ("Band 6 Dynamic Range", 0.5), ("Band 6 Gain", 0.5)] {
-        assert_eq!(value(&set, i, "Mite EQ", name), v, "{name}");
+    for (name, v) in [("Spectral Zero Latency", 1.0), ("Band 6 On", 1.0), ("Band 6 Dynamic", 1.0), ("Band 6 Spectral", 1.0), ("Band 6 Spectral Relative", 1.0), ("Band 6 Dynamic Range", 0.5 - 3.8 / 60.0), ("Band 6 Gain", 0.5)] {
+        assert!((value(&set, i, "Mite EQ", name) - v).abs() < 1e-6, "{name}");
     }
     for e in set.iter().flatten().flatten().filter(|e| e.name != "Mite Verb") {
         let auto = if e.name == "Mite Comp" { "Auto Makeup" } else { "Auto Gain" };
@@ -225,8 +224,8 @@ fn tape_in_the_chains_and_tube_beside_them() {
     for (i, n) in plan.new.iter().enumerate().filter(|(_, n)| ["KICK", "SNARE", "TOMS", "DRUMS", "DRUM FAT"].contains(&n.name)) {
         let model = mite_dsp::sat::Model::from_index((value(&set, i, "Mite Sat", "Band 1 Model") * 8.0).round() as usize);
         assert_eq!(model.name(), if n.name == "DRUM FAT" { "Tube" } else { "Tape" }, "{}", n.name);
-        let drive = value(&set, i, "Mite Sat", "Band 1 Drive") * 36.0;
-        assert!(drive > 0.7 && drive < 32.0, "{}: {drive} dB", n.name);
+        let drive = value(&set, i, "Mite Sat", "Band 1 Drive") * 60.0;
+        assert!(drive > 1.0 && drive < 35.5, "{}: {drive} dB", n.name);
     }
 }
 
