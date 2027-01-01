@@ -31,7 +31,7 @@ const BUILD: Rect = Rect::new(WIDTH - 156.0, BOTTOM + 11.0, WIDTH - 20.0, BOTTOM
 const REBUILD: Rect = Rect::new(BUILD.x0 - 148.0, BUILD.y0, BUILD.x0 - 12.0, BUILD.y1);
 /// A drum's page: the way back and its dials.
 const BACK: Rect = Rect::new(MIDDLE + 12.0, HEADER + 6.0, MIDDLE + 110.0, HEADER + 30.0);
-const DIAL: f64 = 84.0;
+const DIAL: f64 = 82.0;
 /// Text is placed by the top of its line: this far above the middle of its row.
 const LINE: f64 = 7.5;
 /// How often the project is asked whether it has changed.
@@ -117,9 +117,9 @@ impl Drop for MixView {
 }
 
 fn dial(i: usize) -> Knob {
-    let at = Point::new(MIDDLE + 74.0 + 104.0 * (i % 4) as f64, TOP + 110.0 + 170.0 * (i / 4) as f64);
+    let at = Point::new(MIDDLE + 92.0 + 138.0 * (i % 3) as f64, TOP + 58.0 + 140.0 * (i / 3) as f64);
     let mut k = Knob::new(SNARE[i], SNARE[i].name, KnobKind::Bipolar, at, DIAL);
-    k.label = ["BODY", "CRACK", "SNAP", "RING", "WIRES", "DRIVE", "SMASH", "ROOM"][i];
+    k.label = ["BODY", "CRACK", "SNAP", "AIR", "RING", "WIRES", "DRIVE", "SMASH", "ROOM"][i];
     k
 }
 

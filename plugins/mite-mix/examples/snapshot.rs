@@ -46,7 +46,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             view.event(&UiEvent::PointerUp { pos: at - (0.0, by), button: MouseButton::Left, mods: Modifiers::default() }, &host);
         };
         drag(&mut view, MixView::dial_point(1), 40.0);
-        drag(&mut view, MixView::dial_point(6), -30.0);
+        drag(&mut view, MixView::dial_point(7), -30.0);
         if std::env::var("MITE_MIX_SNAP").as_deref() == Ok("tree") {
             view.event(&UiEvent::PointerDown { pos: MixView::back_point(), button: MouseButton::Left, mods: Modifiers::default() }, &host);
         }

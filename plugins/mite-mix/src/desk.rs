@@ -537,7 +537,7 @@ impl Desk {
         }
         let mut inner = lock(&self.inner);
         let base = inner.built.entry(bus.id.clone()).or_default();
-        base.retain(|k, _| !fresh && bus.leads_outside(k));
+        base.retain(|k, _| !fresh && Bus::leads_outside(k));
         bus.learn(&now, base);
     }
 

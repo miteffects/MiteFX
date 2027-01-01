@@ -51,14 +51,20 @@ REAPER's undo as well. The others go along from wherever they are.
 
 | | leads | goes along, for each dB |
 |---|---|---|
-| Body ±9 | EQ band 2 (the note) | Shape sustain 0.35 dB |
-| Crack ±9 | EQ band 7, loudest third between 1.15 and 1.75 kHz | |
-| Snap ±9 | EQ band 4, 4.5 kHz | EQ band 5 (top) 0.6 dB, Shape attack 0.35 dB |
-| Ring ±12 | EQ bands 6, 8, 9, 10, Q 12, one on each ring | all alike |
-| Wires −24…+12 | the bottom mic's fader | |
-| Drive ±18 | Sat's drive | Sat's output −0.2 dB |
-| Smash ±12 | the send to DRUM FAT | |
-| Room ±12 | the send to DRUM SHORT | the send to DRUM LONG, 1 dB |
+| Body ±9 | EQ band 2 (the note) | Shape sustain 0.35 dB, box (band 3) −0.35 dB, low cut lower |
+| Crack ±9 | EQ band 7, loudest third between 1.15 and 1.75 kHz | Comp threshold −0.5 dB, makeup 0.25 dB, box −0.2 dB |
+| Snap ±9 | EQ band 4, a bell between 3.4 and 4.8 kHz | Shape attack 0.5 dB, Comp attack 9 % longer |
+| Air ±9 | EQ band 5, a shelf from 10 kHz | the shelf begins higher, Sat tone 0.2 dB |
+| Ring ±12 | EQ bands 6, 8, 9, 10, Q 12, one on each ring | all alike; Shape sustain 0.25 dB, Comp release 9 % shorter |
+| Wires −24…+12 | the bottom mic's fader | Shape sustain 0.12 dB, box −0.15 dB |
+| Drive ±18 | Sat's drive | Sat output −0.2 dB, tone −0.1 dB, Comp threshold 0.2 dB |
+| Smash ±12 | the send to DRUM FAT | Comp threshold −0.25 dB, makeup 0.1 dB, Shape attack 0.15 dB |
+| Room ±12 | the send to DRUM SHORT | the send to DRUM LONG 0.7 dB, Shape sustain 0.1 dB, attack 0.15 dB |
+
+What leads one macro is in no other (tested): its dial would turn by itself. Nothing on the shared returns is moved: kick and toms go there too.
+
+Third set (user, 2027-01-01): "differentiate 4k and 8k, not boost in the same way", "enrich macros so they do multiple things instead of mapping
+1 to 1". Build keeps them apart too: a bell at the stick, and a shelf from 10 kHz with a lower target (on kick and toms at most 2.5 dB: up there their mics hear cymbals).
 
 Second set (user, 2027-01-01): "saturation is not used at all. wires is just air … wires should be blend of bottom mic. crack should be
 1.4 khz or something there. 8k or 4k is just snap"; and no EQ picture on the page, dials only. Sat had been on but took 1 to 1.5 dB

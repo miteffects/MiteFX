@@ -394,7 +394,7 @@ const fn shelf(kind: BandType, hz: f32, db: f32) -> Tone {
 }
 
 /// The drums together: weight, less of what all of them have in the middle, edge and air.
-const DRUMS_TONE: [Tone; 4] = [bell(85.0, 2.0, 0.8), bell(420.0, -3.0, 0.9), bell(4500.0, 2.0, 0.7), shelf(BandType::HighShelf, 10_000.0, 2.5)];
+const DRUMS_TONE: [Tone; 4] = [bell(85.0, 2.0, 0.8), bell(420.0, -3.0, 0.9), bell(4000.0, 1.0, 0.9), shelf(BandType::HighShelf, 11_000.0, 2.0)];
 
 /// What a drum's hits sound like: how loud each third of an octave is, dB.
 struct Spectrum(Vec<(f32, f32)>);
@@ -460,7 +460,8 @@ fn tone(part: Part, s: &Spectrum) -> Vec<Tone> {
                 bell(hz(note), 3.0, 1.1),
                 bell(hz(box_hz), s.toward(top, (220.0, 600.0), -27.0, (-9.0, -4.0)), 1.0),
                 bell(4000.0, s.toward(top, (2800.0, 5600.0), -21.0, (3.0, 9.0)), 0.9),
-                shelf(BandType::HighShelf, 8000.0, s.toward(top, (7000.0, 11_000.0), -36.0, (1.0, 6.0))),
+                // (Up there a kick mic hears cymbals.)
+                shelf(BandType::HighShelf, 9000.0, s.toward(top, (8000.0, 12_000.0), -42.0, (0.0, 2.5))),
             ]
         }
         Part::Snare => {
@@ -470,8 +471,9 @@ fn tone(part: Part, s: &Spectrum) -> Vec<Tone> {
                 cut(BandType::LowCut, (0.55 * note).clamp(70.0, 120.0).round(), DEFAULT_SLOPE),
                 bell(hz(note), 2.5, 1.2),
                 bell(hz(box_hz), s.toward(top, (420.0, 850.0), -12.0, (-8.0, -3.0)), 1.3),
-                bell(4500.0, s.toward(top, (3200.0, 6300.0), -12.0, (2.5, 7.0)), 0.8),
-                shelf(BandType::HighShelf, 8500.0, s.toward(top, (7500.0, 12_000.0), -15.0, (2.5, 8.0))),
+                // The stick, and apart from it the air over it: a narrower band, and a shelf that begins higher.
+                bell(hz(s.top(3400.0, 4800.0).0), s.toward(top, (3200.0, 5200.0), -11.0, (2.5, 7.0)), 1.3),
+                shelf(BandType::HighShelf, 10_000.0, s.toward(top, (8500.0, 13_000.0), -19.0, (1.0, 5.0))),
                 // The crack: where the stick and the shell meet, under the snap.
                 bell(hz(s.top(1150.0, 1750.0).0), s.toward(top, (1100.0, 1800.0), -11.0, (1.0, 4.0)), 1.2),
             ]
@@ -495,7 +497,7 @@ fn tone(part: Part, s: &Spectrum) -> Vec<Tone> {
                 bell(110.0, 3.0, 0.7),
                 bell(hz(mud_hz), s.toward(top, (280.0, 800.0), -14.0, (-9.0, -4.0)), 0.8),
                 bell(4200.0, s.toward(top, (2800.0, 6000.0), -11.0, (3.0, 8.0)), 0.8),
-                shelf(BandType::HighShelf, 9000.0, s.toward(top, (7500.0, 11_000.0), -19.0, (0.5, 5.0))),
+                shelf(BandType::HighShelf, 10_000.0, s.toward(top, (8500.0, 12_000.0), -24.0, (0.0, 2.5))),
             ]
         }
     }
