@@ -76,7 +76,7 @@ These are the parameters engineering plans. Ranges are for your scales and reado
 | **Attack** | 0.05 … 250 ms | 10 ms | time |
 | **Release** | 5 … 2500 ms | 120 ms | time |
 | Range | 0 … 60 dB (down), 0 … 24 dB (up) | 60 / 12 | level (how far the stage may move the gain) |
-| Detector | Peak · RMS · Loudness | RMS | enum (per stage) |
+| Detector | Peak · RMS · Loudness | Peak (user, 2027-01-01; was RMS) | enum (per stage) |
 
 Defaults for stages 2–4 when first made: a leveller (upward compress at −32 dB, 2:1, slow), a gate (expand at −48 dB, 4:1, fast), a limiter (compress at −6 dB, 20:1, very fast).
 

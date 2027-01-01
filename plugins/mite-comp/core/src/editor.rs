@@ -282,9 +282,9 @@ fn quadrant_help(hits: &PanelHits, p: Point) -> Option<Help> {
 /// compressor and lifter): knee, attack, release, range, detector.
 fn quadrant_defaults(q: Quadrant) -> (f32, f32, f32, f32, Detector) {
     match q {
-        Quadrant::Compress => (6.0, 10.0, 120.0, 60.0, Detector::Rms),
+        Quadrant::Compress => (6.0, 10.0, 120.0, 60.0, Detector::Peak),
         Quadrant::Expand => (4.0, 0.5, 60.0, 60.0, Detector::Peak),
-        Quadrant::UpCompress => (6.0, 30.0, 800.0, 12.0, Detector::Rms),
+        Quadrant::UpCompress => (6.0, 30.0, 800.0, 12.0, Detector::Peak),
         Quadrant::UpExpand => (6.0, 1.0, 80.0, 12.0, Detector::Peak),
     }
 }

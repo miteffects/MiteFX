@@ -126,7 +126,7 @@ pub const S_KNEE: ParamSpec = spec("knee", "Knee", "dB", 0.0, 24.0, 6.0, ParamSc
 pub const S_ATTACK: ParamSpec = spec("attack", "Attack", "ms", 0.05, 250.0, 10.0, ParamScale::Log, 1, (0.25, 1.0 / 16.0), ParamDisplay::Time);
 pub const S_RELEASE: ParamSpec = spec("release", "Release", "ms", 5.0, 2500.0, 120.0, ParamScale::Log, 0, (0.25, 1.0 / 16.0), ParamDisplay::Time);
 pub const S_RANGE: ParamSpec = spec("range", "Range", "dB", 0.0, 60.0, 60.0, ParamScale::Linear, 0, (1.0, 0.1), ParamDisplay::Number);
-pub const S_DET: ChoiceSpec = ChoiceSpec { id: "det", name: "Detector", choices: &Detector::NAMES, default: 1 };
+pub const S_DET: ChoiceSpec = ChoiceSpec { id: "det", name: "Detector", choices: &Detector::NAMES, default: 0 };
 /// Hear only this stage's gain change (monitoring: never in presets).
 pub const S_SOLO: BoolSpec = BoolSpec { id: "solo", name: "Solo", default: false };
 /// The release follows the program (`Stage::auto_release`). Added in state 3: its ids come after

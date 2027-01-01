@@ -20,7 +20,7 @@ Up to **6 bands** on the shared LR4 crossover (`mite_dsp::crossover`: bands sum 
 crossover slot k owns band slot k + 1; band 1 is always the lowest region), each with **Comp's
 dynamics** (`mite_dsp::dynamics`: one stage per band, any quadrant: compress, expand, upward
 compress, upward expand; threshold on the band's input, ratio, knee, range, attack, release,
-Peak/RMS/loudness detector), a band gain, bypass, mute, solo and Delta.
+Peak/RMS/loudness detector, Peak by default), a band gain, bypass, mute, solo and Delta.
 
 - **Detector:** the band's own signal, or (band switch `external`) the external sidechain split by
   the same crossovers after the **sidechain EQ** (`mite_ui::widgets::key_eq`, six bands with

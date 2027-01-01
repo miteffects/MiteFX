@@ -60,7 +60,7 @@ b1_knee | dB | 0 | 24 | 6 | Linear
 b1_range | dB | 0 | 60 | 24 | Linear
 b1_attack | ms | 0.05 | 250 | 10 | Log
 b1_release | ms | 5 | 2500 | 120 | Log
-b1_det | choice | Peak, RMS, Loudness | 1
+b1_det | choice | Peak, RMS, Loudness | 0
 b1_gain | dB | -24 | 24 | 0 | Linear
 b1_bypass | bool | false
 b1_mute | bool | false
@@ -75,7 +75,7 @@ b2_knee | dB | 0 | 24 | 6 | Linear
 b2_range | dB | 0 | 60 | 24 | Linear
 b2_attack | ms | 0.05 | 250 | 10 | Log
 b2_release | ms | 5 | 2500 | 120 | Log
-b2_det | choice | Peak, RMS, Loudness | 1
+b2_det | choice | Peak, RMS, Loudness | 0
 b2_gain | dB | -24 | 24 | 0 | Linear
 b2_bypass | bool | false
 b2_mute | bool | false
@@ -90,7 +90,7 @@ b3_knee | dB | 0 | 24 | 6 | Linear
 b3_range | dB | 0 | 60 | 24 | Linear
 b3_attack | ms | 0.05 | 250 | 10 | Log
 b3_release | ms | 5 | 2500 | 120 | Log
-b3_det | choice | Peak, RMS, Loudness | 1
+b3_det | choice | Peak, RMS, Loudness | 0
 b3_gain | dB | -24 | 24 | 0 | Linear
 b3_bypass | bool | false
 b3_mute | bool | false
@@ -105,7 +105,7 @@ b4_knee | dB | 0 | 24 | 6 | Linear
 b4_range | dB | 0 | 60 | 24 | Linear
 b4_attack | ms | 0.05 | 250 | 10 | Log
 b4_release | ms | 5 | 2500 | 120 | Log
-b4_det | choice | Peak, RMS, Loudness | 1
+b4_det | choice | Peak, RMS, Loudness | 0
 b4_gain | dB | -24 | 24 | 0 | Linear
 b4_bypass | bool | false
 b4_mute | bool | false
@@ -120,7 +120,7 @@ b5_knee | dB | 0 | 24 | 6 | Linear
 b5_range | dB | 0 | 60 | 24 | Linear
 b5_attack | ms | 0.05 | 250 | 10 | Log
 b5_release | ms | 5 | 2500 | 120 | Log
-b5_det | choice | Peak, RMS, Loudness | 1
+b5_det | choice | Peak, RMS, Loudness | 0
 b5_gain | dB | -24 | 24 | 0 | Linear
 b5_bypass | bool | false
 b5_mute | bool | false
@@ -135,7 +135,7 @@ b6_knee | dB | 0 | 24 | 6 | Linear
 b6_range | dB | 0 | 60 | 24 | Linear
 b6_attack | ms | 0.05 | 250 | 10 | Log
 b6_release | ms | 5 | 2500 | 120 | Log
-b6_det | choice | Peak, RMS, Loudness | 1
+b6_det | choice | Peak, RMS, Loudness | 0
 b6_gain | dB | -24 | 24 | 0 | Linear
 b6_bypass | bool | false
 b6_mute | bool | false
