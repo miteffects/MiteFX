@@ -3,6 +3,7 @@
 mod common;
 
 use common::{desk, BARE};
+use mite_mix::desk::Project;
 use mite_mix::editor::{MixView, ACCENT};
 use mite_session::Part;
 use mite_ui::kurbo::Point;
@@ -66,6 +67,17 @@ fn a_project_changed_since_is_left_alone() {
     built(&desk);
     assert!(project.1.lock().unwrap().is_empty());
     assert_eq!(desk.note(), "The project has changed since");
+}
+
+/// What was built stays said when REAPER counts the edit, which is after the undo step closed.
+#[test]
+fn what_was_built_stays_said() {
+    let (desk, project) = desk(&BARE);
+    desk.build(desk.picture());
+    built(&desk);
+    project.close();
+    desk.look();
+    assert!(desk.note().contains("tracks added"), "{:?}", desk.note());
 }
 
 /// Faders move while it listens, and after: neither stops the build nor takes back what it said.

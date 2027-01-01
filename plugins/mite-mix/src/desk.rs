@@ -374,6 +374,9 @@ impl Desk {
                 }
                 Err(why) => why.to_owned(),
             };
+            // (REAPER counts the edit when the undo step closes: looked at now all the same, or that
+            // would pass for the user's.)
+            lock(&desk.inner).edits = None;
             desk.look_now(project);
             lock(&desk.inner).note = note;
             desk.changed();

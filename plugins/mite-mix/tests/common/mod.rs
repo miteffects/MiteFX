@@ -36,7 +36,8 @@ impl Project for Fake {
             out.push(SessionTrack { folder: around.last().copied(), is_folder, ..all[*i].clone() });
             around.push(k);
         }
-        *project = (project.0 + 1, out);
+        // (As REAPER: an edit counts once its undo step is closed.)
+        project.1 = out;
         self.1.lock().unwrap().push(c.clone());
         Ok(Open::default())
     }
@@ -52,6 +53,7 @@ impl Project for Fake {
         false
     }
     fn close(&self) {
+        self.0.lock().unwrap().0 += 1;
         self.2.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     }
 }
