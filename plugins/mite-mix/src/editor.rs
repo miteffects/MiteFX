@@ -45,6 +45,9 @@ enum Over {
 pub struct MixView {
     desk: Arc<Desk>,
     shown: Arc<Picture>,
+    /// The desk's count when `shown` was taken, and when it was last drawn. (An answer that comes
+    /// between the two is not taken for drawn.)
+    taken: u32,
     drawn: Option<u32>,
     looked: Option<Instant>,
     /// Lines scrolled away on the left and on the right.
@@ -60,7 +63,7 @@ fn room() -> usize {
 
 impl MixView {
     pub fn new(desk: Arc<Desk>) -> Self {
-        Self { shown: desk.picture(), desk, drawn: None, looked: None, first: [0; 2], over: None, menu: None }
+        Self { taken: desk.changes(), shown: desk.picture(), desk, drawn: None, looked: None, first: [0; 2], over: None, menu: None }
     }
 
     /// A track is a source when it holds no others and is fed by none: those have a part.
@@ -211,7 +214,7 @@ impl View for MixView {
 
     fn draw(&mut self, cx: &mut DrawCx<'_>) {
         let theme = cx.theme;
-        self.drawn = Some(self.desk.changes());
+        self.drawn = Some(self.taken);
         let line = |cx: &mut DrawCx<'_>, a: (f64, f64), b: (f64, f64)| cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, cx.theme.line, None, &Line::new(a, b));
         cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.window, None, &Rect::new(0.0, 0.0, WIDTH, HEIGHT));
         cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.display, None, &Rect::new(0.0, HEADER, WIDTH, BOTTOM));
@@ -301,6 +304,8 @@ impl View for MixView {
             self.looked = Some(Instant::now());
             self.desk.look();
         }
+        // (The count first: what changes after it is for the next time.)
+        self.taken = self.desk.changes();
         let now = self.desk.picture();
         if !Arc::ptr_eq(&now, &self.shown) {
             // (A menu of a list that is no more.)
@@ -312,7 +317,7 @@ impl View for MixView {
             self.scroll(0, 0);
             self.scroll(1, 0);
         }
-        self.drawn != Some(self.desk.changes())
+        self.drawn != Some(self.taken)
     }
 }
 

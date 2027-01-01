@@ -67,6 +67,23 @@ fn the_undo_step_is_always_closed_once() {
     assert_eq!((closed(&late), closed(&project)), (1, 1), "the settings never came");
 }
 
+/// REAPER answers when it likes, also between a view's tick and its drawing: the window once took
+/// the list for drawn and stayed empty.
+#[test]
+fn an_answer_just_before_the_drawing_is_drawn_next() {
+    let desk = desk(&BARE).0;
+    let (mut v, host) = (MixView::new(desk.clone()), MemoryParamHost::new());
+    let theme = mite_ui::Theme::load(mite_ui::ThemeKind::Dark, ACCENT);
+    let (mut text, size) = (mite_ui::Typesetter::new(), v.logical_size());
+    let mut draw = |v: &mut MixView| v.draw(&mut mite_ui::DrawCx { scene: &mut Default::default(), theme: &theme, text: &mut text, host: &host, size, fx: &mut Default::default() });
+    assert!(v.tick(&host));
+    desk.say(5, None);
+    draw(&mut v);
+    assert!(v.tick(&host), "the new list waits to be drawn");
+    draw(&mut v);
+    assert!(!v.tick(&host), "nothing new, nothing to draw");
+}
+
 #[test]
 fn what_the_user_says_counts_and_is_kept() {
     let (desk, _) = desk(&BARE);
