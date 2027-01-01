@@ -144,12 +144,14 @@ struct Config {
     mode: PhaseMode,
     lp_res: usize,
     spectral: bool,
+    /// The spectral stage without its delay.
+    live: bool,
 }
 
 impl Config {
     /// Whether going from `self` to `other` changes the latency (and so needs the dip).
     fn differs(&self, other: &Self) -> bool {
-        self.mode != other.mode || self.spectral != other.spectral || (self.mode == PhaseMode::LinearPhase && self.lp_res != other.lp_res)
+        self.mode != other.mode || self.spectral != other.spectral || (self.spectral && self.live != other.live) || (self.mode == PhaseMode::LinearPhase && self.lp_res != other.lp_res)
     }
 }
 
@@ -226,6 +228,8 @@ enum Switch {
 pub struct EqQuestion {
     pub bands: [BandSettings; BANDS],
     pub mono: bool,
+    /// Spectral bands without delay ([`EqEngine::set_spectral_live`]).
+    pub live: bool,
 }
 
 impl Measured for EqQuestion {
@@ -246,6 +250,10 @@ impl Measured for EqQuestion {
         // Zero Latency: every mode has its loudness.
         let mut eq = EqEngine::new(sound.rate, &self.bands, 0.0);
         eq.set_offline(true);
+        if self.live {
+            eq.set_spectral_live(true);
+            eq.prepare(sound.rate, &self.bands, 0.0);
+        }
         eq.reset(&self.bands, 0.0);
         let mono = self.mono;
         let out = sound.play(|x, key| {
@@ -347,8 +355,8 @@ impl EqEngine {
             out_gain: LinearSmoother::new(1.0),
             meters: [PeakMeter::new(sample_rate), PeakMeter::new(sample_rate)],
             sample_rate: sr,
-            wanted: Config { mode: PhaseMode::ZeroLatency, lp_res: 2, spectral: false },
-            active: Config { mode: PhaseMode::ZeroLatency, lp_res: 2, spectral: false },
+            wanted: Config { mode: PhaseMode::ZeroLatency, lp_res: 2, spectral: false, live: false },
+            active: Config { mode: PhaseMode::ZeroLatency, lp_res: 2, spectral: false, live: false },
             switch: Switch::Steady,
             fader: LinearSmoother::new(1.0),
             conv: Convolver::new(LP_BLOCK_48K, 1, 1),
@@ -394,7 +402,7 @@ impl EqEngine {
 
     /// Measures the auto gain on the sound from now on. Allocates, starts its worker.
     pub fn measure_auto(&mut self, shared: Arc<AutoGain>) {
-        self.auto_link = Some(AutoLink::new(shared, self.sample_rate as f32, &EqQuestion { bands: [BandSettings::default(); BANDS], mono: false }));
+        self.auto_link = Some(AutoLink::new(shared, self.sample_rate as f32, &EqQuestion { bands: [BandSettings::default(); BANDS], mono: false, live: false }));
     }
 
     /// Asks for a processing mode and linear-phase resolution. A change takes effect through a
@@ -402,6 +410,11 @@ impl EqEngine {
     pub fn set_mode(&mut self, mode: PhaseMode, lp_res: usize) {
         self.wanted.mode = mode;
         self.wanted.lp_res = lp_res.min(LP_LENGTHS_48K.len() - 1);
+    }
+
+    /// The spectral stage with no delay of its own (bells that follow it instead of frames).
+    pub fn set_spectral_live(&mut self, live: bool) {
+        self.wanted.live = live;
     }
 
     /// Whether the host renders offline (faster or slower than real time): then each design is
@@ -539,7 +552,7 @@ impl EqEngine {
             PhaseMode::NaturalPhase => self.np_conv.latency(),
             PhaseMode::ZeroLatency => 0,
         };
-        phase + if self.active.spectral { self.stft.latency() } else { 0 }
+        phase + if self.active.spectral && !self.active.live { self.stft.latency() } else { 0 }
     }
 
     /// Once per block, Zero Latency: asks for the correction of the bands' static settings when
@@ -728,7 +741,7 @@ impl EqEngine {
         let len = channels.iter().map(|c| c.len()).min().unwrap_or(0);
         if let Some(a) = self.auto_link.as_mut().filter(|_| len > 0) {
             let key = sidechain.filter(|k| !k.is_empty() && k.iter().all(|c| c.len() >= len)).map(|k| [&k[0][..len], &k[k.len().min(2) - 1][..len]]);
-            a.follow([&channels[0][..len], &channels[channels.len().min(2) - 1][..len]], key, &EqQuestion { bands: *settings, mono: channels.len() == 1 });
+            a.follow([&channels[0][..len], &channels[channels.len().min(2) - 1][..len]], key, &EqQuestion { bands: *settings, mono: channels.len() == 1, live: self.wanted.live });
         }
         self.update_mode(settings);
         self.update_output(settings, channels.len() == 1, out_db);
@@ -974,6 +987,20 @@ impl EqEngine {
 
     /// Runs the spectral stage over the channels (mono through a scratch right channel).
     fn run_spectral(&mut self, channels: &mut [&mut [f32]], settings: &[BandSettings; BANDS]) {
+        if self.active.live {
+            match channels {
+                [l, r, ..] => self.spectral.process_live(l, r, settings),
+                [m] => {
+                    for chunk in m.chunks_mut(MONO_CHUNK) {
+                        let scratch = &mut self.mono_scratch[..chunk.len()];
+                        scratch.copy_from_slice(chunk);
+                        self.spectral.process_live(chunk, scratch, settings);
+                    }
+                }
+                [] => {}
+            }
+            return;
+        }
         match channels {
             [l, r, ..] => self.spectral.process(&mut self.stft, l, r, settings),
             [m] => {
@@ -1433,6 +1460,25 @@ mod tests {
             let worst = (2 * stft..16_384 - latency).map(|n| (l[n + latency] - input[n]).abs()).fold(0.0f32, f32::max);
             assert!(worst < 1e-6, "{mode:?}: residual {worst}");
         }
+    }
+
+    #[test]
+    fn without_delay_the_spectral_stage_adds_none_and_switching_does_not_click() {
+        let settings = relative(12.0);
+        let mut eq = EqEngine::new(SR, &settings, 0.0);
+        eq.set_spectral_live(true);
+        eq.prepare(SR, &settings, 0.0);
+        assert_eq!(eq.latency(), 0);
+        let tone: Vec<f32> = (0..96_000).map(|i| 0.2 * (std::f32::consts::TAU * 2000.0 * i as f32 / SR).sin()).collect();
+        let (mut l, mut r) = (tone.clone(), tone.clone());
+        for (i, (l, r)) in l.chunks_mut(256).zip(r.chunks_mut(256)).enumerate() {
+            eq.set_spectral_live(!(200..280).contains(&i));
+            eq.process(&mut [l, r], &settings, 0.0, None, None);
+        }
+        assert_eq!(eq.latency(), 0);
+        assert!(eq.spectral_gain_db(2000.0) < -6.0, "{}", eq.spectral_gain_db(2000.0));
+        let bend = |x: &[f32]| x.windows(3).map(|w| (w[0] - 2.0 * w[1] + w[2]).abs()).fold(0.0f32, f32::max);
+        assert!(bend(&l) < 1.3 * bend(&tone), "{} {}", bend(&l), bend(&tone));
     }
 
     #[test]

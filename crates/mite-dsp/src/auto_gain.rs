@@ -97,6 +97,15 @@ pub trait Measured: Copy + PartialEq + Send + 'static {
     }
 }
 
+/// A saved state's text ([`AutoGain::load`]) for a processor that has not heard anything yet: the
+/// sound it is going to get (the first [`PIECES`] pieces of `main`).
+pub fn heard_before<S: Measured>(main: [&[f32]; 2], rate: f32) -> String {
+    let len = ((PIECES as f32 * PIECE_MS * 0.001 * rate) as usize).min(main[0].len());
+    let main = main.map(|c| c[..len].to_vec());
+    let [l, r] = main;
+    format!("0;{}", Sample::pack(&[l, r, vec![0.0; len], vec![0.0; len]], rate, S::FULL_RANGE))
+}
+
 /// One makeup, for a processor without bands.
 pub fn whole<T: Default>(v: T) -> [T; PARTS] {
     let mut out: [T; PARTS] = std::array::from_fn(|_| T::default());

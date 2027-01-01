@@ -45,6 +45,7 @@ impl MiteEq {
     fn set_mode(&mut self) {
         let mode = PhaseMode::from_index(self.params.mode.value().max(0) as usize);
         self.engine.set_mode(mode, self.params.lp_res.value().max(0) as usize);
+        self.engine.set_spectral_live(self.params.spectral_live.value());
     }
 }
 

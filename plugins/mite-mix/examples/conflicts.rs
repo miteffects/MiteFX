@@ -5,7 +5,7 @@
 //! Every dial both ways: what it does to each part of the sound; then every pair, for how much of
 //! what a dial does is left with the other one turned up or down.
 
-use mite_mix::macros::{self, Base, Levels, COUNT, SNARE};
+use mite_mix::macros::{self, Levels, COUNT, SNARE};
 use mite_mix::measure::{hits, lined_up, through_bus};
 use mite_plugin::session::Handle;
 use mite_session::Part;
@@ -75,13 +75,20 @@ fn tone(x: &Sound, hits: &[usize], hz: f32) -> f32 {
 
 fn hear(x: &Sound, hits: &[usize], now: &Levels, rings: &[f32]) -> [f32; 12] {
     let get = |e: &str, n: &str| now.iter().find(|(h, _)| matches!(h, Handle::Param { effect, name, .. } if *effect == e && *name == n)).map(|h| *h.1);
-    let y = through_bus(x, get);
+    listen(&through_bus(x, get), hits, rings)
+}
+
+fn listen(y: &Sound, hits: &[usize], rings: &[f32]) -> [f32; 12] {
     let all = (0.0, 200.0);
     let (loud, peak) = (y.loudness(), 20.0 * y.sides[0].iter().fold(0.0f32, |m, v| m.max(v.abs())).log10());
-    let b = |lo, hi| band(&y, hits, lo, hi, all) - loud;
-    let ring = rings.iter().map(|r| tone(&y, hits, *r)).sum::<f32>().log10() * 10.0 - loud;
-    let (front, body, tail) = (band(&y, hits, 30.0, 20_000.0, (0.0, 8.0)), band(&y, hits, 30.0, 20_000.0, (15.0, 60.0)), band(&y, hits, 30.0, 20_000.0, (100.0, 250.0)));
+    let b = |lo, hi| band(y, hits, lo, hi, all) - loud;
+    let ring = rings.iter().map(|r| tone(y, hits, *r)).sum::<f32>().log10() * 10.0 - loud;
+    let (front, body, tail) = (band(y, hits, 30.0, 20_000.0, (0.0, 8.0)), band(y, hits, 30.0, 20_000.0, (15.0, 60.0)), band(y, hits, 30.0, 20_000.0, (100.0, 250.0)));
     [b(130.0, 190.0), ring, b(400.0, 600.0), b(1000.0, 1700.0), b(3400.0, 5400.0), b(9000.0, 16_000.0), front - body, tail - body, peak - loud, 0.0, peak, loud]
+}
+
+fn hear_raw(x: &Sound, hits: &[usize], rings: &[f32]) -> [f32; 12] {
+    listen(x, hits, rings)
 }
 
 fn main() {
@@ -112,13 +119,17 @@ fn main() {
             start.insert(Handle::Param { track: "s".into(), effect: e.name, name }, *v);
         }
     }
-    let rings: Vec<f32> = [6, 8, 9, 10].iter().filter_map(|b| start.iter().find(|(h, v)| matches!(h, Handle::Param { name, .. } if *name == format!("Band {b} On")) && **v > 0.5).and_then(|_| start.iter().find(|(h, _)| matches!(h, Handle::Param { name, .. } if *name == format!("Band {b} Frequency"))))).map(|(_, v)| mite_plugin::log_value(10.0, 30_000.0, *v)).collect();
-    let mut base = Base::new();
-    bus.learn(&start, &mut base);
+    // The three notes that stand out most between 200 and 400 Hz.
+    let notes: Vec<(f32, f32)> = (195..=405).map(|hz| (hz as f32, 10.0 * tone(&mix(1.0), &hits, hz as f32).max(1e-12).log10())).collect();
+    let mut tops: Vec<(f32, f32)> = notes.windows(3).filter(|w| w[1].1 > w[0].1 && w[1].1 > w[2].1).map(|w| w[1]).collect();
+    tops.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let rings: Vec<f32> = tops.iter().take(3).map(|t| t.0).collect();
+    let base = bus.learn(&start);
+    let stand: [f64; COUNT] = std::array::from_fn(|i| bus.stands(i, &start).unwrap_or(0.0));
     let play = |turns: &[(usize, f64)]| {
         let mut now = start.clone();
-        for (i, by) in turns {
-            let m = bus.moved(*i, &now, 0.0, *by);
+        for (i, to) in turns {
+            let m = bus.moved(*i, &now, *to, &base);
             now.extend(m);
         }
         let g = now[&Handle::Fader("b".into())] as f32;
@@ -131,7 +142,15 @@ fn main() {
     println!("{} hits, rings {rings:?}", hits.len());
     println!("{:>10} {}", "", PARTS.map(|p| format!("{p:>6}")).join(" "));
     println!("{:>10} {}", "as built", zero.map(|v| format!("{v:>6.1}")).join(" "));
-    let far = |i: usize| (f64::from(SNARE[i].min).max(-12.0) * 0.67, f64::from(SNARE[i].max) * 0.67);
+    println!("{:>10} {}", "stands at", SNARE.iter().zip(stand).map(|(s, v)| format!("{} {v:.1}{}", s.name, s.unit)).collect::<Vec<_>>().join(", "));
+    // Nothing at 0: what comes out is what went in, but for the low cut.
+    let (none, at0) = play(&(0..COUNT).map(|i| (i, 0.0)).collect::<Vec<_>>());
+    let raw = hear_raw(&mix(1.0), &hits, &rings);
+    println!("{:>10} {}", "all at 0", (0..12).map(|p| format!("{:>+6.1}", none[p] - raw[p])).collect::<Vec<_>>().join(" "));
+    let (dry, out) = (mix(1.0), through_bus(&mix(1.0), |e, n| if n == "Band 1 On" { Some(0.0) } else { at0.iter().find(|(h, _)| matches!(h, Handle::Param { effect, name, .. } if *effect == e && *name == n)).map(|h| *h.1) }));
+    println!("{:>10} {:.2e}", "off by", dry.sides[0].iter().zip(&out.sides[0]).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max));
+    // A third of the dial either way from where it stands, as far as it goes.
+    let far = |i: usize| { let (min, max) = (f64::from(SNARE[i].min), f64::from(SNARE[i].max)); let by = if min < 0.0 { 6.0 } else { max / 4.0 }; ((stand[i] - by).max(min), (stand[i] + by).min(max)) };
     let turned: Vec<[[f32; 12]; 2]> = std::thread::scope(|s| {
         let work: Vec<_> = (0..COUNT).map(|i| { let play = &play; s.spawn(move || [play(&[(i, far(i).0)]).0, play(&[(i, far(i).1)]).0]) }).collect();
         work.into_iter().map(|w| w.join().expect("play")).collect()
@@ -142,7 +161,17 @@ fn main() {
         }
     }
     // What each is there for.
-    let own = [0, 3, 4, 5, 1, usize::MAX, 9, usize::MAX, usize::MAX];
+    // Ring, note by note.
+    let at = |to: f64| {
+        let now = play(&[(5, to)]).1;
+        through_bus(&mix(1.0), |e, n| now.iter().find(|(h, _)| matches!(h, Handle::Param { effect, name, .. } if *effect == e && *name == n)).map(|h| *h.1))
+    };
+    let (none, down, up) = (at(0.0), at(-12.0), at(12.0));
+    println!("\n{:>10} {}", "Ring at", (0..24).map(|k| format!("{:>5}", 190 + 10 * k)).collect::<Vec<_>>().join(" "));
+    for (name, y) in [("-12", &down), ("+12", &up)] {
+        println!("{name:>10} {}", (0..24).map(|k| 190.0 + 10.0 * k as f32).map(|hz| format!("{:>+5.1}", 10.0 * (tone(y, &hits, hz) / tone(&none, &hits, hz)).log10())).collect::<Vec<_>>().join(" "));
+    }
+    let own = [0, 2, 3, 4, 5, 1, usize::MAX, 9, usize::MAX, usize::MAX, usize::MAX];
     println!("\nwhat is left of each (row) with another (column) up / down, %");
     println!("{:>8} {}", "", SNARE.map(|s| format!("{:>11}", s.name)).join(" "));
     for i in (0..COUNT).filter(|&i| own[i] != usize::MAX) {

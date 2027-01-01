@@ -1,56 +1,68 @@
 //! A drum's macros: each moves a few real settings of the project together, from wherever they are.
-//! Where a macro stands is read from the first of them, so a hand on the EQ moves the macro too;
-//! its middle is what Build measured.
+//! Where a macro stands is read from the first of them, so a hand on the EQ moves the macro too.
+//! At 0 a macro does nothing at all: no boost, no cut, nothing sent. What Build measured is where
+//! it puts them, not what they call 0 (user, 2027-01-01).
 
 use std::collections::{BTreeMap, HashMap};
 
+use mite_comp_core::params as comp;
 use mite_core::{ParamDisplay, ParamScale, ParamSpec};
 use mite_eq_core::params as eq;
-use mite_comp_core::params as comp;
-use mite_sat_core::params as sat;
+use mite_plugin::log_position;
 use mite_plugin::session::Handle;
+use mite_sat_core::params as sat;
 use mite_session::{beside, Chain, Mic, Part, Track};
 
-pub const COUNT: usize = 9;
+use crate::measure::{EQ_NAMES as NAMES, RING_PLACE, RING_RANGE};
+
+pub const COUNT: usize = 11;
 
 const fn spec(id: &'static str, name: &'static str, min: f32, max: f32) -> ParamSpec {
     ParamSpec { id, name, unit: "dB", min, max, default: 0.0, scale: ParamScale::Linear, smoothing_ms: 0.0, decimals: 1, wheel_step: 0.5, wheel_step_fine: 0.1, display: ParamDisplay::Number }
 }
 
-/// The snare's, as dials: how far from what was measured, dB. Their ids are kept in the saved state.
+const fn share(id: &'static str, name: &'static str, max: f32) -> ParamSpec {
+    ParamSpec { unit: "%", decimals: 0, wheel_step: 5.0, wheel_step_fine: 1.0, ..spec(id, name, 0.0, max) }
+}
+
+/// The snare's, as dials. Their ids are kept in the saved state.
 pub const SNARE: [ParamSpec; COUNT] = [
-    spec("body", "Body", -9.0, 9.0),
-    spec("knock", "Crack", -9.0, 9.0),
-    spec("snap", "Snap", -9.0, 9.0),
-    spec("air", "Air", -9.0, 9.0),
-    spec("rings", "Ring", -12.0, 12.0),
+    spec("body", "Body", -12.0, 12.0),
+    spec("box", "Box", -12.0, 12.0),
+    spec("knock", "Crack", -12.0, 12.0),
+    spec("snap", "Snap", -12.0, 12.0),
+    spec("air", "Air", -12.0, 12.0),
+    spec("rings", "Ring", -18.0, 18.0),
     spec("bottom", "Wires", -24.0, 12.0),
-    spec("drive", "Drive", -12.0, 12.0),
-    spec("smash", "Smash", -12.0, 12.0),
-    spec("room", "Room", -12.0, 12.0),
+    spec("drive", "Drive", 0.0, 36.0),
+    share("punch", "Punch", 100.0),
+    share("smash", "Smash", 200.0),
+    share("room", "Room", 200.0),
 ];
 
 /// What each does, for the line of help.
 pub const SAYS: [&str; COUNT] = [
-    "its note up, the box down, a longer tail and a lower low cut",
-    "1.4 kHz where stick and shell meet, squeezed harder, less box",
+    "its note and a longer tail",
+    "the cardboard in the middle, and the tail with it",
+    "1.4 kHz where stick and shell meet, and the attack",
     "the stick around 4 kHz, a harder attack, and the compressor lets it through",
     "8 kHz and up, higher the more there is, and a brighter saturation",
-    "the notes this snare rings on, its tail, and how soon the compressor lets go",
-    "the bottom mic, its tail, and less of the box it brings",
-    "how hard the saturation is driven, at the same level and sparing the hits",
-    "more of it in DRUM FAT, squeezed harder, the attack kept",
-    "more of it in both reverbs, a longer tail, the attack kept in front",
+    "a spectral band finds what rings between 200 and 400 Hz and turns only that up or down",
+    "the bottom mic, and the tail of its wires",
+    "how hard the saturation is driven, sparing the hits",
+    "how hard it is compressed, with the hit left in front",
+    "how much goes to DRUM FAT, and the attack",
+    "how much goes to both reverbs, and the tail",
 ];
 
-/// A setting and how far it goes for each dB of the macro: normalized for a parameter, dB for a
-/// fader or a send.
+/// A setting and how far it goes for each dB (or %) of the macro: normalized for a parameter, dB
+/// for a fader, gain for a send.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Move {
     pub at: Handle,
-    per_db: f64,
-    /// The same under the middle.
-    below: f64,
+    per: f64,
+    /// Where it does nothing; `None`: it does nothing by itself (a time, a frequency).
+    still: Option<f64>,
 }
 
 /// The bus whose macros these are.
@@ -62,7 +74,6 @@ pub struct Bus {
     pub moves: [Vec<Move>; COUNT],
 }
 
-use crate::measure::EQ_NAMES as NAMES;
 /// Those that lead with a fader or a send.
 const LEADS_OUTSIDE: [&str; 3] = ["bottom", "smash", "room"];
 /// The bands of a built snare's EQ, by what they are there for (`measure::drum`).
@@ -71,7 +82,8 @@ const BOX: usize = 2;
 const SNAP: usize = 3;
 const TOP: usize = 4;
 const CRACK: usize = 6;
-const RINGS: [usize; 4] = [5, 7, 8, 9];
+/// The compressor's ratio with Punch all the way up.
+const HARDEST: f32 = 20.0;
 
 fn on_eq(id: &str, name: &'static str) -> Handle {
     Handle::Param { track: id.to_owned(), effect: "Mite EQ", name }
@@ -81,36 +93,32 @@ fn on_eq(id: &str, name: &'static str) -> Handle {
 pub fn snare(tracks: &[Track], ids: &[&str]) -> Option<Bus> {
     let track = tracks.iter().position(|t| t.is_folder && t.is.is_some_and(|g| g.part == Part::Snare) && t.effects.iter().any(|e| e.contains("Mite EQ")))?;
     let id = (*ids.get(track)?).to_owned();
-    let param = |effect, name, per_db| Move { at: Handle::Param { track: id.clone(), effect, name }, per_db, below: per_db };
-    let gain = |band: usize, much: f64| param("Mite EQ", NAMES[band][3], much / f64::from(eq::GAIN.max - eq::GAIN.min));
+    let param = |effect, name, per, still| Move { at: Handle::Param { track: id.clone(), effect, name }, per, still };
+    let of = |effect, spec: &ParamSpec, name, much: f64| param(effect, name, much / f64::from(spec.max - spec.min), Some(f64::from(spec.normalize(0.0))));
+    let gain = |band: usize| of("Mite EQ", &eq::GAIN, NAMES[band][3], 1.0);
     // (Mite Shape's ranges are ±18 dB.)
-    let shape = |name, much: f64| param("Mite Shape", name, much / 36.0);
-    let send = |to: Chain| beside(tracks, to).and_then(|t| ids.get(t)).map(|to| Move { at: Handle::Send(id.clone(), (*to).to_owned()), per_db: 1.0, below: 1.0 });
-    let bottom = (0..tracks.len()).filter(|&i| tracks[i].folder == Some(track) && tracks[i].is.is_some_and(|g| g.mic == Some(Mic::Bottom))).filter_map(|i| ids.get(i)).map(|i| Move { at: Handle::Fader((*i).to_owned()), per_db: 1.0, below: 1.0 });
-    let comp = |spec: &ParamSpec, name, much: f64| param("Mite Comp", name, much / f64::from(spec.max - spec.min));
-    let sat = |spec: &ParamSpec, name, much: f64| param("Mite Sat", name, much / f64::from(spec.max - spec.min));
-    let threshold = |much| comp(&comp::S_THRESH, "Stage 1 Threshold", much);
-    let makeup = |much| comp(&comp::MAKEUP, "Makeup", much);
-    let (attack, sustain) = (|much| shape("Band 1 Attack", much), |much| shape("Band 1 Sustain", much));
-    // What a dial adds in level is taken back before the compressor and the saturation: they would
-    // answer it, and the dial would change what Drive and Crack are for.
-    let level = |much| param("Mite EQ", eq::OUT_GAIN.name, much / f64::from(eq::OUT_GAIN.max - eq::OUT_GAIN.min));
+    let attack = |much: f64| param("Mite Shape", "Band 1 Attack", much / 36.0, Some(0.5));
+    let sustain = |much: f64| param("Mite Shape", "Band 1 Sustain", much / 36.0, Some(0.5));
+    let send = |to: Chain| beside(tracks, to).and_then(|t| ids.get(t)).map(|to| Move { at: Handle::Send(id.clone(), (*to).to_owned()), per: 0.01, still: Some(0.0) });
+    let bottom = (0..tracks.len()).filter(|&i| tracks[i].folder == Some(track) && tracks[i].is.is_some_and(|g| g.mic == Some(Mic::Bottom))).filter_map(|i| ids.get(i)).map(|i| Move { at: Handle::Fader((*i).to_owned()), per: 1.0, still: Some(0.0) });
+    let free = |effect, name, per| param(effect, name, per, None);
+    let ratio = param("Mite Comp", "Stage 1 Ratio", 0.01 * log_position(comp::S_RATIO.min, comp::S_RATIO.max, HARDEST), Some(0.0));
     // Each does several things that belong together. What leads one is never moved by another: its
     // dial would turn by itself. And what two of them move goes the same way for both, or they
-    // would undo each other. (Times and frequencies go by their place on their own dial: 0.01 is
-    // about 9 %.) Measured with `examples/conflicts.rs`.
+    // would undo each other. (Times and frequencies go by their place on their own dial. The level
+    // is left to each effect's auto gain.) Measured with `examples/conflicts.rs`.
     let moves = [
-        vec![gain(NOTE, 1.0), sustain(0.25), gain(BOX, -0.15), param("Mite EQ", NAMES[0][2], -0.005), level(-0.3)],
-        vec![gain(CRACK, 1.0), threshold(-0.4), makeup(0.2), gain(BOX, -0.15), level(-0.1)],
-        vec![gain(SNAP, 1.0), attack(0.35), param("Mite Comp", "Stage 1 Attack", 0.01), level(-0.2)],
-        vec![gain(TOP, 1.0), param("Mite EQ", NAMES[TOP][2], 0.003), sat(&sat::B_TONE, "Band 1 Tone", 0.2)],
-        RINGS.map(|b| gain(b, 1.0)).into_iter().chain([sustain(0.1), param("Mite Comp", "Stage 1 Release", -0.01), level(-0.1)]).collect(),
-        bottom.chain([sustain(0.08), gain(BOX, -0.1), level(-0.2)]).collect(),
-        // (Driven harder it gets louder, driven less it does not get quieter. The hits are spared,
-        // or it would take what Snap gives.)
-        vec![sat(&sat::B_DRIVE, "Band 1 Drive", 1.0), Move { below: 0.0, ..sat(&sat::B_OUT, "Band 1 Output", -0.2) }, sat(&sat::B_PUNCH, "Band 1 Punch", -0.5)],
-        send(Chain::Fat).into_iter().chain([threshold(-0.2), makeup(0.1), attack(0.1)]).collect(),
-        send(Chain::Short).into_iter().chain(send(Chain::Long).map(|m| Move { per_db: 0.7, below: 0.7, ..m })).chain([sustain(0.08), attack(0.1)]).collect(),
+        vec![gain(NOTE), sustain(0.25)],
+        vec![gain(BOX), sustain(0.1)],
+        vec![gain(CRACK), attack(0.1), free("Mite Comp", "Stage 1 Threshold", -0.3 / 60.0)],
+        vec![gain(SNAP), attack(0.35), free("Mite Comp", "Stage 1 Attack", 0.01)],
+        vec![gain(TOP), free("Mite EQ", NAMES[TOP][2], 0.003), of("Mite Sat", &sat::B_TONE, "Band 1 Tone", 0.2)],
+        vec![of("Mite EQ", &eq::RANGE, RING_RANGE, 1.0), free("Mite Comp", "Stage 1 Release", -0.006)],
+        bottom.chain([sustain(0.08)]).collect(),
+        vec![of("Mite Sat", &sat::B_DRIVE, "Band 1 Drive", 1.0), of("Mite Sat", &sat::B_PUNCH, "Band 1 Punch", -0.5)],
+        vec![ratio, attack(0.02), free("Mite Comp", "Stage 1 Attack", 0.001)],
+        send(Chain::Fat).into_iter().chain([attack(0.01), free("Mite Comp", "Stage 1 Threshold", -0.01 / 60.0)]).collect(),
+        send(Chain::Short).into_iter().chain(send(Chain::Long)).chain([sustain(0.01)]).collect(),
     ];
     Some(Bus { track, id, moves })
 }
@@ -123,8 +131,8 @@ const TOP_DB: f64 = 12.0;
 /// A setting's value the way a macro moves it.
 fn even(at: &Handle, v: f64) -> f64 {
     match at {
-        Handle::Param { .. } => v,
-        _ => (20.0 * v.abs().max(1e-9).log10()).max(FLOOR_DB),
+        Handle::Fader(_) => (20.0 * v.abs().max(1e-9).log10()).max(FLOOR_DB),
+        _ => v,
     }
 }
 
@@ -132,74 +140,95 @@ fn even(at: &Handle, v: f64) -> f64 {
 fn real(at: &Handle, v: f64) -> f64 {
     match at {
         Handle::Param { .. } => v.clamp(0.0, 1.0),
-        _ if v <= FLOOR_DB => 0.0,
-        _ => 10f64.powf(v / 20.0),
+        Handle::Send(..) => v.max(0.0),
+        Handle::Fader(_) if v <= FLOOR_DB => 0.0,
+        Handle::Fader(_) => 10f64.powf(v / 20.0),
     }
 }
 
 /// What the settings are, by where they are.
 pub type Levels = HashMap<Handle, f64>;
-/// What Build set each macro's first setting to (as [`even`] has it), by macro.
+/// What Build did: where it put a macro (by its id), and how much of a setting that goes with it
+/// came along (by both names). From there back to 0 the setting goes back to nothing with it.
 pub type Base = BTreeMap<String, f64>;
+
+/// A macro this near 0 takes nothing with it.
+const LEAST: f64 = 0.25;
+
+fn together(i: usize, at: &Handle) -> Option<String> {
+    match at {
+        Handle::Param { effect, name, .. } => Some(format!("{}/{effect} {name}", SNARE[i].id)),
+        _ => None,
+    }
+}
 
 impl Bus {
     /// Everything the window wants to know.
     pub fn handles(&self) -> Vec<Handle> {
-        self.moves.iter().flatten().map(|m| m.at.clone()).chain(NAMES.iter().map(|n| on_eq(&self.id, n[0]))).collect()
+        self.moves.iter().flatten().map(|m| m.at.clone()).chain(NAMES.iter().map(|n| on_eq(&self.id, n[0]))).chain([on_eq(&self.id, "Band 6 Spectral")]).collect()
     }
 
-    /// Where macro `i`'s first setting is; `None` where there is nothing to move (no such send, or
+    fn off(&self, at: &Handle, now: &Levels) -> bool {
+        let Handle::Param { effect: "Mite EQ", name, .. } = at else { return false };
+        let is_off = |switch| now.get(&on_eq(&self.id, switch)).is_none_or(|v| *v < 0.5);
+        if *name == RING_RANGE { is_off(NAMES[RING_PLACE][0]) || is_off("Band 6 Spectral") } else { NAMES.iter().any(|n| *name == n[3] && is_off(n[0])) }
+    }
+
+    /// Where macro `i` stands on its dial; `None` where there is nothing to move (no such send, or
     /// the band is off: then it would turn without a sound).
-    fn lead(&self, i: usize, now: &Levels) -> Option<f64> {
+    pub fn stands(&self, i: usize, now: &Levels) -> Option<f64> {
         let m = self.moves[i].first()?;
         // (No bottom mic, no such send: what goes along does not go alone.)
-        if LEADS_OUTSIDE.contains(&SNARE[i].id) != !matches!(m.at, Handle::Param { .. }) {
+        if LEADS_OUTSIDE.contains(&SNARE[i].id) == matches!(m.at, Handle::Param { .. }) || self.off(&m.at, now) {
             return None;
         }
-        let band = NAMES.iter().find(|n| matches!(&m.at, Handle::Param { effect: "Mite EQ", name, .. } if *name == n[3]));
-        if band.is_some_and(|n| now.get(&on_eq(&self.id, n[0])).is_none_or(|v| *v < 0.5)) {
-            return None;
+        Some((even(&m.at, *now.get(&m.at)?) - m.still.unwrap_or(0.0)) / m.per)
+    }
+
+    /// Takes what the settings are now for what Build did.
+    pub fn learn(&self, now: &Levels) -> Base {
+        let stands: [f64; COUNT] = std::array::from_fn(|i| self.stands(i, now).unwrap_or(0.0));
+        let mut base: Base = SNARE.iter().zip(stands).map(|(s, v)| (s.id.to_owned(), v)).collect();
+        let along = |i: usize, at: &Handle| self.moves[i].iter().skip(1).find(|m| m.at == *at);
+        for at in self.moves.iter().flat_map(|m| m.iter().skip(1)).filter(|m| m.still.is_some()).map(|m| &m.at) {
+            // (The first that stands somewhere takes what the others do not account for.)
+            let Some(owner) = (0..COUNT).find(|&i| along(i, at).is_some() && stands[i].abs() >= LEAST) else { continue };
+            let (Some(key), Some(v), Some(still)) = (together(owner, at), now.get(at), along(owner, at).and_then(|m| m.still)) else { continue };
+            let others: f64 = (0..COUNT).filter(|&i| i != owner).filter_map(|i| along(i, at).map(|m| m.per * stands[i])).sum();
+            base.insert(key, even(at, *v) - still - others);
         }
-        now.get(&m.at).map(|v| even(&m.at, *v))
+        base
     }
 
-    /// Whether macro `id` leads with a fader or a send: those outlive the effects.
-    pub fn leads_outside(id: &str) -> bool {
-        LEADS_OUTSIDE.contains(&id)
-    }
-
-    /// Takes what the settings are now for what was built, where that is not known.
-    pub fn learn(&self, now: &Levels, base: &mut Base) -> bool {
-        let before = base.len();
-        for (i, s) in SNARE.iter().enumerate() {
-            if let Some(v) = self.lead(i, now) {
-                base.entry(s.id.to_owned()).or_insert(v);
-            }
-        }
-        base.len() != before
-    }
-
-    /// Where macro `i` stands, dB from what was built.
-    pub fn stands(&self, i: usize, now: &Levels, base: &Base) -> Option<f64> {
-        Some((self.lead(i, now)? - base.get(SNARE[i].id)?) / self.moves[i].first()?.per_db)
-    }
-
-    /// Macro `i` from where it stood at `start`, `at` on its dial, to `by` dB further.
-    pub fn moved(&self, i: usize, start: &Levels, at: f64, by: f64) -> Vec<(Handle, f64)> {
+    /// Macro `i` from where it stood at `start` to `to` on its dial.
+    pub fn moved(&self, i: usize, start: &Levels, to: f64, base: &Base) -> Vec<(Handle, f64)> {
+        let Some(from) = self.stands(i, start) else { return Vec::new() };
         // (None of them goes on where the first one cannot.)
-        let by = match self.moves[i].first() {
-            Some(m) if matches!(m.at, Handle::Param { .. }) => start.get(&m.at).map_or(by, |v| ((v + by * m.per_db).clamp(0.0, 1.0) - v) / m.per_db),
-            _ => by,
+        let to = match self.moves[i].first() {
+            Some(Move { at: Handle::Param { .. }, per, still: Some(still) }) => ((still + to * per).clamp(0.0, 1.0) - still) / per,
+            _ => to,
         };
-        // (A band that is off stays as it is.)
-        let off = |m: &Move| NAMES.iter().any(|n| matches!(&m.at, Handle::Param { effect: "Mite EQ", name, .. } if *name == n[3]) && start.get(&on_eq(&self.id, n[0])).is_some_and(|v| *v < 0.5));
-        self.moves[i].iter().filter(|m| !off(m)).filter_map(|m| {
-            let from = even(&m.at, *start.get(&m.at)?);
-            // (What was over the top before stays where it was.)
-            let way = |x: f64| x * if x < 0.0 { m.below } else { m.per_db };
-            let to = from + way(at + by) - way(at);
-            let to = if matches!(m.at, Handle::Param { .. }) { to } else { to.min(TOP_DB.max(from)) };
-            Some((m.at.clone(), if by == 0.0 { *start.get(&m.at)? } else { real(&m.at, to) }))
+        self.moves[i].iter().enumerate().filter(|(k, m)| *k == 0 || !self.off(&m.at, start)).filter_map(|(k, m)| {
+            let was = *start.get(&m.at)?;
+            if from == to {
+                return Some((m.at.clone(), was));
+            }
+            let lead = k == 0 || !matches!(m.at, Handle::Param { .. });
+            if let (true, Some(still)) = (lead, m.still) {
+                // (A fader that was over the top before stays where it was.)
+                let v = still + to * m.per;
+                let now = even(&m.at, was);
+                // The second send, the second bottom mic: as far from the first as it was.
+                let v = if k == 0 || to == 0.0 || from == 0.0 { v } else if matches!(m.at, Handle::Send(..)) { now * to / from } else { now + (to - from) * m.per };
+                let v = if matches!(m.at, Handle::Fader(_)) { v.min(TOP_DB.max(now)) } else { v };
+                return Some((m.at.clone(), real(&m.at, v)));
+            }
+            let (built, came) = (base.get(SNARE[i].id), together(i, &m.at).and_then(|k| base.get(&k)));
+            let way = |x: f64| match (built, came) {
+                (Some(&b), Some(&c)) if m.still.is_some() && b.abs() >= LEAST && x * b > 0.0 => if x.abs() <= b.abs() { c * x / b } else { c + m.per * (x - b) },
+                _ => m.per * x,
+            };
+            Some((m.at.clone(), real(&m.at, even(&m.at, was) + way(to) - way(from))))
         }).collect()
     }
 }
@@ -215,57 +244,94 @@ pub struct Board {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_macro_goes_from_where_things_are_and_comes_back_exactly() {
-        let tracks: Vec<Track> = [("SNARE", None, true, false), ("SN Top", Some(0), false, false), ("SN Bot", Some(0), false, false), ("DRUM FAT", None, false, true)]
+    fn bus(with: &[(&str, bool)]) -> (Bus, Levels) {
+        let tracks: Vec<Track> = [("SNARE", None, true, false), ("SN Top", Some(0), false, false), ("SN Bot", Some(0), false, false)]
             .into_iter()
+            .chain(with.iter().map(|(n, _)| (*n, None, false, true)))
             .map(|(n, folder, is_folder, is_return)| Track { name: n.into(), folder, is_folder, is_return, is: mite_session::recognise(n, &[]), has_kit: false, effects: if is_folder { vec!["VST3: Mite EQ (MiteFX)".into()] } else { Vec::new() } })
             .collect();
-        let bus = snare(&tracks, &["s", "t", "b", "f"]).expect("a snare");
-        let mut now: Levels = bus.handles().into_iter().map(|h| (h, 0.5)).collect();
+        let bus = snare(&tracks, &["s", "t", "b", "f", "h", "l"][..tracks.len()]).expect("a snare");
+        let mut now: Levels = bus.handles().into_iter().map(|h| { let v = if matches!(h, Handle::Send(..)) { 0.7 } else if matches!(h, Handle::Fader(_)) { 1.0 } else { 0.5 }; (h, v) }).collect();
         NAMES.iter().for_each(|n| { now.insert(on_eq("s", n[0]), 1.0); });
-        let mut base = Base::new();
-        assert!(bus.learn(&now, &mut base) && !bus.learn(&now, &mut base));
-        assert_eq!((bus.stands(0, &now, &base), bus.stands(8, &now, &base)), (Some(0.0), None), "no reverb, no Room");
-        // No dial turns another: what leads one is in no other, and each does more than one thing.
+        now.insert(on_eq("s", "Band 6 Spectral"), 1.0);
+        (bus, now)
+    }
+
+    fn built() -> (Bus, Levels, Base) {
+        let (bus, mut now) = bus(&[("DRUM FAT", true), ("DRUM SHORT", true), ("DRUM LONG", true)]);
+        let mut set = |effect, name, v: f64| { now.insert(Handle::Param { track: "s".into(), effect, name }, v); };
+        set("Mite EQ", NAMES[NOTE][3], 0.5 + 2.5 / 60.0);
+        set("Mite EQ", NAMES[BOX][3], 0.5 - 5.0 / 60.0);
+        set("Mite EQ", NAMES[SNAP][3], 0.5 + 4.0 / 60.0);
+        set("Mite Shape", "Band 1 Attack", 0.5 + 6.0 / 36.0);
+        set("Mite Shape", "Band 1 Sustain", 0.5 + 1.5 / 36.0);
+        set("Mite Sat", "Band 1 Drive", 0.3);
+        let base = bus.learn(&now);
+        (bus, now, base)
+    }
+
+    /// However Build left it and in whatever order: with every macro at 0 nothing is done.
+    #[test]
+    fn at_0_nothing_is_done() {
+        let (bus, now, base) = built();
+        for order in [(0..COUNT).collect::<Vec<_>>(), (0..COUNT).rev().collect()] {
+            let mut now = now.clone();
+            for i in order {
+                let m = bus.moved(i, &now, 0.0, &base);
+                now.extend(m);
+            }
+            for m in bus.moves.iter().flatten() {
+                if let Some(still) = m.still {
+                    assert!((even(&m.at, now[&m.at]) - still).abs() < 1e-9, "{:?}: {} not {still}", m.at, now[&m.at]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_macro_goes_from_where_things_are_and_comes_back_exactly() {
+        let (bus, now, base) = built();
+        for i in 0..COUNT {
+            let from = bus.stands(i, &now).expect("there");
+            assert!(bus.moved(i, &now, from, &base).iter().all(|(h, v)| now[h] == *v));
+            for to in [f64::from(SNARE[i].max) * 0.5, 0.0, f64::from(SNARE[i].min) * 0.5] {
+                let mut there = now.clone();
+                there.extend(bus.moved(i, &now, to, &base));
+                assert!((bus.stands(i, &there).expect("there") - to).abs() < 1e-6, "{}", SNARE[i].name);
+                // (Two sends both closed have forgotten how they stood to each other, if they did not stand alike.)
+                let back = bus.moved(i, &there, from, &base);
+                assert!(back.iter().all(|(h, v)| (now[h] - v).abs() < 1e-9), "{} by {to}", SNARE[i].name);
+            }
+        }
+    }
+
+    #[test]
+    fn no_macro_works_against_another() {
+        let (bus, mut now, base) = built();
         for (i, m) in bus.moves.iter().enumerate() {
             assert!(m.len() > 1, "{}", SNARE[i].name);
-            for (k, other) in bus.moves.iter().enumerate().filter(|(k, _)| *k != i && *k != 8) {
+            for (k, other) in bus.moves.iter().enumerate().filter(|(k, _)| *k != i) {
                 assert!(m.iter().all(|m| m.at != other[0].at), "{} turns {}", SNARE[i].name, SNARE[k].name);
             }
         }
-        // Nor does one undo another: what two of them move goes the same way for both, and with all
-        // of them at their ends nothing goes further than it can.
         let all: Vec<&Move> = bus.moves.iter().flatten().collect();
         for m in &all {
-            assert!(all.iter().filter(|o| o.at == m.at).all(|o| o.per_db * m.per_db > 0.0), "{:?}", m.at);
-            assert!(m.below == 0.0 || m.below * m.per_db > 0.0);
+            assert!(all.iter().filter(|o| o.at == m.at).all(|o| o.per * m.per > 0.0 && o.still == m.still), "{:?}", m.at);
         }
-        // Drive, over the middle and back in two turns: as it was.
-        let up: Levels = bus.moved(6, &now, -4.0, 9.0).into_iter().collect();
-        let back = bus.moved(6, &up, 5.0, -9.0);
-        assert!(back.len() == 3 && back.iter().all(|(h, v)| (now[h] - v).abs() < 1e-9));
-        // Wires is the bottom mic first of all.
-        let wires = bus.moved(5, &now, 0.0, -6.0);
-        assert!(wires[0].0 == Handle::Fader("b".into()) && (20.0 * (wires[0].1 / 0.5).log10() + 6.0).abs() < 1e-9);
-        // By hand: the macro says so, and goes on from there; what goes along does.
-        now.insert(on_eq("s", NAMES[SNAP][3]), 0.55);
-        assert!((bus.stands(2, &now, &base).expect("there") - 3.0).abs() < 1e-6);
-        let snap = bus.moved(2, &now, 0.0, -3.0);
-        assert!((snap[0].1 - 0.5).abs() < 1e-9 && (snap[1].1 - 0.5 + 1.05 / 36.0).abs() < 1e-9);
-        assert!(bus.moved(2, &now, 0.0, 0.0).iter().all(|(h, v)| now[h] == *v));
         // At the end of the first one, the others stop too.
-        now.insert(on_eq("s", NAMES[SNAP][3]), 0.05);
-        assert!((bus.moved(2, &now, 0.0, -9.0)[1].1 - (0.5 - 1.05 / 36.0)).abs() < 1e-9);
-        // A band that is off moves nothing.
+        let far = bus.moved(7, &now, 100.0, &base);
+        assert!(far[0].1 == 1.0 && far[1].1 > 0.0);
+        // A band that is off moves nothing, and neither does one that is not spectral.
         now.insert(on_eq("s", NAMES[CRACK][0]), 0.0);
-        assert_eq!(bus.stands(1, &now, &base), None);
-        // A closed send opens, and none goes past what it can be.
-        let fat = Handle::Send("s".into(), "f".into());
-        now.insert(fat.clone(), 0.0);
-        assert!(bus.moved(7, &now, 0.0, 12.0)[0].1 < 1e-3);
-        now.insert(fat, 3.0);
-        assert!((bus.moved(7, &now, 0.0, 12.0)[0].1 - 10f64.powf(0.6)).abs() < 1e-9);
+        now.insert(on_eq("s", "Band 6 Spectral"), 0.0);
+        assert_eq!((bus.stands(2, &now), bus.stands(5, &now)), (None, None));
+        assert!(bus.moved(2, &now, 3.0, &base).is_empty());
+    }
+
+    #[test]
+    fn without_reverbs_there_is_no_room() {
+        let (bus, now) = bus(&[("DRUM FAT", true)]);
+        assert_eq!((bus.stands(10, &now), bus.stands(9, &now).map(f64::round)), (None, Some(70.0)));
     }
 
     /// A name that is not there would be passed over in silence.
@@ -277,8 +343,7 @@ mod tests {
             p.param_map().iter().map(|(_, p, _)| unsafe { p.name() }.to_owned()).collect()
         };
         let (c, e, t) = (names(&comp::CompParams::default()), names(&eq::EqParams::default()), names(&sat::SatParams::default()));
-        let tracks = [Track { name: "SNARE".into(), folder: None, is_folder: true, is_return: false, is: mite_session::recognise("SNARE", &[]), has_kit: false, effects: vec!["Mite EQ".into()] }];
-        for h in snare(&tracks, &["s"]).expect("a snare").handles() {
+        for h in bus(&[]).0.handles() {
             let Handle::Param { effect, name, .. } = h else { continue };
             let there = match effect { "Mite Comp" => &c, "Mite EQ" => &e, "Mite Sat" => &t, _ => continue };
             assert!(there.iter().any(|n| n == name), "{effect} has no {name}");

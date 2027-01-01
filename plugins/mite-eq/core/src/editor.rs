@@ -27,7 +27,7 @@ use mite_ui::{Align, DrawCx, Key, MouseButton, ParamHost, RecordingHost, TextSty
 use crate::dsp::{PhaseMode, LP_RESOLUTIONS};
 use crate::params::{
     band_id, ATTACK, ATTACK_DIAL, AUTO_GAIN, BANDS, BYPASS, DELTA, DETECT_NAMES, DMODE, DSRC, DYN, FREQ, GAIN, LP_RES, MIX, MODE, ON, OUT_GAIN, OUT_PAN, Q, RANGE, RATIO, RELEASE,
-    RELEASE_DIAL, RTHRESH, SLOPE, SOLO, SPECTRAL, SREL, SSMOOTH, STEREO, SUSTAIN, THRESH, TRANSIENT, TRANSITION, TTIME, TYPE,
+    RELEASE_DIAL, RTHRESH, SLOPE, SOLO, SPECTRAL, SPECTRAL_LIVE, SREL, SSMOOTH, STEREO, SUSTAIN, THRESH, TRANSIENT, TRANSITION, TTIME, TYPE,
 };
 use crate::params::snapshot_ids;
 use crate::presets::{preset_ids, FACTORY, PLUGIN};
@@ -64,7 +64,8 @@ pub fn memory_host() -> mite_ui::MemoryParamHost {
         .with(MIX)
         .with(boolean(&AUTO_GAIN))
         .with(boolean(&DELTA))
-        .with(boolean(&BYPASS));
+        .with(boolean(&BYPASS))
+        .with(boolean(&SPECTRAL_LIVE));
     for b in 0..BANDS {
         let id = |param: &str| leak(String::from(band_id(b, param)));
         host = host
@@ -786,6 +787,8 @@ struct PanelHits {
     remove_dynamics: Option<Rect>,
     /// The spectral compressor's fixed/relative threshold toggle.
     relative: Option<Rect>,
+    /// Spectral bands without delay (all of them at once).
+    live: Option<Rect>,
     /// The compressor's source dropdown.
     source: Option<Rect>,
     /// Listen to the band alone (not for a tilt, which reaches everything).
@@ -810,6 +813,8 @@ enum Hot {
     RemoveDynamics,
     /// The spectral compressor's fixed/relative threshold toggle.
     Relative,
+    /// Spectral bands with or without delay.
+    Live,
 }
 
 pub struct EqView {
@@ -1752,6 +1757,7 @@ impl EqView {
             Hot::Relative if s.dynamics.relative => {
                 Help::default().text("Threshold follows the surroundings: catches what sticks out, however loud — click for a fixed level")
             }
+            Hot::Live => Help::default().text("No delay: what sticks out is found while the sound rings out, then turned from the next hit on — click to switch, for every spectral band"),
             Hot::Relative => Help::default().text("Fixed threshold level — click to follow the surroundings instead (catches what sticks out, however loud)"),
             Hot::Scope => words().text(" · threshold ").slot(THRESH.format(s.dynamics.threshold_db as f32), "−80.0 dB").text(" — drag"),
             Hot::Split => band().text("transient time ").slot(TTIME.format(s.dynamics.transient_ms as f32), "200 ms").text(" — drag; double-click resets"),
@@ -2119,6 +2125,9 @@ impl EqView {
             }
             if h.relative.is_some_and(|r| r.contains(p)) {
                 return Some(Hot::Relative);
+            }
+            if h.live.is_some_and(|r| r.contains(p)) {
+                return Some(Hot::Live);
             }
             return None;
         }
@@ -2959,7 +2968,7 @@ impl EqView {
             r
         });
 
-        let (scope, modes, remove_dynamics, relative, source) = if let Some(top) = dyn_top {
+        let (scope, modes, remove_dynamics, relative, live, source) = if let Some(top) = dyn_top {
             cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, theme.line, None, &Line::new((origin.x + 14.0, divider), (origin.x + PANEL_W - 14.0, divider)));
             let scope = Rect::new(origin.x + 14.0, top + 8.0, origin.x + 14.0 + SCOPE_W, top + 8.0 + SCOPE_H);
             self.draw_scope(cx, scope, b, &s, color);
@@ -3016,6 +3025,21 @@ impl EqView {
                 cx.scene.stroke(&stroke, Affine::IDENTITY, ink, None, &line);
                 r
             });
+            // Without delay (lit): a bolt.
+            let live = s.is_spectral().then(|| {
+                let r = Rect::new(remove.x0 - 35.0, remove.y0, remove.x1 - 35.0, remove.y1);
+                let on = Self::plain(cx.host, SPECTRAL_LIVE.id) >= 0.5;
+                let ink = icon_button(cx.scene, theme, r, theme.panel_control, self.hot == Some(Hot::Live), on, color);
+                let k = r.center();
+                let mut bolt = BezPath::new();
+                bolt.move_to((k.x + 1.5, k.y - 7.0));
+                bolt.line_to((k.x - 4.0, k.y + 1.0));
+                bolt.line_to((k.x + 4.0, k.y - 1.0));
+                bolt.line_to((k.x - 1.5, k.y + 7.0));
+                let stroke = Stroke::new(1.4).with_caps(mite_ui::kurbo::Cap::Round).with_join(mite_ui::kurbo::Join::Round);
+                cx.scene.stroke(&stroke, Affine::IDENTITY, ink, None, &bolt);
+                r
+            });
             // Plain compressor: what the detector listens to, right of the dials.
             let plain = s.dynamics.mode == DynamicsMode::Compressor && !s.is_spectral();
             let source = plain.then(|| {
@@ -3035,9 +3059,9 @@ impl EqView {
                 cx.scene.stroke(&round, Affine::IDENTITY, theme.text_mid, None, &chevron);
                 r
             });
-            (Some(scope), Some(modes), Some(remove), relative, source)
+            (Some(scope), Some(modes), Some(remove), relative, live, source)
         } else {
-            (None, None, None, None, None)
+            (None, None, None, None, None, None)
         };
 
         // Right: close, and the bin under it.
@@ -3051,7 +3075,7 @@ impl EqView {
         if let Some(c) = ring {
             self.draw_ring(cx, c, b, &s, color);
         }
-        self.panel_hits = Some(PanelHits { panel: rect, kind, slope, stereo, ring, scope, modes, remove_dynamics, relative, source, solo, remove, close });
+        self.panel_hits = Some(PanelHits { panel: rect, kind, slope, stereo, ring, scope, modes, remove_dynamics, relative, live, source, solo, remove, close });
     }
 
     /// The open dropdown, drawn over everything.
@@ -3949,6 +3973,7 @@ impl EqView {
                             self.begin_drag(host, b, DragMode::Range, pos, from);
                         }
                         Hot::RemoveDynamics => self.remove_dynamics(host, b),
+                        Hot::Live => Self::set(host, SPECTRAL_LIVE.id, if Self::plain(host, SPECTRAL_LIVE.id) >= 0.5 { 0.0 } else { 1.0 }),
                         Hot::Relative => {
                             Self::set(host, &self.ids[b].srel, if s.dynamics.relative { 0.0 } else { 1.0 });
                             self.panel_knobs.clear();
@@ -4082,7 +4107,7 @@ impl EqView {
                     match hot {
                         Hot::Ring | Hot::Grip(_) => self.remove_dynamics(host, b),
                         Hot::Split => Self::set(host, &self.ids[b].ttime, TTIME.default),
-                        Hot::Scope | Hot::Mode(_) | Hot::RemoveDynamics | Hot::Relative => {}
+                        Hot::Scope | Hot::Mode(_) | Hot::RemoveDynamics | Hot::Relative | Hot::Live => {}
                     }
                     return true;
                 }

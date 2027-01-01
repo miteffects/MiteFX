@@ -122,18 +122,23 @@ struct Map {
     weights: Vec<(usize, f32)>,
 }
 
-/// The maps in use, by FFT size and sample rate (its bits).
-static MAPS: Mutex<Vec<(usize, u64, Weak<Map>)>> = Mutex::new(Vec::new());
+/// The maps in use, by FFT size, sample rate and smoothing (their bits).
+static MAPS: Mutex<Vec<(usize, u64, u64, Weak<Map>)>> = Mutex::new(Vec::new());
 
 impl LogSpectrum {
     /// For `size`-point FFTs at `sample_rate`.
     pub fn new(size: usize, sample_rate: f64) -> Self {
+        Self::smoothed(size, sample_rate, SPECTRUM_SMOOTH_OCT)
+    }
+
+    /// Smoothed over `oct` octaves instead of as the analyzer shows it.
+    pub fn smoothed(size: usize, sample_rate: f64, oct: f64) -> Self {
         let mut maps = MAPS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        maps.retain(|m| m.2.strong_count() > 0);
-        let key = (size, sample_rate.to_bits());
-        let map = maps.iter().find(|m| (m.0, m.1) == key).and_then(|m| m.2.upgrade()).unwrap_or_else(|| {
-            let map = Arc::new(Map::new(size, sample_rate));
-            maps.push((key.0, key.1, Arc::downgrade(&map)));
+        maps.retain(|m| m.3.strong_count() > 0);
+        let key = (size, sample_rate.to_bits(), oct.to_bits());
+        let map = maps.iter().find(|m| (m.0, m.1, m.2) == key).and_then(|m| m.3.upgrade()).unwrap_or_else(|| {
+            let map = Arc::new(Map::new(size, sample_rate, oct));
+            maps.push((key.0, key.1, key.2, Arc::downgrade(&map)));
             map
         });
         Self { map, sample_rate }
@@ -168,11 +173,11 @@ impl LogSpectrum {
 }
 
 impl Map {
-    fn new(size: usize, sample_rate: f64) -> Self {
+    fn new(size: usize, sample_rate: f64, oct: f64) -> Self {
         let bins = size / 2 + 1;
         let last = bins - 1;
         let size = size as f64;
-        let half = 0.5 * SPECTRUM_SMOOTH_OCT;
+        let half = 0.5 * oct;
         let mut weights = Vec::new();
         let points = (0..SPECTRUM_POINTS)
             .map(|i| {

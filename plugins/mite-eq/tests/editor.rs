@@ -165,6 +165,16 @@ fn the_middle_mode_button_makes_the_compressor_spectral() {
     assert_eq!(plain(&host, SPECTRAL.id), 1.0);
     assert_eq!(plain(&host, DMODE.id), 0.0);
     draw(&mut view, &host);
+    // The bolt beside the threshold's kind: spectral bands without delay, and back.
+    let live = |host: &MemoryParamHost| host.plain("spectral_live", host.normalized("spectral_live"));
+    // (Left of the button that removes the dynamics.)
+    let bolt = Point::new(886.0, 498.0);
+    click(&mut view, &host, bolt);
+    assert_eq!(live(&host), 1.0);
+    draw(&mut view, &host);
+    click(&mut view, &host, bolt);
+    assert_eq!((live(&host), plain(&host, SPECTRAL.id)), (0.0, 1.0));
+    draw(&mut view, &host);
     // The transient shaper is not spectral; back to the plain compressor turns spectral off.
     click(&mut view, &host, Point::new(491.0, 543.0));
     assert_eq!((plain(&host, DMODE.id), plain(&host, SPECTRAL.id)), (1.0, 0.0));

@@ -1032,6 +1032,11 @@ Mode switches are click-free. Dynamic bands in linear-phase mode use the Pro-Q a
 
 ---
 
+**Spectral bands without delay (2027-01-01, for Mite Mix's Ring while a band records; `spectral_live`, off by default):** the
+frames of the spectral stage cost 21 ms and are too coarse for 240 Hz. Live, a fine spectrum only decides, and a row of narrow bells in
+the signal path does it. Relative bands judge what stands out once a hit has left the spectrum's window and remember it, so the next hit has it
+from its first sample: it follows a drum's or a room's rings, not a melody.
+
 ## 9. Roadmap
 
 ### Phase 0: Foundation

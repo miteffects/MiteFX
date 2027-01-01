@@ -48,6 +48,8 @@ pub struct Effect {
     pub on: bool,
     /// Parameters by name, normalized.
     pub set: Vec<(&'static str, f64)>,
+    /// The sound its auto gain measures on, as its state keeps it (`auto_gain::heard_before`).
+    pub heard: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -127,6 +129,8 @@ pub(crate) struct SessionApi {
     fx_param_name: unsafe extern "C" fn(Ptr, c_int, c_int, *mut c_char, c_int) -> bool,
     set_fx_param: unsafe extern "C" fn(Ptr, c_int, c_int, f64) -> bool,
     fx_param: unsafe extern "C" fn(Ptr, c_int, c_int) -> f64,
+    fx_config: unsafe extern "C" fn(Ptr, c_int, *const c_char, *mut c_char, c_int) -> bool,
+    set_fx_config: unsafe extern "C" fn(Ptr, c_int, *const c_char, *const c_char) -> bool,
     exists: unsafe extern "C" fn(Ptr, Ptr, *const c_char) -> bool,
     enable_fx: unsafe extern "C" fn(Ptr, c_int, bool),
     fx_count: unsafe extern "C" fn(Ptr) -> c_int,
@@ -172,6 +176,8 @@ impl SessionApi {
             fx_param_name: f!(c"TrackFX_GetParamName"),
             set_fx_param: f!(c"TrackFX_SetParamNormalized"),
             fx_param: f!(c"TrackFX_GetParamNormalized"),
+            fx_config: f!(c"TrackFX_GetNamedConfigParm"),
+            set_fx_config: f!(c"TrackFX_SetNamedConfigParm"),
             exists: f!(c"ValidatePtr2"),
             enable_fx: f!(c"TrackFX_SetEnabled"),
             fx_count: f!(c"TrackFX_GetCount"),
@@ -316,6 +322,25 @@ impl SessionApi {
         }).collect()
     }
 
+    /// Hands a new effect the sound it is going to get.
+    ///
+    /// # Safety
+    /// Main thread; `track` exists and has effect `fx`.
+    unsafe fn give(&self, track: Ptr, fx: c_int, heard: &str) {
+        let mut buf = vec![0u8; 1 << 20];
+        for kind in [c"vst_chunk", c"clap_chunk"] {
+            // SAFETY: as the caller promises; the buffer is as long as said.
+            if unsafe { (self.fx_config)(track, fx, kind.as_ptr(), buf.as_mut_ptr().cast(), buf.len() as c_int - 1) } {
+                let chunk = String::from_utf8_lossy(&buf[..buf.iter().position(|b| *b == 0).unwrap_or(0)]);
+                if let Some(chunk) = with_heard(&chunk, heard).and_then(|c| CString::new(c).ok()) {
+                    // SAFETY: as above.
+                    unsafe { (self.set_fx_config)(track, fx, kind.as_ptr(), chunk.as_ptr()) };
+                }
+                return;
+            }
+        }
+    }
+
     /// # Safety
     /// Main thread; `track` exists.
     unsafe fn put(&self, track: Ptr, e: &Effect, place: c_int, open: &mut Open) {
@@ -327,6 +352,10 @@ impl SessionApi {
                 }
                 return;
             };
+            // (First: a state brings the parameters it was taken with.)
+            if let Some(heard) = &e.heard {
+                self.give(track, fx, heard);
+            }
             for (p, name) in self.params(track, fx).iter().enumerate() {
                 if let Some((_, v)) = e.set.iter().find(|(n, _)| n.as_bytes() == name) {
                     (self.set_fx_param)(track, fx, p as c_int, *v);
@@ -337,6 +366,51 @@ impl SessionApi {
                 (self.enable_fx)(track, fx, false);
             }
         }
+    }
+}
+
+/// A new effect's state with what its auto gain is to measure on. A state is its length, a word of
+/// REAPER's, the JSON, and for VST3 eight bytes more.
+fn with_heard(chunk: &str, heard: &str) -> Option<String> {
+    let bytes = text::decode(chunk)?;
+    let len = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
+    let (json, rest) = (bytes.get(8..8 + len)?, bytes.get(8 + len..)?);
+    let mut state: serde_json::Value = serde_json::from_slice(json).ok()?;
+    state.get_mut("fields")?.as_object_mut()?.insert("auto_gain".into(), heard.into());
+    let json = serde_json::to_vec(&state).ok()?;
+    let mut out = u32::try_from(json.len()).ok()?.to_le_bytes().to_vec();
+    out.extend_from_slice(&bytes[4..8]);
+    out.extend(json);
+    out.extend_from_slice(rest);
+    Some(text::encode(&out))
+}
+
+/// Base64, as REAPER has it.
+mod text {
+    const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+    pub fn encode(bytes: &[u8]) -> String {
+        let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+        for c in bytes.chunks(3) {
+            let n = c.iter().fold(0u32, |n, b| n << 8 | u32::from(*b)) << (8 * (3 - c.len()));
+            (0..4).for_each(|i| out.push(if i <= c.len() { char::from(LETTERS[(n >> (18 - 6 * i)) as usize & 63]) } else { '=' }));
+        }
+        out
+    }
+
+    pub fn decode(text: &str) -> Option<Vec<u8>> {
+        let mut out = Vec::with_capacity(text.len() / 4 * 3);
+        let (mut n, mut bits) = (0u32, 0);
+        for c in text.bytes().filter(|c| *c != b'=' && !c.is_ascii_whitespace()) {
+            n = n << 6 | u32::try_from(LETTERS.iter().position(|l| *l == c)?).ok()?;
+            bits += 6;
+            if bits >= 8 {
+                bits -= 8;
+                out.push((n >> bits) as u8);
+                n &= (1 << bits) - 1;
+            }
+        }
+        Some(out)
     }
 }
 
@@ -532,5 +606,23 @@ mod tests {
         // DRUMS { KICK { in, out }, SNARE { top } }, OH { l }
         assert_eq!(super::steps(&[0, 1, 2, 2, 1, 2, 0, 1]), [1, 1, 0, -1, 1, -2, 1, -1]);
         assert_eq!(super::steps(&[0, 0]), [0, 0]);
+    }
+
+    #[test]
+    fn a_new_effect_is_handed_what_it_will_hear() {
+        for rest in [&b""[..], &[0; 8]] {
+            let json = br#"{"version":"1","params":{"a":{"f32":1.0}},"fields":{"preset":"\"x\""}}"#;
+            let mut state = (json.len() as u32).to_le_bytes().to_vec();
+            state.extend([0, 0, 1, 0]);
+            state.extend(json);
+            state.extend(rest);
+            let text = super::text::encode(&state);
+            assert_eq!(super::text::decode(&text).as_deref(), Some(&state[..]));
+            let with = super::text::decode(&super::with_heard(&text, "0;abc").expect("a state")).expect("text");
+            let len = u32::from_le_bytes(with[..4].try_into().unwrap()) as usize;
+            let v: serde_json::Value = serde_json::from_slice(&with[8..8 + len]).unwrap();
+            assert_eq!((v["fields"]["auto_gain"].as_str(), v["params"]["a"]["f32"].as_f64(), &with[4..8], &with[8 + len..]), (Some("0;abc"), Some(1.0), &[0, 0, 1, 0][..], rest));
+        }
+        assert_eq!(super::with_heard("AAAA", "x"), None);
     }
 }

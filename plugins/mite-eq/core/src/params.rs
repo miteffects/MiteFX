@@ -63,7 +63,7 @@ pub const AUTO_GAIN: BoolSpec = BoolSpec { id: "auto_gain", name: "Auto Gain", d
 pub const AUTO_GAIN_KEY: &str = "auto_gain";
 /// Whether moving the parameter `id` asks for the auto gain again.
 pub fn auto_gain_matters(id: &str) -> bool {
-    !matches!(id, "mix" | "out_pan" | "out_gain" | "delta" | "bypass" | "mode" | "lp_res") && !id.ends_with("_solo")
+    !matches!(id, "mix" | "out_pan" | "out_gain" | "delta" | "bypass" | "mode" | "lp_res" | "spectral_live") && !id.ends_with("_solo")
 }
 /// Listen to what the EQ changes (wet minus dry) instead of the result.
 pub const DELTA: BoolSpec = BoolSpec { id: "delta", name: "Delta", default: false };
@@ -323,6 +323,10 @@ pub const MODE: ChoiceSpec = ChoiceSpec { id: "mode", name: "Processing Mode", c
 /// Linear-phase resolution: kernel length, and with it latency and low-frequency precision.
 pub const LP_RES: ChoiceSpec = ChoiceSpec { id: "lp_res", name: "Linear Phase Resolution", choices: &crate::dsp::LP_RESOLUTIONS, default: 2 };
 
+/// Spectral bands without delay: bells that follow them instead of an STFT. (For all of them: one
+/// with a delay delays everything.)
+pub const SPECTRAL_LIVE: BoolSpec = BoolSpec { id: "spectral_live", name: "Spectral Zero Latency", default: false };
+
 /// The state format version (`mite_plugin::state`). Bump it, with a migration step in
 /// `MiteEq::filter_state` and a new golden state file, when a release changes what a state means.
 pub const STATE_VERSION: u32 = 1;
@@ -355,6 +359,7 @@ pub fn manifest() -> String {
         DELTA.manifest_line(),
         BYPASS.manifest_line(),
     ];
+    lines.push(SPECTRAL_LIVE.manifest_line());
     for b in 0..BANDS {
         let prefix = |line: String| format!("b{:02}_{line}", b + 1);
         lines.push(prefix(ON.manifest_line()));
@@ -482,6 +487,7 @@ pub struct EqParams {
     pub auto_gain: BoolParam,
     pub delta: BoolParam,
     pub bypass: BoolParam,
+    pub spectral_live: BoolParam,
     /// Snapshots A–D and the current preset's name (not parameters: saved with the state
     /// through `serialize_fields`).
     pub snapshots: std::sync::Arc<mite_core::snapshots::Snapshots>,
@@ -507,6 +513,7 @@ impl Default for EqParams {
             mix: float_param(&MIX),
             auto_gain: bool_param(&AUTO_GAIN, AUTO_GAIN.name.to_owned()),
             delta: bool_param(&DELTA, DELTA.name.to_owned()),
+            spectral_live: bool_param(&SPECTRAL_LIVE, SPECTRAL_LIVE.name.to_owned()),
             // Not the host's bypass (`make_bypass`): REAPER stops processing a bypassed plugin, so
             // a change from the editor never reached it and bypass could not be turned off (user,
             // 2026-11-03). An ordinary parameter keeps processing, so every change lands.
@@ -565,6 +572,7 @@ unsafe impl Params for EqParams {
             (AUTO_GAIN.id.to_owned(), self.auto_gain.as_ptr(), String::new()),
             (DELTA.id.to_owned(), self.delta.as_ptr(), String::new()),
             (BYPASS.id.to_owned(), self.bypass.as_ptr(), String::new()),
+            (SPECTRAL_LIVE.id.to_owned(), self.spectral_live.as_ptr(), String::new()),
         ];
         for (i, b) in self.bands.iter().enumerate() {
             let group = format!("Band {}", i + 1);

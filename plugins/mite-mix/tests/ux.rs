@@ -207,10 +207,13 @@ fn a_macro_moves_the_real_settings_in_one_undo_step() {
     let (mut v, desk, project) = mixed();
     assert!(v.shows_macros(), "built, the macros are what there is to do");
     let board = desk.board().expect("a snare");
-    assert!(board.stands.iter().all(|s| s.is_some_and(|s| s.abs() < 1e-6)), "the middle is what was measured: {:?}", board.stands);
+    assert!(board.stands.iter().all(Option::is_some), "{:?}", board.stands);
+    assert!(board.stands[3].unwrap() > 1.0 && board.stands[8].unwrap() > 10.0, "a dial shows what Build did: {:?}", board.stands);
     let (gain, attack) = (of(&project, "Mite EQ", "Band 4 Gain"), of(&project, "Mite Shape", "Band 1 Attack"));
-    drag(&mut v, MixView::dial_point(2), 40.0);
-    let by = f64::from(desk.stands(2).expect("there"));
+    let from = f64::from(desk.stands(3).expect("there"));
+    assert!((gain - 0.5 - from / 60.0).abs() < 1e-6);
+    drag(&mut v, MixView::dial_point(3), 40.0);
+    let by = f64::from(desk.stands(3).expect("there")) - from;
     assert!(by > 2.0);
     assert!((of(&project, "Mite EQ", "Band 4 Gain") - gain - by / 60.0).abs() < 1e-5);
     assert!((of(&project, "Mite Shape", "Band 1 Attack") - attack - 0.35 * by / 36.0).abs() < 1e-5);
@@ -218,9 +221,11 @@ fn a_macro_moves_the_real_settings_in_one_undo_step() {
     rest(&desk);
     desk.look();
     assert_eq!(*project.4 .1.lock().unwrap(), ["Mite Mix: Snare Snap"]);
-    // Back again by a double click: exactly as it was.
-    v.event(&UiEvent::DoubleClick { pos: MixView::dial_point(2), mods: Modifiers::default() }, &MemoryParamHost::new());
-    assert!((of(&project, "Mite EQ", "Band 4 Gain") - gain).abs() < 1e-9 && (of(&project, "Mite Shape", "Band 1 Attack") - attack).abs() < 1e-9);
+    // A double click is 0, and 0 is nothing: no boost, no attack.
+    v.event(&UiEvent::DoubleClick { pos: MixView::dial_point(3), mods: Modifiers::default() }, &MemoryParamHost::new());
+    assert!((of(&project, "Mite EQ", "Band 4 Gain") - 0.5).abs() < 1e-9);
+    let left = (of(&project, "Mite Shape", "Band 1 Attack") - 0.5) * 36.0;
+    assert!(left < (attack - 0.5) * 36.0 - 0.5, "{left}");
     rest(&desk);
     assert_eq!(project.4 .1.lock().unwrap().len(), 2);
     // A click that moves nothing leaves no step.
@@ -247,25 +252,28 @@ fn a_macro_in_the_hand_is_let_go_when_the_window_goes() {
 #[test]
 fn two_macros_in_a_row_are_two_steps() {
     let (mut v, desk, project) = mixed();
-    drag(&mut v, MixView::dial_point(7), 20.0);
-    drag(&mut v, MixView::dial_point(8), -20.0);
+    let from = [9, 10].map(|i| desk.stands(i).expect("there"));
+    drag(&mut v, MixView::dial_point(9), 20.0);
+    drag(&mut v, MixView::dial_point(10), -20.0);
     rest(&desk);
     assert_eq!(*project.4 .1.lock().unwrap(), ["Mite Mix: Snare Smash", "Mite Mix: Snare Room"]);
-    assert!(desk.stands(7).unwrap() > 1.0 && desk.stands(8).unwrap() < -1.0);
+    assert!(desk.stands(9).unwrap() > from[0] + 1.0 && desk.stands(10).unwrap() < from[1] - 1.0);
 }
 
 #[test]
-fn the_middle_is_kept_with_the_project() {
+fn what_build_did_is_kept_with_the_project() {
     let (_v, desk, project) = mixed();
     drag(&mut MixView::new(desk.clone()), MixView::dial_point(0), 0.0);
     let id = desk.built().keys().next().expect("a bus").clone();
     let h = mite_plugin::session::Handle::Param { track: id, effect: "Mite EQ", name: "Band 2 Gain" };
+    let from = desk.stands(0).expect("body");
     *project.4 .0.lock().unwrap().get_mut(&h).expect("gain") += 3.0 / 60.0;
     let again = std::sync::Arc::new(mite_mix::desk::Desk::default());
     again.set_built(desk.built());
     again.set_host(Some((project.clone(), std::sync::Arc::new(|job| job()))));
     again.look();
-    assert!((again.stands(0).expect("body") - 3.0).abs() < 1e-3, "moved by hand while nobody looked");
+    assert!((again.stands(0).expect("body") - from - 3.0).abs() < 1e-3, "moved by hand while nobody looked");
+    assert_eq!(again.built(), desk.built());
 }
 
 #[test]

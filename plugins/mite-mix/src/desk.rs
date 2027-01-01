@@ -192,7 +192,7 @@ fn effects(chain: Chain) -> Vec<Effect> {
                 (Chain::Long, _) => verb_set(&LONG, 0.0),
                 _ => Vec::new(),
             };
-            Effect { name, on: matches!(chain, Chain::Fat | Chain::Short | Chain::Long), set }
+            Effect { name, on: matches!(chain, Chain::Fat | Chain::Short | Chain::Long), set, heard: None }
         })
         .collect()
 }
@@ -222,7 +222,7 @@ fn kit_on(p: &Picture) -> Vec<(usize, Effect)> {
     let mut on: Vec<usize> = p.plan.kit.clone();
     on.sort_by_key(|&i| (close(i), i));
     let last = on.last().copied();
-    on.into_iter().map(|i| (i, Effect { name: "Mite Kit", on: true, set: [("Zero Latency", 1.0)].into_iter().chain((last == Some(i)).then_some(("Align", 1.0))).collect() })).collect()
+    on.into_iter().map(|i| (i, Effect { name: "Mite Kit", on: true, set: [("Zero Latency", 1.0)].into_iter().chain((last == Some(i)).then_some(("Align", 1.0))).collect(), heard: None })).collect()
 }
 
 /// The plan as REAPER carries it out.
@@ -467,13 +467,13 @@ impl Desk {
                 t.bus = Some(bus);
             }
             let Some(bus) = &t.bus else { return };
-            // Right on the middle is what was built, also from past the dial's end.
             let base = lock(&self.inner).built.get(&bus.id).cloned().unwrap_or_default();
-            let at = bus.stands(t.which, &t.start, &base).unwrap_or(f64::from(t.from));
-            let by = if t.to == 0.0 { -at } else { f64::from(t.to) - f64::from(t.from) };
-            t.held = bus.moved(t.which, &t.start, at, by);
+            let at = bus.stands(t.which, &t.start).unwrap_or(0.0);
+            // (From past the dial's end: on from there, until it comes back onto it.)
+            let to = if t.to == t.from { at } else { f64::from(t.to) };
+            t.held = bus.moved(t.which, &t.start, to, &base);
             // (A hand that only rests on it makes no step.)
-            if by != 0.0 && !std::mem::replace(&mut t.open, true) {
+            if to != at && !std::mem::replace(&mut t.open, true) {
                 project.begin_step();
             }
             if t.open {
@@ -507,10 +507,7 @@ impl Desk {
             if let Some(t) = lock(&self.turning).as_ref() {
                 now.extend(t.held.iter().cloned());
             }
-            let mut inner = lock(&self.inner);
-            let base = inner.built.entry(bus.id.clone()).or_default();
-            bus.learn(&now, base);
-            Board { track: bus.track, stands: std::array::from_fn(|i| bus.stands(i, &now, base)) }
+            Board { track: bus.track, stands: std::array::from_fn(|i| bus.stands(i, &now)) }
         });
         let mut inner = lock(&self.inner);
         if inner.board.as_deref() != board.as_ref() {
@@ -520,7 +517,7 @@ impl Desk {
         }
     }
 
-    /// The middle of the macros is what was just put in.
+    /// From where Build put a macro to its 0, all it moves goes back to nothing with it.
     fn remember(&self, project: &dyn Project, before: &Picture, change: &Change) {
         let Some(bus) = self.bus() else { return };
         let fresh = before.seen.iter().all(|t| t.id != bus.id);
@@ -536,10 +533,8 @@ impl Desk {
                 }
             }
         }
-        let mut inner = lock(&self.inner);
-        let base = inner.built.entry(bus.id.clone()).or_default();
-        base.retain(|k, _| !fresh && Bus::leads_outside(k));
-        bus.learn(&now, base);
+        let base = bus.learn(&now);
+        lock(&self.inner).built.insert(bus.id, base);
     }
 
     fn look_at_tracks(&self, project: &dyn Project) {

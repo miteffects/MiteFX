@@ -6,6 +6,7 @@ mix | % | 0 | 100 | 100 | Linear
 auto_gain | bool | false
 delta | bool | false
 bypass | bool | false
+spectral_live | bool | false
 b01_on | bool | false
 b01_type | choice | Bell, Low Shelf, High Shelf, Low Cut, High Cut, Notch, Band Pass, Tilt Shelf, Flat Tilt, All Pass | 0
 b01_freq | Hz | 10 | 30000 | 1000 | Log

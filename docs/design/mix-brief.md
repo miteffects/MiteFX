@@ -51,20 +51,34 @@ REAPER's undo as well. The others go along from wherever they are.
 
 | | leads | goes along, for each dB |
 |---|---|---|
-| Body ±9 | EQ band 2 (the note) | Shape sustain 0.25 dB, box (band 3) −0.15 dB, low cut lower, EQ output −0.3 dB |
-| Crack ±9 | EQ band 7, loudest third between 1.15 and 1.75 kHz | Comp threshold −0.4 dB, makeup 0.2 dB, box −0.15 dB, EQ output −0.1 dB |
-| Snap ±9 | EQ band 4, a bell between 3.4 and 4.8 kHz | Shape attack 0.35 dB, Comp attack 9 % longer, EQ output −0.2 dB |
-| Air ±9 | EQ band 5, a shelf from 10 kHz | the shelf begins higher, Sat tone 0.2 dB |
-| Ring ±12 | EQ bands 6, 8, 9, 10, Q 12, one on each ring | all alike; Shape sustain 0.1 dB, Comp release 9 % shorter, EQ output −0.1 dB |
-| Wires −24…+12 | the bottom mic's fader | Shape sustain 0.08 dB, box −0.1 dB, EQ output −0.2 dB |
-| Drive ±12 | Sat's drive | Sat punch −0.5 dB (spares the hits), output −0.2 dB over the middle only |
-| Smash ±12 | the send to DRUM FAT | Comp threshold −0.2 dB, makeup 0.1 dB, Shape attack 0.1 dB |
-| Room ±12 | the send to DRUM SHORT | the send to DRUM LONG 0.7 dB, Shape sustain 0.08 dB, attack 0.1 dB |
+| Body ±12 | EQ band 2 (the note) | Shape sustain 0.25 dB |
+| Box ±12 | EQ band 3, the cardboard between 420 and 850 Hz | Shape sustain 0.1 dB |
+| Crack ±12 | EQ band 7, loudest third between 1.15 and 1.75 kHz | Shape attack 0.1 dB, Comp threshold −0.3 dB |
+| Snap ±12 | EQ band 4, a bell between 3.4 and 4.8 kHz | Shape attack 0.35 dB, Comp attack longer |
+| Air ±12 | EQ band 5, a shelf from 10 kHz | the shelf begins higher, Sat tone 0.2 dB |
+| Ring ±18 | the range of EQ band 6, spectral, over 200 to 400 Hz | Comp release shorter |
+| Wires −24…+12 | the bottom mic's fader | Shape sustain 0.08 dB |
+| Drive 0…36 | Sat's drive | Sat punch −0.5 dB (spares the hits) |
+| Punch 0…100 % | Comp's ratio, 1:1 to 20:1 | Shape attack 0.02 dB, Comp attack longer |
+| Smash 0…200 % | the send to DRUM FAT | Shape attack 0.01 dB, Comp threshold −0.01 dB |
+| Room 0…200 % | the sends to DRUM SHORT and LONG | Shape sustain 0.01 dB |
+
+**0 is nothing** (user, 2027-01-01: "i dont like your 0 positions, they are already preworked. make them neutral for 0"). A dial shows the
+setting itself, and Build's work is where the dials stand afterwards; with all of them at 0 the snare comes out as it went in, sample
+for sample, but for the low cut (tested). What goes along with a dial (the attack Build gave, with Snap) goes back to nothing with it. Box
+and Punch are there because the box cut and the compressor were work no dial showed.
+
+**Ring is spectral** (user, twice: "let's solve it using spectral eq"). Mite EQ's spectral bands got a mode without delay for it ("Spectral
+Zero Latency"): a fine detector judges what stands out only while the drum rings out (a hit smears its window for 190 ms), remembers it, and
+bells turn it from the next hit's first sample on. On a real snare it finds 190, 230 and 285 to 320 Hz by itself.
+
+**Auto gain on everything** (user): every effect Build sets has its own on, and no macro corrects a level. Auto gain measures on sound it has heard
+when a hand moves a control in its own window, which here never happens, so Build hands each effect four seconds of what it is going to get, in
+its state.
 
 Two rules, both tested: what leads one macro is in no other (its dial would turn by itself), and what two macros move goes the same way
-for both (they would undo each other). What a dial adds in level is taken back at the EQ's output, before the compressor and the saturation answer it.
-`examples/conflicts.rs` plays a real snare through the bus and prints what each dial does alone, and what is left of it beside each other one. Nothing
-on the shared returns is moved: kick and toms go there too.
+for both (they would undo each other). `examples/conflicts.rs` plays a real snare through the bus and prints what each dial does alone, and what
+is left of it beside each other one. Nothing on the shared returns is moved: kick and toms go there too.
 
 Third set (user, 2027-01-01): "differentiate 4k and 8k, not boost in the same way", "enrich macros so they do multiple things instead of mapping
 1 to 1". Build keeps them apart too: a bell at the stick, and a shelf from 10 kHz with a lower target (on kick and toms at most 2.5 dB: up there their mics hear cymbals).

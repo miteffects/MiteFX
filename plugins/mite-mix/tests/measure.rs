@@ -41,7 +41,7 @@ fn a_softer_recording_gets_lower_thresholds_and_nothing_else() {
     }
     for name in ["KICK", "SNARE", "TOMS"] {
         let i = plan.new.iter().position(|n| n.name == name).expect("bus");
-        for p in ["Band 1 Attack", "Band 1 Sustain", "Output"] {
+        for p in ["Band 1 Attack", "Band 1 Sustain"] {
             assert!((value(&loud, i, "Mite Shape", p) - value(&soft, i, "Mite Shape", p)).abs() < 0.006, "{name} {p}");
         }
     }
@@ -105,7 +105,7 @@ fn every_drum_gets_a_fair_amount_of_eq() {
         let i = plan.new.iter().position(|n| n.name == name).expect("track");
         let e = set[i].as_ref().expect("set").iter().find(|e| e.name == "Mite EQ").expect("an EQ");
         assert!(e.on);
-        e.set.iter().filter(|s| s.0.ends_with(" Gain")).map(|s| (s.1 * 60.0 - 30.0).abs()).collect::<Vec<_>>()
+        e.set.iter().filter(|s| s.0.starts_with("Band") && s.0.ends_with(" Gain")).map(|s| (s.1 * 60.0 - 30.0).abs()).collect::<Vec<_>>()
     };
     for name in ["KICK", "SNARE", "TOMS", "OH"] {
         let g = gains(name);
@@ -189,29 +189,20 @@ fn a_build_sets_what_it_heard() {
     assert!(desk.note().contains("added and set"), "{}", desk.note());
 }
 
-/// The notes a snare rings on are found, each has its own narrow band, and what stands far out is
-/// turned down. Without any one band is there all the same, and does nothing.
+/// A snare's EQ has a spectral band where snares ring, without delay, and it does nothing until Ring
+/// is turned; every effect of a drum has its auto gain on, and the sound to measure it on.
 #[test]
-fn the_rings_of_a_snare_are_found() {
-    let bands = |ring: f32| {
-        let mut all = kit(0.8);
-        for hz in [247.0, 331.0] {
-            all[1].iter_mut().zip(drum(hz, 1.0, 0.5, ring)).for_each(|(a, b)| *a += b);
-        }
-        let tracks: Vec<Track> = NAMES.iter().map(|n| Track { name: (*n).into(), folder: None, is_folder: false, has_kit: false, effects: Vec::new(), is_return: false, is: recognise(n, &[]) }).collect();
-        let plan = plan(&tracks);
-        let sounds: Vec<_> = all.into_iter().map(|x| Some(Sound { rate: FS, sides: [x.clone(), x] })).collect();
-        let set = measure(&tracks, &plan, &sounds).effects;
-        let i = plan.new.iter().position(|n| n.name == "SNARE").expect("bus");
-        let eq = set[i].as_ref().expect("set").iter().find(|e| e.name == "Mite EQ").expect("EQ").set.clone();
-        let of = |n: String| eq.iter().find(|s| s.0 == n).map(|s| s.1);
-        let crack = mite_plugin::log_value(10.0, 30_000.0, of("Band 7 Frequency".into()).expect("crack"));
-        assert!((1100.0..1800.0).contains(&crack), "{crack}");
-        [6, 8, 9, 10].into_iter().filter_map(|b| Some((mite_plugin::log_value(10.0, 30_000.0, of(format!("Band {b} Frequency"))?), of(format!("Band {b} Gain"))? * 60.0 - 30.0))).collect::<Vec<_>>()
-    };
-    let found = bands(0.1);
-    for hz in [247.0, 331.0] {
-        assert!(found.iter().any(|f| (f.0 - hz).abs() < 4.0 && (-4.05..-1.0).contains(&f.1)), "{hz}: {found:?}");
+fn a_snare_has_a_spectral_band_and_every_effect_its_auto_gain() {
+    let (plan, set) = set_for(0.8);
+    let i = plan.new.iter().position(|n| n.name == "SNARE").expect("bus");
+    for (name, v) in [("Spectral Zero Latency", 1.0), ("Band 6 On", 1.0), ("Band 6 Dynamic", 1.0), ("Band 6 Spectral", 1.0), ("Band 6 Spectral Relative", 1.0), ("Band 6 Dynamic Range", 0.5), ("Band 6 Gain", 0.5)] {
+        assert_eq!(value(&set, i, "Mite EQ", name), v, "{name}");
     }
-    assert!(!bands(0.0).is_empty());
+    for e in set.iter().flatten().flatten().filter(|e| e.name != "Mite Verb") {
+        let auto = if e.name == "Mite Comp" { "Auto Makeup" } else { "Auto Gain" };
+        assert!(e.set.contains(&(auto, 1.0)), "{}", e.name);
+        let gain = mite_dsp::auto_gain::AutoGain::default();
+        gain.load(e.heard.as_deref());
+        assert!(gain.exact(), "{} cannot read what it is handed", e.name);
+    }
 }

@@ -15,6 +15,9 @@ What each MiteFX release changed, by plugin. All plugins share one version.
 ### Mite Comp
 - New instances listen to peaks instead of RMS. Existing projects keep what they have.
 
+### Mite EQ
+- Spectral bands can work without delay: the bolt in the band's dynamics. What sticks out is found while the sound rings out and turned from the next hit on, and low frequencies are told apart far better. Existing projects keep what they have.
+
 ### Mite Kit
 - Zero Latency switch in the footer, for while you still record: mics are lined up in time and polarity, and the phase correction waits until you switch it off.
 
