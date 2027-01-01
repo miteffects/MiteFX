@@ -8,7 +8,7 @@
 
 use clap_sys::entry::clap_plugin_entry;
 
-use crate::testing::{ClapInstance, ParamChange, ParamInfo};
+use crate::testing::{ClapInstance, Controller, ParamChange, ParamInfo};
 
 /// The block sizes §10 names, then a run of variable ones.
 pub const BLOCK_SIZES: [usize; 6] = [1, 7, 64, 128, 4096, 8192];
@@ -549,6 +549,53 @@ impl Gates {
         (apart(&a, &b), apart(&b, &c), [slept, woke])
     }
 
+    /// A learned controller against the host moving the same parameter to the same value at the same
+    /// sample: the largest difference between the two outputs, and whether the parameter got
+    /// there and the link is still in a state saved then. The window is never opened.
+    pub fn midi_learn(&self) -> (f32, bool, bool) {
+        const CC: u8 = 20;
+        let p = self.instance(self.sample_rate);
+        let mut state: serde_json::Value = serde_json::from_slice(&p.save()).expect("JSON");
+        // The first parameter of the sound: the IDs in the state are text, the host's a hash, so
+        // it is found by what the controller moves.
+        let infos = p.params();
+        let ids: Vec<String> = state["params"].as_object().expect("params").keys().cloned().collect();
+        let value = |p: &ClapInstance, i: &ParamInfo| p.param_value(i.id).unwrap_or(f64::NAN);
+        let input = test_signal(self.sample_rate, 40 * 512);
+        let play = |p: &mut ClapInstance, move_it: &mut dyn FnMut(&mut ClapInstance, &mut Vec<Vec<f32>>)| -> Vec<f32> {
+            (0..40).flat_map(|k| {
+                let mut b: Vec<Vec<f32>> = input.iter().map(|c| c[k * 512..(k + 1) * 512].to_vec()).collect();
+                if k == 10 { move_it(p, &mut b) } else { p.process(&mut b, &[]) }
+                b.into_iter().flatten()
+            }).collect()
+        };
+        // A dial to its middle; in a plugin of switches only, one of those to an end.
+        for (id, to) in [64u8, 127, 0].iter().flat_map(|to| ids.iter().map(move |id| (id, *to))) {
+            state["fields"][crate::midi::MIDI_KEY] = format!("{CC}={id}").into();
+            let linked = serde_json::to_vec(&state).expect("JSON");
+            let fresh = || {
+                let mut p = ClapInstance::new(self.entry, &self.id);
+                assert!(p.load(&linked), "the state did not load");
+                p.set_render_offline(true);
+                p.hold_keys(&self.keys);
+                p.activate(self.sample_rate, MAX_BLOCK);
+                p
+            };
+            let mut p = fresh();
+            let before: Vec<f64> = infos.iter().map(|i| value(&p, i)).collect();
+            let by_controller = play(&mut p, &mut |p, b| p.control(b, &[Controller { offset: 100, channel: 3, cc: CC, value: to }]));
+            let Some(k) = infos.iter().zip(&before).position(|(i, b)| !i.internal && i.stepped != (to == 64) && (value(&p, i) - b).abs() > 1e-6) else { continue };
+            let i = &infos[k];
+            let there = (value(&p, i) - (i.min + (i.max - i.min) * f64::from(to) / 127.0)).abs() < 1e-3;
+            let kept = String::from_utf8_lossy(&p.save()).contains(&format!("{CC}={id}"));
+            let to = value(&p, &infos[k]);
+            let by_host = play(&mut fresh(), &mut |p, b| p.process(b, &[ParamChange { offset: 100, id: infos[k].id, value: to }]));
+            let apart = by_controller.iter().zip(&by_host).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+            return (apart, there, kept);
+        }
+        panic!("no parameter follows a controller");
+    }
+
     /// With the parameter named `Bypass` on, the output against the input delayed by the
     /// latency reported: the largest difference once settled, dBFS. `None` without the parameter.
     pub fn bypass_null(&self) -> Option<f64> {
@@ -717,6 +764,14 @@ macro_rules! robustness_tests {
             println!("largest difference {diff:e} (after a longer silence {free:e}); a silent block {slept:.1} µs asleep, {woke:.1} µs awake");
             // (1e-3 is 0.03 dB on this signal: the end of a long release.)
             assert!(diff < 1e-3 + 4.0 * free, "{diff:e}, {free:e} awake");
+        }
+
+        /// MIDI learn: as good as the host's own automation, with the window closed.
+        #[test]
+        fn a_learned_controller_moves_its_parameter_like_the_host_does() {
+            let (apart, there, kept) = gates().midi_learn();
+            assert!(there && kept, "got there: {there}, still saved: {kept}");
+            assert!(apart < 1e-6, "{apart:e} from the host's own move");
         }
 
         #[test]

@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "plugins/*", "plugins/*/core", "xtask"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0-dev"
 edition = "2024"
 rust-version = "1.85"
 license = "GPL-3.0-or-later"
@@ -24,13 +24,14 @@ mite-embed = { path = "crates/mite-embed" }
 # CLAP track-info extension, CLAP hooks for extra factories and extensions, VST3 ARA entry
 # points, CLAP in-place port pairs only where the layouts match (mono in, stereo out),
 # VST3 handing initialize() the process mode setupProcessing just set (offline renders), and the
-# host itself handed to the plugin (VST3 context, CLAP host) with a main-thread runner. See
+# host itself handed to the plugin (VST3 context, CLAP host) with a main-thread runner, and
+# MIDI controllers that move parameters (MIDI learn). See
 # https://github.com/miteffects/nih-plug/commits/mitefx. Only `crates/mite-plugin` and `plugins/*`
 # may use it.
-nih_plug = { git = "https://github.com/miteffects/nih-plug", rev = "dc01c1457f2d25f33cbc23178bc9b63db429e40f", features = ["assert_process_allocs"] }
+nih_plug = { git = "https://github.com/miteffects/nih-plug", rev = "cb796eeff54c32b859054ae5df59648ae2d9694e", features = ["assert_process_allocs"] }
 # CLAP's C API, for the test host in mite-plugin (the revision nih-plug uses).
 clap-sys = { git = "https://github.com/micahrj/clap-sys.git", rev = "25d7f53fdb6363ad63fbd80049cb7a42a97ac156" }
-nih_plug_xtask = { git = "https://github.com/miteffects/nih-plug", rev = "dc01c1457f2d25f33cbc23178bc9b63db429e40f" }
+nih_plug_xtask = { git = "https://github.com/miteffects/nih-plug", rev = "cb796eeff54c32b859054ae5df59648ae2d9694e" }
 
 baseview = "0.4.1"
 memmap2 = "0.9"

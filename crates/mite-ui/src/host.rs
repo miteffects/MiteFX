@@ -20,6 +20,10 @@ pub trait ParamHost {
     fn begin_gesture(&self, id: &str);
     fn set_normalized(&self, id: &str, normalized: f32);
     fn end_gesture(&self, id: &str);
+    /// The plugin's MIDI links, where its host sends MIDI: the title then has a socket.
+    fn midi(&self) -> Option<&dyn crate::learn::MidiLinks> {
+        None
+    }
 }
 
 /// The host as an editor's events write to it, for a plugin with a measured auto gain: `touched`

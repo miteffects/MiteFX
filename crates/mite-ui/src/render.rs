@@ -30,6 +30,16 @@ pub fn render_view(view: &mut dyn View, host: &dyn ParamHost, theme: &Theme, sca
     if let Ok(version) = std::env::var("MITEFX_VERSION") {
         crate::set_version(version);
     }
+    // To look at the MIDI panel: `MITEFX_MIDI="74=freq;1=gain"`, with a `*id` for an armed one.
+    let links = std::env::var("MITEFX_MIDI").ok();
+    let demo = links.as_ref().map(|l| {
+        let links: Vec<(u8, &str)> = l.split(';').filter_map(|l| l.split_once('=')).filter_map(|(cc, id)| Some((cc.parse().ok()?, id))).collect();
+        let demo = crate::learn::DemoMidi::new(host, &links);
+        crate::learn::MidiLinks::arm(&demo, l.split(';').find_map(|l| l.strip_prefix('*')));
+        demo
+    });
+    let host: &dyn ParamHost = demo.as_ref().map_or(host, |d| d);
+    let mut learn = crate::learn::Learn::opened(links.is_some_and(|l| !l.is_empty()));
     let (lw, lh) = view.logical_size();
     let zoom = view.zoom();
     let scale = scale * zoom;
@@ -38,7 +48,11 @@ pub fn render_view(view: &mut dyn View, host: &dyn ParamHost, theme: &Theme, sca
     let mut logical = Scene::new();
     let mut text = Typesetter::new();
     let mut fx = Effects::default();
-    view.draw(&mut DrawCx { scene: &mut logical, theme, text: &mut text, host, size: (lw, lh), fx: &mut fx });
+    fx.learning = learn.is_open();
+    let mut drawing = DrawCx { scene: &mut logical, theme, text: &mut text, host, size: (lw, lh), fx: &mut fx };
+    view.draw(&mut drawing);
+    let socket = drawing.fx.socket;
+    learn.draw(&mut drawing, socket);
 
     let mut cx = RenderContext::new();
     let dev_id = pollster::block_on(cx.device(None)).ok_or("no compatible GPU device")?;

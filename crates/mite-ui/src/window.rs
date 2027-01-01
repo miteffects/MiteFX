@@ -19,6 +19,7 @@ use vello::util::RenderContext;
 use vello::{AaSupport, Renderer, RendererOptions, Scene};
 
 use crate::host::ParamHost;
+use crate::learn::Learn;
 use crate::effects::{Compositor, Effects};
 use crate::present::{Offscreen, PresentMode, Presenter};
 use crate::text::Typesetter;
@@ -176,6 +177,7 @@ struct State {
     cursor: Point,
     /// A value being typed onto a dial.
     typing: Typing,
+    learn: Learn,
 }
 
 struct UiWindow {
@@ -287,6 +289,7 @@ impl UiWindow {
             last_click: None,
             cursor: Point::ZERO,
             typing: Typing::default(),
+            learn: Learn::default(),
         };
         Ok(Self {
             #[cfg(target_os = "linux")]
@@ -313,10 +316,11 @@ impl UiWindow {
 
     fn dispatch(&self, event: UiEvent) -> EventStatus {
         let mut st = self.state.borrow_mut();
-        let State { view, host, typing, .. } = &mut *st;
+        let size = if self.fluid { st.logical_size } else { self.design };
+        let State { view, host, typing, learn, fx, .. } = &mut *st;
         // A press or the wheel sets a value being typed first.
         let typed = matches!(event, UiEvent::PointerDown { .. } | UiEvent::DoubleClick { .. } | UiEvent::Wheel { .. }) && contained(|| typing.commit(view.as_mut(), host.as_ref())).unwrap_or(false);
-        let changed = contained(|| view.event(&event, host.as_ref())).unwrap_or(false) || typed;
+        let changed = contained(|| learn.event(fx.socket, size, view.as_mut(), host.as_ref(), &event)).unwrap_or(false) || typed;
         drop(st);
         if changed {
             self.dirty.set(true);
@@ -364,9 +368,10 @@ impl UiWindow {
             _ => return EventStatus::Ignored,
         };
         let mut st = self.state.borrow_mut();
-        let State { view, host, typing, cursor, .. } = &mut *st;
+        let size = if self.fluid { st.logical_size } else { self.design };
+        let State { view, host, typing, cursor, learn, fx, .. } = &mut *st;
         let mods = mods(event.modifiers);
-        let used = contained(|| typing.key(view.as_mut(), host.as_ref(), *cursor, key, mods) || view.event(&UiEvent::KeyDown { key, mods }, host.as_ref())).unwrap_or(false);
+        let used = contained(|| typing.key(view.as_mut(), host.as_ref(), *cursor, key, mods) || learn.event(fx.socket, size, view.as_mut(), host.as_ref(), &UiEvent::KeyDown { key, mods })).unwrap_or(false);
         drop(st);
         if !used {
             return EventStatus::Ignored;
@@ -492,11 +497,18 @@ impl UiWindow {
 
     fn render_frame(&self, t0: Instant) -> Result<(), HandlerError> {
         let mut st = self.state.borrow_mut();
-        let State { view, host, theme, text, logical, fx, scale, logical_size, .. } = &mut *st;
+        let State { view, host, theme, text, logical, fx, scale, logical_size, learn, .. } = &mut *st;
         logical.reset();
+        (fx.socket, fx.learning) = (None, learn.is_open());
         let (zoom, offset) = self.layout(*logical_size);
         let size = if self.fluid { *logical_size } else { self.design };
-        if contained(|| view.draw(&mut DrawCx { scene: logical, theme, text, host: host.as_ref(), size, fx })).is_none() {
+        let mut cx = DrawCx { scene: logical, theme, text, host: host.as_ref(), size, fx };
+        let draw = || {
+            view.draw(&mut cx);
+            let socket = cx.fx.socket;
+            learn.draw(&mut cx, socket);
+        };
+        if contained(draw).is_none() {
             // The last picture stays; not tried again before something happens.
             self.dirty.set(false);
             // (No error: baseview closes the window on one.)
@@ -541,6 +553,15 @@ impl UiWindow {
             self.host_sync.borrow_mut().nudge();
         }
         Ok(())
+    }
+}
+
+impl Drop for UiWindow {
+    /// A closed window waits for no controller.
+    fn drop(&mut self) {
+        let mut st = self.state.borrow_mut();
+        let State { host, learn, .. } = &mut *st;
+        learn.close(host.as_ref());
     }
 }
 
@@ -643,8 +664,8 @@ impl WindowHandler for UiWindow {
             }
             self.next_animation.set(next);
             let mut st = self.state.borrow_mut();
-            let State { view, host, .. } = &mut *st;
-            animate = contained(|| view.tick(host.as_ref())).unwrap_or(false);
+            let State { view, host, learn, .. } = &mut *st;
+            animate = contained(|| view.tick(host.as_ref())).unwrap_or(false) | learn.stale(host.as_ref());
         }
         if self.dirty.get() || animate {
             if let Err(e) = self.render() {

@@ -9,6 +9,7 @@
 pub mod dialog;
 pub mod effects;
 pub mod host;
+pub mod learn;
 pub mod paint;
 #[cfg(target_os = "linux")]
 mod host_sync;
@@ -28,6 +29,7 @@ pub mod window;
 
 pub use effects::Effects;
 pub use host::{write_if_changed, MemoryParamHost, ParamHost, RecordingHost, TouchHost};
+pub use learn::MidiLinks;
 pub use text::{Align, TextStyle, Typesetter};
 pub use tokens::{Theme, ThemeKind};
 pub use version::{set_version, version};

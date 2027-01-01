@@ -71,12 +71,12 @@ One colour per stereo placement, from the band ramp in placement order: Stereo, 
 - **Display:** bands in frequency order; arrow keys move between them.
 - **Band panel:** type → slope → stereo → solo → bypass → close → dials left to right → dynamic row.
 - **Help strip:** skipped; it is read-only and announced politely.
-- **Footer:** MIDI → mode → resolution → character → channel → Auto Gain → Delta → Bypass → Mix → Output.
+- **Footer:** mode → resolution → character → channel → Auto Gain → Delta → Bypass → Mix → Output.
 - **Focus ring:** 2 px white with a 2 px offset (3 px in high contrast). It follows the node circle.
 
 ## Keys
 
-Esc steps back one level: typed entry → menu → panel → selection → help mode.
+Esc steps back one level: typed entry → MIDI learn → menu → panel → selection → help mode.
 
 | Key | In the display | On a focused dial / field |
 |---|---|---|

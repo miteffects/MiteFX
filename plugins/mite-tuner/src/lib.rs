@@ -49,7 +49,11 @@ impl Plugin for MiteTuner {
     }
 
     fn params(&self) -> Arc<dyn Params> {
-        self.params.clone()
+        mite_plugin::midi::params(self.params.clone())
+    }
+
+    fn midi_controllers(&self) -> Option<Arc<dyn MidiControllers>> {
+        mite_plugin::midi::controllers(self.params.clone())
     }
 
     fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {

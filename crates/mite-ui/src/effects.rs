@@ -41,6 +41,10 @@ pub struct Effects {
     /// The glass panel the current layer starts with.
     glass: Option<Glass>,
     pool: Vec<Scene>,
+    /// Where the title drew its MIDI socket in this frame, and whether it is lit
+    /// ([`crate::learn`]).
+    pub(crate) socket: Option<vello::kurbo::Rect>,
+    pub(crate) learning: bool,
 }
 
 struct Layer {

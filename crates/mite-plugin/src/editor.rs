@@ -217,6 +217,7 @@ struct NihParamHost {
     _params: Arc<dyn Params>,
     ptrs: HashMap<String, ParamPtr>,
     context: Arc<dyn GuiContext>,
+    midi: Arc<crate::midi::Learn>,
     pending: std::cell::RefCell<HashMap<String, (f32, std::time::Instant)>>,
 }
 
@@ -227,7 +228,7 @@ const PENDING_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(50
 impl NihParamHost {
     fn new(params: Arc<dyn Params>, context: Arc<dyn GuiContext>) -> Self {
         let ptrs = params.param_map().into_iter().map(|(id, ptr, _group)| (id, ptr)).collect();
-        Self { _params: params, ptrs, context, pending: std::cell::RefCell::new(HashMap::new()) }
+        Self { midi: crate::midi::learn(&params), _params: params, ptrs, context, pending: std::cell::RefCell::new(HashMap::new()) }
     }
 
     fn ptr(&self, id: &str) -> Option<ParamPtr> {
@@ -291,6 +292,10 @@ impl ParamHost for NihParamHost {
         if let Some(p) = self.ptr(id) {
             unsafe { self.context.raw_end_set_parameter(p) }
         }
+    }
+
+    fn midi(&self) -> Option<&dyn mite_ui::MidiLinks> {
+        Some(self.midi.as_ref())
     }
 }
 

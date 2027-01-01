@@ -61,8 +61,10 @@ impl Plugin for MiteGate {
     ];
 
     const SAMPLE_ACCURATE_AUTOMATION: bool = true;
-    /// The trigger's notes (brief §1.5).
-    const MIDI_OUTPUT: MidiConfig = MidiConfig::Basic;
+    /// The trigger's notes (brief §1.5), among whatever comes in: a host gives a plugin with a MIDI
+    /// input and output the track's MIDI to replace, and an instrument after the gate needs it.
+    const MIDI_OUTPUT: MidiConfig = MidiConfig::MidiCCs;
+    const MIDI_INPUT: MidiConfig = MidiConfig::MidiCCs;
 
     type SysExMessage = ();
     type BackgroundTask = ();
@@ -73,7 +75,11 @@ impl Plugin for MiteGate {
     }
 
     fn params(&self) -> Arc<dyn Params> {
-        self.params.clone()
+        mite_plugin::midi::params(self.params.clone())
+    }
+
+    fn midi_controllers(&self) -> Option<Arc<dyn MidiControllers>> {
+        mite_plugin::midi::controllers(self.params.clone())
     }
 
     fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
@@ -101,6 +107,9 @@ impl Plugin for MiteGate {
 
     fn process(&mut self, buffer: &mut Buffer, aux: &mut AuxiliaryBuffers, context: &mut impl ProcessContext<Self>) -> ProcessStatus {
         if self.rest.asleep(buffer, aux) {
+            while let Some(e) = context.next_event() {
+                context.send_event(e);
+            }
             return ProcessStatus::Normal;
         }
         let settings = self.params.settings();
@@ -116,13 +125,22 @@ impl Plugin for MiteGate {
         let key = (key_channels > 0).then_some(&key[..key_channels]);
         self.engine.midi = self.params.midi();
         self.engine.process(buffer.as_slice(), key, &settings, &output, &self.shared.history, Some(&self.shared.key_spectrum));
+        let mut passing = context.next_event();
         for n in self.engine.midi_notes() {
             let timing = n.offset as u32;
+            while let Some(e) = passing.take_if(|e| e.timing() <= timing) {
+                context.send_event(e);
+                passing = context.next_event();
+            }
             context.send_event(if n.on {
                 NoteEvent::NoteOn { timing, voice_id: None, channel: n.channel, note: n.note, velocity: f32::from(n.velocity) / 127.0 }
             } else {
                 NoteEvent::NoteOff { timing, voice_id: None, channel: n.channel, note: n.note, velocity: 0.0 }
             });
+        }
+        while let Some(e) = passing {
+            context.send_event(e);
+            passing = context.next_event();
         }
         let latency = self.engine.latency() as u32;
         if latency != self.reported_latency {

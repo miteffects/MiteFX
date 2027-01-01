@@ -10,6 +10,7 @@ mod editor;
 pub mod auto_gain_checks;
 pub mod gates;
 pub mod matrix;
+pub mod midi;
 mod params;
 pub mod reaper;
 pub mod rest;

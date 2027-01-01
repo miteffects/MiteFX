@@ -29,12 +29,14 @@ pub fn draw_mark(cx: &mut DrawCx<'_>, x: f64, y: f64, size: f64) {
 }
 
 /// "Mite" in ExtraBold followed by the plugin name in Medium, as in the header mockups.
-/// The version, where the wrapper set one, stands small and quiet below. Returns the title's width.
+/// The version, where the wrapper set one, stands small and quiet below, after the MIDI socket. Returns the title's width.
 pub fn draw_title(cx: &mut DrawCx<'_>, x: f64, y: f64, plugin: &str) -> f64 {
     let theme = cx.theme;
     let y = match crate::version() {
         Some(version) => {
-            cx.text.draw(cx.scene, version, x, y + 14.0, TextStyle { size: 9.0, ..TextStyle::TITLE.weighted(500.0) }, theme.text_lo, Align::Left);
+            let socket = if cx.host.midi().is_some() { crate::learn::SOCKET + 3.0 } else { 0.0 };
+            crate::learn::draw_socket(cx, x, y + 20.0);
+            cx.text.draw(cx.scene, version, x + socket, y + 14.0, TextStyle { size: 9.0, ..TextStyle::TITLE.weighted(500.0) }, theme.text_lo, Align::Left);
             y - 5.0
         }
         None => y,

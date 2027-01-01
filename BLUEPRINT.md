@@ -131,6 +131,7 @@ MiteFX/
 | Crossover rail: band regions, grips, ghost grips to pull a band in, merging onto a neighbour or off an end, badges with S/M tags, funnels to the cards, the band menu (solo, mute, copy, paste, reset, merge, remove), split/merge/remove/solo on the host's parameters, its help | `mite_ui::widgets::rail` (`Rail<B>`, `RailParams`, `BandMenu`; Shape and Sat, 2026-10-26) |
 | State version, migrations, snapshot/preset fields | `mite_plugin::state` (`migrate` from `Plugin::filter_state`; `session_fields`/`load_session_fields` from `Params::serialize_fields`/`deserialize_fields`) |
 | Golden state test through the real CLAP entry point | `mite_plugin::testing::check_golden_states` (`tests/golden/<plugin>.state.v<N>.json`) |
+| MIDI learn (touch a control, move a knob), its state field and panel | `mite_plugin::midi` (`params` and `controllers`: one line each in the plugin), `mite_ui::learn`, `mite_core::MidiMap` |
 | Parameter golden manifest | `mite_core::manifest` (`tests/golden/<plugin>.params.txt`) |
 | Accent colours, checked: every accent clears the ramp and the semantics by CIEDE2000 15 except the pairs in `rules.accentExceptions` | `docs/design/tokens.json`, test `accents_clear_the_ramp_and_semantics` in `mite_ui::tokens` |
 | CI bundling and validation | add the package to `PACKAGES` and its bundle name to `BUNDLES` in `.github/workflows/ci.yml` |
@@ -846,8 +847,8 @@ FabFilter's strengths:
   - A/B/C/D snapshots and copy between them.
   - Morph slider (where supported).
   - Help, settings and the oversampling or quality selector.
+- **Under the plugin's name:** the version and the MIDI learn socket (`docs/design/midi-learn-brief.md`).
 - **Footer bar:**
-  - MIDI learn.
   - Latency readout.
   - Mix (global dry/wet) and output gain.
   - Auto-gain.
@@ -1052,6 +1053,7 @@ Done and verified on Linux:
   - the untrusted state length could abort the host;
   - parameter values were not rescanned after a state load.
   - and (2026-12-31) tells a plugin of an offline render the host begins without activating it again: `Plugin::process_mode_changed`, on the audio thread. Every plugin with a `set_offline` implements it.
+  2027-01-01: `Plugin::midi_controllers` (cb796ee): MIDI controllers that move parameters, for MIDI learn.
   2026-12-31: `GuiContext` is weak (dc01c14): a plugin that keeps it no longer keeps itself alive (Mite EQ stayed in
   memory after removal). Alternatives looked at the same day: nice-plug, the community successor, has the same state
   format and parameter hashes but no ARA, host access or CLAP hooks, and since 2026-12-18 no maintainer. We stay on
@@ -1134,12 +1136,12 @@ meter, click-free automation.
 
 **Feature gaps (deferred; MVP first, 2026-10-25):** EQ: Character modes, fractional slopes,
 analyzer settings and freeze, typed value entry, phase invert, gain-Q interaction, split into
-L/R or M/S, horizontal zoom, piano display, EQ Sketch, resizing, MIDI learn, EQ Match from another
+L/R or M/S, horizontal zoom, piano display, EQ Sketch, resizing, EQ Match from another
 instance, instance list, surround. Comp: Character saturation, more styles (Versatile, Smooth,
 Upward, TTM, Op-El, Classic, Vocal, Mastering, Pumping), a 6-band side chain EQ with every shape
 and M/S bands, M>S and S>M, input level, mix above 100 %, knee to 72 dB, attack to
-0.005 ms, host-tempo and MIDI triggering, loudness meters, compact layout and resizing, MIDI
-learn, instance list, surround, oversampling above 4×.
+0.005 ms, host-tempo and MIDI triggering, loudness meters, compact layout and resizing,
+instance list, surround, oversampling above 4×.
 
 ### Phase 2: Dynamics core
 

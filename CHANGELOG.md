@@ -7,6 +7,11 @@ What each MiteFX release changed, by plugin. All plugins share one version.
 - A line that starts with **Sound:** changes what an existing project sounds like.
 - Plugins that are not in the downloads yet are left out.
 
+## 0.3.0 (unreleased)
+
+### Every plugin
+- MIDI learn: click the MIDI socket under the plugin's name, touch a control, move a knob on your controller. Links are saved with the project.
+
 ## 0.2.0 (2027-01-01)
 
 ### Every plugin

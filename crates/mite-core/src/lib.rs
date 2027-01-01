@@ -6,6 +6,7 @@
 
 pub mod background;
 pub mod handover;
+pub mod midi;
 pub mod modmatrix;
 pub mod pages;
 pub mod param;
@@ -17,6 +18,7 @@ pub mod telemetry;
 pub mod undo;
 pub mod worker;
 
+pub use midi::MidiMap;
 pub use pages::Pages;
 pub use param::{manifest, BoolSpec, ChoiceSpec, DialCurve, ParamDisplay, ParamScale, ParamSpec};
 pub use param_id::ParamId;

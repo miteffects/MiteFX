@@ -8,7 +8,7 @@ use std::ptr;
 
 use clap_sys::audio_buffer::clap_audio_buffer;
 use clap_sys::entry::clap_plugin_entry;
-use clap_sys::events::{clap_event_header, clap_event_note, clap_event_param_value, clap_input_events, clap_output_events, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_NOTE_OFF, CLAP_EVENT_NOTE_ON, CLAP_EVENT_PARAM_VALUE};
+use clap_sys::events::{clap_event_header, clap_event_midi, clap_event_note, clap_event_param_value, clap_input_events, clap_output_events, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_MIDI, CLAP_EVENT_NOTE_OFF, CLAP_EVENT_NOTE_ON, CLAP_EVENT_PARAM_VALUE};
 use clap_sys::ext::audio_ports::{clap_audio_port_info, clap_plugin_audio_ports, CLAP_EXT_AUDIO_PORTS};
 use clap_sys::ext::latency::{clap_plugin_latency, CLAP_EXT_LATENCY};
 use clap_sys::ext::render::{clap_plugin_render, CLAP_EXT_RENDER, CLAP_RENDER_OFFLINE, CLAP_RENDER_REALTIME};
@@ -40,6 +40,15 @@ pub struct ClapInstance {
     /// have to go down.
     held: Vec<u16>,
     strike: bool,
+    /// The notes (key, going down) and controllers (number, value) the last block sent.
+    pub sent: Vec<Sent>,
+}
+
+/// Something a plugin sent to the instruments after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sent {
+    Note { offset: u32, key: u8, on: bool },
+    Controller { offset: u32, cc: u8, value: u8 },
 }
 
 /// A key going down or up `offset` samples into a block, on MIDI channel `channel` (0…15).
@@ -51,11 +60,21 @@ pub struct Note {
     pub on: bool,
 }
 
+/// A MIDI controller moved to `value` (0…127) `offset` samples into a block.
+#[derive(Debug, Clone, Copy)]
+pub struct Controller {
+    pub offset: u32,
+    pub channel: u8,
+    pub cc: u8,
+    pub value: u8,
+}
+
 /// An input event as CLAP lays it out: either kind begins with its header.
 #[repr(C)]
 union InputEvent {
     header: clap_event_header,
     note: clap_event_note,
+    midi: clap_event_midi,
     param: clap_event_param_value,
 }
 
@@ -104,7 +123,7 @@ impl ClapInstance {
             let plugin = ((*factory).create_plugin.expect("create_plugin"))(factory, &*host, id.as_ptr());
             assert!(!plugin.is_null(), "unknown plugin id {id:?}");
             assert!(((*plugin).init.expect("init"))(plugin), "plugin init failed");
-            Self { entry, plugin, _host: host, active: false, steady: 0, held: Vec::new(), strike: false }
+            Self { entry, plugin, _host: host, active: false, steady: 0, held: Vec::new(), strike: false, sent: Vec::new() }
         }
     }
 
@@ -243,8 +262,18 @@ impl ClapInstance {
         self.play(main, changes, &[]);
     }
 
+    /// [`process`](Self::process) with `controllers` (sorted by offset) moved.
+    pub fn control(&mut self, main: &mut [Vec<f32>], controllers: &[Controller]) {
+        self.run(main, &[], &[], controllers);
+    }
+
     /// [`process`](Self::process) with `notes` (sorted by offset) as well.
     pub fn play(&mut self, main: &mut [Vec<f32>], changes: &[ParamChange], notes: &[Note]) {
+        self.run(main, changes, notes, &[]);
+    }
+
+    /// Everything at once.
+    pub fn run(&mut self, main: &mut [Vec<f32>], changes: &[ParamChange], notes: &[Note], controllers: &[Controller]) {
         assert!(self.active, "activate first");
         let frames = main.iter().map(Vec::len).min().unwrap_or(0);
         let ins = self.ports(true);
@@ -270,6 +299,10 @@ impl ClapInstance {
             let header = header(std::mem::size_of::<clap_event_note>(), n.offset, if n.on { CLAP_EVENT_NOTE_ON } else { CLAP_EVENT_NOTE_OFF });
             (n.offset, InputEvent { note: clap_event_note { header, note_id: -1, port_index: 0, channel: i16::from(n.channel), key: i16::from(n.key), velocity: 0.8 } })
         }));
+        events.extend(controllers.iter().map(|c| {
+            let header = header(std::mem::size_of::<clap_event_midi>(), c.offset, CLAP_EVENT_MIDI);
+            (c.offset, InputEvent { midi: clap_event_midi { header, port_index: 0, data: [0xb0 | c.channel, c.cc, c.value] } })
+        }));
         // Stable: at one offset the parameters come first, as they were given.
         events.sort_by_key(|e| e.0);
         unsafe extern "C" fn size(list: *const clap_input_events) -> u32 {
@@ -284,11 +317,29 @@ impl ClapInstance {
                 (&raw const events[index as usize].1).cast()
             }
         }
-        unsafe extern "C" fn push(_: *const clap_output_events, _: *const clap_event_header) -> bool {
+        unsafe extern "C" fn push(list: *const clap_output_events, event: *const clap_event_header) -> bool {
+            // SAFETY: `ctx` is the Vec below, which outlives the call; an event of a type is laid
+            // out as that type says.
+            unsafe {
+                let sent = &mut *((*list).ctx as *mut Vec<Sent>);
+                let offset = (*event).time;
+                match (*event).type_ {
+                    on @ (CLAP_EVENT_NOTE_ON | CLAP_EVENT_NOTE_OFF) => sent.push(Sent::Note { offset, key: (*event.cast::<clap_event_note>()).key as u8, on: on == CLAP_EVENT_NOTE_ON }),
+                    CLAP_EVENT_MIDI => {
+                        let [status, cc, value] = (*event.cast::<clap_event_midi>()).data;
+                        if status & 0xf0 == 0xb0 {
+                            sent.push(Sent::Controller { offset, cc, value });
+                        }
+                    }
+                    _ => {}
+                }
+            }
             true
         }
+        self.sent.clear();
+        self.sent.reserve(events.len() + 64);
         let in_events = clap_input_events { ctx: &events as *const _ as *mut c_void, size: Some(size), get: Some(get) };
-        let out_events = clap_output_events { ctx: ptr::null_mut(), try_push: Some(push) };
+        let out_events = clap_output_events { ctx: (&raw mut self.sent).cast(), try_push: Some(push) };
         let process = clap_process {
             steady_time: self.steady,
             frames_count: frames as u32,
