@@ -8,7 +8,7 @@ use crate::reaper::TrackItems;
 type Ptr = *mut c_void;
 
 /// A track of the project.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct SessionTrack {
     /// REAPER's name for it that never changes.
     pub id: String,
@@ -18,7 +18,14 @@ pub struct SessionTrack {
     pub is_folder: bool,
     pub items: usize,
     pub receives: usize,
+    /// How loud its fader and pan play it on the left and right (0: muted), its phase with it.
+    pub gain: (f64, f64),
+    /// Effects that change what it plays. (One that only lines up, cuts, tunes or shows does not.)
+    pub changed: bool,
 }
+
+/// Effects after which a track still plays what was recorded.
+const PLAIN: [&str; 4] = ["Mite Kit", "Mite Tuner", "Mite Analyzer", "Mite Mix"];
 
 /// An effect to put on a new track.
 #[derive(Debug, Clone, PartialEq)]
@@ -80,6 +87,9 @@ pub(crate) struct SessionApi {
     fx_param: unsafe extern "C" fn(Ptr, c_int, c_int) -> f64,
     exists: unsafe extern "C" fn(Ptr, Ptr, *const c_char) -> bool,
     enable_fx: unsafe extern "C" fn(Ptr, c_int, bool),
+    fx_count: unsafe extern "C" fn(Ptr) -> c_int,
+    fx_name: unsafe extern "C" fn(Ptr, c_int, *mut c_char, c_int) -> bool,
+    fx_enabled: unsafe extern "C" fn(Ptr, c_int) -> bool,
     begin: unsafe extern "C" fn(Ptr),
     end: unsafe extern "C" fn(Ptr, *const c_char, c_int),
     hold_ui: unsafe extern "C" fn(c_int),
@@ -119,6 +129,9 @@ impl SessionApi {
             fx_param: f!(c"TrackFX_GetParamNormalized"),
             exists: f!(c"ValidatePtr2"),
             enable_fx: f!(c"TrackFX_SetEnabled"),
+            fx_count: f!(c"TrackFX_GetCount"),
+            fx_name: f!(c"TrackFX_GetFXName"),
+            fx_enabled: f!(c"TrackFX_GetEnabled"),
             begin: f!(c"Undo_BeginBlock2"),
             end: f!(c"Undo_EndBlock2"),
             hold_ui: f!(c"PreventUIRefresh"),
@@ -137,6 +150,33 @@ impl SessionApi {
     }
 
     /// # Safety
+    /// Main thread; `track` exists.
+    unsafe fn gain(&self, track: Ptr) -> (f64, f64) {
+        // SAFETY: as the caller promises.
+        let value = |what: &CStr| unsafe { (self.value)(track, what.as_ptr()) };
+        if value(c"B_MUTE") != 0.0 {
+            return (0.0, 0.0);
+        }
+        let (v, pan) = (value(c"D_VOL") * if value(c"B_PHASE") != 0.0 { -1.0 } else { 1.0 }, value(c"D_PAN"));
+        (v * (1.0 - pan).min(1.0), v * (1.0 + pan).min(1.0))
+    }
+
+    /// # Safety
+    /// Main thread; `track` exists.
+    unsafe fn changed(&self, track: Ptr) -> bool {
+        // SAFETY: as the caller promises; the buffer is as long as said.
+        unsafe {
+            (self.value)(track, c"I_FXEN".as_ptr()) != 0.0
+                && (0..(self.fx_count)(track)).any(|fx| {
+                    let mut buf = [0u8; 256];
+                    (self.fx_name)(track, fx, buf.as_mut_ptr().cast(), 255);
+                    let name = String::from_utf8_lossy(&buf[..buf.iter().position(|b| *b == 0).unwrap_or(0)]).into_owned();
+                    (self.fx_enabled)(track, fx) && !PLAIN.iter().any(|p| name.contains(p))
+                })
+        }
+    }
+
+    /// # Safety
     /// Main thread; `project` exists.
     unsafe fn list(&self, project: Ptr) -> (Vec<Ptr>, Vec<SessionTrack>) {
         let (mut pointers, mut out, mut around): (Vec<Ptr>, Vec<SessionTrack>, Vec<usize>) = (Vec::new(), Vec::new(), Vec::new());
@@ -149,7 +189,7 @@ impl SessionApi {
                 }
                 let step = (self.value)(t, c"I_FOLDERDEPTH".as_ptr()) as i32;
                 let count = |n: c_int| usize::try_from(n).unwrap_or(0);
-                out.push(SessionTrack { id: self.get_text(t, c"GUID"), name: self.get_text(t, c"P_NAME"), folder: around.last().copied(), is_folder: step > 0, items: count((self.items)(t)), receives: count((self.sends)(t, -1)) });
+                out.push(SessionTrack { id: self.get_text(t, c"GUID"), name: self.get_text(t, c"P_NAME"), folder: around.last().copied(), is_folder: step > 0, items: count((self.items)(t)), receives: count((self.sends)(t, -1)), gain: self.gain(t), changed: self.changed(t) });
                 pointers.push(t);
                 if step > 0 {
                     around.push(out.len() - 1);
@@ -200,6 +240,23 @@ impl TrackItems {
         let (api, project) = self.session_api()?;
         // SAFETY: on the main thread, a project that exists.
         Some(unsafe { api.list(project) }.1)
+    }
+
+    fn nth(&self, i: usize) -> Option<Ptr> {
+        let (api, project) = self.session_api()?;
+        // SAFETY: on the main thread, a project that exists; a place past the last gives null.
+        Some(unsafe { (api.track)(project, i as c_int) }).filter(|t| !t.is_null())
+    }
+
+    /// The rate of track `i`'s files, and from where to where it plays something, s.
+    pub fn plays_from_to(&self, i: usize) -> Option<(u32, (f64, f64))> {
+        let (track, rate) = (self.nth(i)?, self.file_rate_of(self.nth(i)?)?);
+        Some((rate, self.span_of(track, rate)?))
+    }
+
+    /// What track `i` plays before its effects and fader: as [`Self::read`].
+    pub fn read_track(&self, i: usize, from: i64, rate: u32, n: usize, budget: std::time::Duration) -> Option<Vec<f32>> {
+        self.read_of(self.nth(i)?, from, rate, n, budget)
     }
 
     /// Carries `change` out, or says why nothing was done. The undo step stays open until

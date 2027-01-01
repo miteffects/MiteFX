@@ -21,17 +21,39 @@ fn click(v: &mut MixView, pos: Point) {
     v.tick(&host);
 }
 
+/// Until the build that runs is through.
+fn built(desk: &mite_mix::desk::Desk) {
+    let start = std::time::Instant::now();
+    while desk.listening().is_some() {
+        assert!(start.elapsed().as_secs() < 60, "it listens for ever");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_build_that_is_stopped_changes_nothing() {
+    let (desk, project) = common::playing(&BARE, vec![vec![0.1; 48_000 * 20]; BARE.len()]);
+    desk.build(desk.picture());
+    desk.stop();
+    built(&desk);
+    assert!(project.1.lock().unwrap().is_empty());
+    assert!(!desk.picture().plan.new.is_empty());
+}
+
 #[test]
 fn build_makes_what_was_shown_and_then_has_nothing_left_to_do() {
     let (desk, project) = desk(&BARE);
     let mut v = MixView::new(desk.clone());
     assert_eq!(desk.picture().plan.new.len(), 7);
     click(&mut v, MixView::build_point());
+    built(&desk);
+    v.tick(&MemoryParamHost::new());
     let names = |p: &common::Fake| p.0.lock().unwrap().1.iter().map(|t| t.name.clone()).collect::<Vec<_>>();
     assert_eq!(names(&project), ["Click", "DRUMS", "KICK", "Kick In", "Kick Sub", "SNARE", "SN Top", "SN Bot", "TOMS", "Rack", "Floor", "HH", "OH", "OH L", "OH R", "DRUM FAT", "DRUM ROOM", "Bass DI", "GTR L", "GTR R", "Mark", "Lead Vox", "BGV 1"]);
     assert!(desk.note().starts_with("7 tracks added"), "{}", desk.note());
     assert!(desk.picture().plan.new.is_empty(), "built once, nothing is missing: {:?}", desk.picture().plan);
     click(&mut v, MixView::build_point());
+    built(&desk);
     assert_eq!(project.1.lock().unwrap().len(), 1, "a second press does nothing");
 }
 
@@ -41,6 +63,7 @@ fn a_project_changed_since_is_left_alone() {
     let shown = desk.picture();
     project.0.lock().unwrap().1[3].name = "Something".into();
     desk.build(shown);
+    built(&desk);
     assert!(project.1.lock().unwrap().is_empty());
     assert_eq!(desk.note(), "The project has changed since");
 }
@@ -51,6 +74,7 @@ fn the_undo_step_is_always_closed_once() {
     let closed = |p: &common::Fake| p.2.load(std::sync::atomic::Ordering::Acquire);
     let (gone, project) = desk(&BARE);
     gone.build(gone.picture());
+    built(&gone);
     assert_eq!(closed(&project), 0);
     gone.set_host(None);
     assert_eq!(closed(&project), 1, "the plugin was removed");

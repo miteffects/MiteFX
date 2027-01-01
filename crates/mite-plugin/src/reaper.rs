@@ -187,6 +187,7 @@ pub struct TrackItems {
 /// off where it stopped, when the file's rate is not the project's.)
 struct Reading {
     accessor: *mut c_void,
+    track: *mut c_void,
     /// The media playback offset, s, and the song sample and rate it reads next at.
     late: f64,
     next: i64,
@@ -310,7 +311,11 @@ impl TrackItems {
     /// The sample rate of the track's files: the first item's that has one. Read at that rate the
     /// items come some thirty times faster than converted to another.
     pub fn file_rate(&self) -> Option<u32> {
-        let (track, f) = (self.track()?, self.api.files.as_ref()?);
+        self.file_rate_of(self.track()?)
+    }
+
+    pub(crate) fn file_rate_of(&self, track: *mut c_void) -> Option<u32> {
+        let f = self.api.files.as_ref().filter(|_| self.on_main())?;
         // SAFETY: on the main thread; each comes from the one before and is checked.
         unsafe {
             (0..(f.items)(track)).find_map(|i| {
@@ -429,9 +434,11 @@ impl TrackItems {
     }
 
     /// A reader on the track, and the track's media playback offset, s (the reader leaves it out,
-    /// the effects hear it); `None` off the main thread or on no track (an item's own effects).
-    fn open(&self, rate: u32) -> Option<(*mut c_void, f64)> {
-        let track = self.track()?;
+    /// the effects hear it); `None` off the main thread. `track` exists.
+    fn open(&self, track: *mut c_void, rate: u32) -> Option<(*mut c_void, f64)> {
+        if !self.on_main() {
+            return None;
+        }
         // SAFETY: on the main thread, a track that exists.
         unsafe {
             let offset = self.late(track, rate);
@@ -442,7 +449,11 @@ impl TrackItems {
 
     /// From where to where in the song, s, there are items.
     pub fn span(&self, rate: u32) -> Option<(f64, f64)> {
-        let (a, late) = self.open(rate)?;
+        self.span_of(self.track()?, rate)
+    }
+
+    pub(crate) fn span_of(&self, track: *mut c_void, rate: u32) -> Option<(f64, f64)> {
+        let (a, late) = self.open(track, rate)?;
         // SAFETY: just opened, on the main thread.
         let (from, to) = unsafe {
             let span = ((self.api.start)(a) + late, (self.api.end)(a) + late);
@@ -456,14 +467,18 @@ impl TrackItems {
     /// items; as many of `n` samples as fit into `budget`, at least one chunk. Slices that follow
     /// each other are read as one; [`Self::close`] when done.
     pub fn read(&self, from: i64, rate: u32, n: usize, budget: std::time::Duration) -> Option<Vec<f32>> {
+        self.read_of(self.track()?, from, rate, n, budget)
+    }
+
+    pub(crate) fn read_of(&self, track: *mut c_void, from: i64, rate: u32, n: usize, budget: std::time::Duration) -> Option<Vec<f32>> {
         let t = std::time::Instant::now();
         if !self.on_main() {
             return None;
         }
-        if !self.reading().as_ref().is_some_and(|r| r.next == from && r.rate == rate) {
+        if !self.reading().as_ref().is_some_and(|r| r.next == from && r.rate == rate && r.track == track) {
             self.close();
-            let (accessor, late) = self.open(rate)?;
-            *self.reading() = Some(Reading { accessor, late, next: from, rate });
+            let (accessor, late) = self.open(track, rate)?;
+            *self.reading() = Some(Reading { accessor, track, late, next: from, rate });
         }
         let mut reading = self.reading();
         let r = reading.as_mut()?;

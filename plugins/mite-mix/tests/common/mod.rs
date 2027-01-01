@@ -10,7 +10,7 @@ use mite_plugin::session::{Change, Open, SessionTrack};
 pub const BARE: [&str; 16] = ["Click", "Kick In", "Kick Sub", "SN Top", "SN Bot", "Rack", "Floor", "HH", "OH L", "OH R", "Bass DI", "GTR L", "GTR R", "Mark", "Lead Vox", "BGV 1"];
 
 #[derive(Default)]
-pub struct Fake(pub Mutex<(i32, Vec<SessionTrack>)>, pub Mutex<Vec<Change>>, pub std::sync::atomic::AtomicU32);
+pub struct Fake(pub Mutex<(i32, Vec<SessionTrack>)>, pub Mutex<Vec<Change>>, pub std::sync::atomic::AtomicU32, pub Vec<Vec<f32>>);
 
 impl Project for Fake {
     fn edits(&self) -> Option<i32> {
@@ -40,6 +40,14 @@ impl Project for Fake {
         self.1.lock().unwrap().push(c.clone());
         Ok(Open::default())
     }
+    fn plays(&self, i: usize) -> Option<(u32, (f64, f64))> {
+        let x = self.3.get(i)?;
+        Some((48_000, (0.0, x.len() as f64 / 48_000.0)))
+    }
+    fn read(&self, i: usize, from: i64, _: u32, n: usize) -> Option<Vec<f32>> {
+        let from = from as usize;
+        Some(self.3[i][from..from + n].to_vec())
+    }
     fn arrived(&self, _: &Open) -> bool {
         false
     }
@@ -50,8 +58,13 @@ impl Project for Fake {
 
 /// A desk over recorded tracks of these names.
 pub fn desk(names: &[&str]) -> (Arc<Desk>, Arc<Fake>) {
-    let tracks = names.iter().enumerate().map(|(i, n)| SessionTrack { id: format!("{i}"), name: (*n).to_owned(), items: 1, ..SessionTrack::default() }).collect();
-    let fake = Arc::new(Fake(Mutex::new((1, tracks)), Mutex::default(), 0.into()));
+    playing(names, Vec::new())
+}
+
+/// The same, with what each track plays (48 kHz).
+pub fn playing(names: &[&str], sounds: Vec<Vec<f32>>) -> (Arc<Desk>, Arc<Fake>) {
+    let tracks = names.iter().enumerate().map(|(i, n)| SessionTrack { id: format!("{i}"), name: (*n).to_owned(), items: 1, gain: (1.0, 1.0), ..SessionTrack::default() }).collect();
+    let fake = Arc::new(Fake(Mutex::new((1, tracks)), Mutex::default(), 0.into(), sounds));
     let desk = Arc::new(Desk::default());
     desk.set_host(Some((fake.clone(), Arc::new(|job| job()))));
     desk.look();

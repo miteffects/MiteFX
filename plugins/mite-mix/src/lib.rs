@@ -11,6 +11,7 @@ use nih_plug::prelude::*;
 
 pub mod desk;
 pub mod editor;
+pub mod measure;
 pub mod params;
 
 use desk::Desk;

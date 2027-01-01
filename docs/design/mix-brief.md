@@ -25,15 +25,17 @@ then works the real tracks from one window. Drums first, then the other parts of
 - Nothing is created without Build, and one undo takes all of it back.
 - A macro moves from where the setting is now, so a change made by hand survives it.
 - Automation goes on the real tracks, not on the macros.
+- **Nothing it adds delays the sound** (user, 2027-01-02: these mixes are needed while still recording): no
+  limiter, no lookahead, no linear phase, Sat at 1×. Even 5 samples can cost a whole buffer in REAPER.
 - REAPER only: it is the host that lets a plugin do this.
 
 ## Drums
 
 ```
 DRUMS          Comp > EQ > Sat
-  KICK         Shape > Comp > Sat > Limit     in, out, sub
-  SNARE        Shape > Comp > Sat > Limit     top, bottom, side
-  TOMS         Shape > Comp > Sat > Limit
+  KICK         Shape > Comp > Sat             in, out, sub
+  SNARE        Shape > Comp > Sat             top, bottom, side
+  TOMS         Shape > Comp > Sat        
   hat, rooms, percussion
 OH             Comp > EQ                      beside the drums: what crushes them leaves the cymbals alone
 DRUM FAT       EQ > Comp                      parallel, sends from KICK, SNARE and TOMS
@@ -54,9 +56,15 @@ the bus; Smash and Room are the two sends.
   the tracks with what each is taken for (a menu corrects it, kept with the project), the project as
   Build would leave it, and Build. REAPER's side is `mite_plugin::session`. If the project has changed
   since it was drawn, nothing is done.
-  - The chains on the buses are there but switched off, until their settings are measured: an effect at
-    its defaults would change the sound for no reason. DRUM FAT (−34 dB, 8:1, 3 ms, 80 ms) and DRUM
-    ROOM (1.2 s, all wet) are on. Sends start at −3 to −12 dB, least from the kick.
+  - **Build listens first** (2027-01-02, `measure`): two minutes from the song's middle, each bus through
+    the plugins' own engines on its busiest 12 s. Shape brings the attack up to a punch per drum (19, 25,
+    24 dB over what follows; +6.6, +4.4, +4.0 dB on the recording it was tuned by) and the ring where it
+    stands clear of the bleed; Comp takes 4 dB off the middle hit (2 dB on DRUMS, 3 on OH, 12 on DRUM
+    FAT); Sat is driven until the hits stand 1 to 1.5 dB less over the rest. Every effect leaves the level
+    as it was. DRUM FAT lies 9 dB under the drums, DRUM ROOM 15. A 6 dB softer recording gets 6 dB lower
+    thresholds (tested).
+  - The EQs on DRUMS and OH are there, switched off: tone is taste. A bus whose tracks have other effects
+    on, or too few hits, is built with its chain off, and the window says so.
   - The undo step stays open until the new effects have their settings (an effect that plays takes them
     with its next audio block): closed at once, a later undo would bring back their defaults.
   - Checked in REAPER with VST3 and CLAP: effects, sends, folders and selection that were there stay,
@@ -64,6 +72,6 @@ the bus; Smash and Room are the two sends.
 
 ## Next
 
-1. Listening to what names leave open. Measured settings and a rough balance.
+1. Listening to what names leave open. A rough balance of the faders.
 2. The window with macros.
 3. Bass, guitars, vocals, keys, each with its sends.

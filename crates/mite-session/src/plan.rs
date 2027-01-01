@@ -24,7 +24,8 @@ pub enum Place {
     New(usize),
 }
 
-/// The effects on a new track, first to last. Their settings come later, from the sound.
+/// The effects on a new track, first to last. Their settings come from the sound. None that has to
+/// delay it (a limiter): the mix is set up while the band still records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Chain {
     /// One drum's microphones together.
@@ -41,7 +42,7 @@ pub enum Chain {
 impl Chain {
     pub fn effects(self) -> &'static [&'static str] {
         match self {
-            Chain::Drum => &["Mite Shape", "Mite Comp", "Mite Sat", "Mite Limit"],
+            Chain::Drum => &["Mite Shape", "Mite Comp", "Mite Sat"],
             Chain::Drums => &["Mite Comp", "Mite EQ", "Mite Sat"],
             Chain::Overheads => &["Mite Comp", "Mite EQ"],
             Chain::Fat => &["Mite EQ", "Mite Comp"],

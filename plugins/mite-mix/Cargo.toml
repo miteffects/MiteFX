@@ -13,11 +13,17 @@ crate-type = ["cdylib", "lib"]
 
 [dependencies]
 mite-core.workspace = true
+mite-dsp.workspace = true
 mite-plugin.workspace = true
 mite-session.workspace = true
 mite-ui.workspace = true
 nih_plug.workspace = true
 serde_json.workspace = true
+# The engines its settings are tried on.
+mite_comp_core = { path = "../mite-comp/core" }
+mite_eq_core = { path = "../mite-eq/core" }
+mite_sat_core = { path = "../mite-sat/core" }
+mite_verb_core = { path = "../mite-verb/core" }
 
 [dev-dependencies]
 baseview.workspace = true

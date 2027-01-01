@@ -127,7 +127,8 @@ impl MixView {
                 Some((Place::New(n), _)) => self.shown.plan.new[*n].chain.effects().join("  ›  "),
                 _ => "Yours, with everything on it".into(),
             },
-            Some(Over::Build) => "Adds what is lit, in one undo step — nothing of yours is changed".into(),
+            Some(Over::Build) if self.desk.listening().is_some() => "Listening to your tracks — click to stop, nothing has changed yet".into(),
+            Some(Over::Build) => "Listens, then adds what is lit, in one undo step — nothing of yours is changed".into(),
             None => "Mite Mix — sets up the mix, never touches the sound".into(),
         }
     }
@@ -242,11 +243,18 @@ impl View for MixView {
         };
         fitted(cx, &says, 20.0, BUILD.center().y, BUILD.x0 - 40.0, ink, 600.0);
         let hot = self.over == Some(Over::Build) && new > 0;
+        let listening = self.desk.listening();
         raised(cx.scene, RoundedRect::from_rect(BUILD, 8.0), theme.panel_control, if new > 0 { theme.gain_up } else { theme.panel_control_border }, theme.shadows);
+        if let Some(done) = listening {
+            let filled = Rect { x1: BUILD.x0 + BUILD.width() * f64::from(done), ..BUILD };
+            cx.scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &RoundedRect::from_rect(BUILD.inset(-1.0), 7.0));
+            cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.gain_up.multiply_alpha(0.3), None, &filled);
+            cx.scene.pop_layer();
+        }
         if hot {
             cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.gain_up.multiply_alpha(0.16), None, &RoundedRect::from_rect(BUILD, 8.0));
         }
-        cx.text.draw(cx.scene, "Build", BUILD.center().x, BUILD.center().y - 8.5, TextStyle::BODY.sized(13.5).weighted(700.0), if new > 0 { theme.text_hi } else { theme.text_disabled }, Align::Center);
+        cx.text.draw(cx.scene, if listening.is_some() { "Listening" } else { "Build" }, BUILD.center().x, BUILD.center().y - 8.5, TextStyle::BODY.sized(13.5).weighted(700.0), if new > 0 { theme.text_hi } else { theme.text_disabled }, Align::Center);
 
         Help::default().text(self.help()).draw(cx, Rect::new(0.0, HEIGHT - HELP, WIDTH, HEIGHT));
         if let Some((_, menu)) = &self.menu {
@@ -290,7 +298,11 @@ impl View for MixView {
                     true
                 }
                 Some(Over::Build) => {
-                    self.desk.build(self.shown.clone());
+                    if self.desk.listening().is_some() {
+                        self.desk.stop();
+                    } else {
+                        self.desk.build(self.shown.clone());
+                    }
                     true
                 }
                 _ => false,

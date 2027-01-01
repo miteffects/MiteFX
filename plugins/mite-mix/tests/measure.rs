@@ -1,0 +1,117 @@
+//! What the settings are measured to do, on made-up drums.
+
+mod common;
+
+use std::f32::consts::TAU;
+
+use mite_mix::measure::{measure, Sound};
+use mite_plugin::session::Effect;
+use mite_session::{plan, recognise, Plan, Track};
+use nih_plug::prelude::Params;
+
+const FS: f32 = 48_000.0;
+
+/// A drum of `hz` hit every `gap` s, not twice the same, over a quiet wash.
+fn drum(hz: f32, gap: f32, ring: f32, level: f32) -> Vec<f32> {
+    let (mut noise, n) = (1u32, (20.0 * FS) as usize);
+    (0..n)
+        .map(|i| {
+            noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let hiss = noise as f32 / u32::MAX as f32 * 2.0 - 1.0;
+            let t = i as f32 / FS;
+            let (hit, since) = ((t / gap) as u32, t % gap);
+            let hard = [1.0, 0.8, 0.9, 0.7][hit as usize % 4];
+            level * (hard * (0.7 * (TAU * hz * since).sin() * (-since / ring).exp() + 0.5 * hiss * (-since / 0.004).exp()) + 0.002 * hiss)
+        })
+        .collect()
+}
+
+const NAMES: [&str; 5] = ["Kick In", "SN Top", "Floor Tom", "HH", "OH"];
+
+fn kit(level: f32) -> Vec<Vec<f32>> {
+    let parts = [drum(60.0, 0.5, 0.08, level), drum(190.0, 1.0, 0.1, level), drum(90.0, 2.0, 0.25, level), drum(6000.0, 0.25, 0.03, 0.2 * level)];
+    let over = (0..parts[0].len()).map(|i| parts.iter().map(|p| 0.4 * p[i]).sum()).collect();
+    parts.into_iter().chain([over]).collect()
+}
+
+fn set_for(level: f32) -> (Plan, Vec<Option<Vec<Effect>>>) {
+    let tracks: Vec<Track> = NAMES.iter().map(|n| Track { name: (*n).into(), folder: None, is_folder: false, is_return: false, is: recognise(n, &[]) }).collect();
+    let plan = plan(&tracks);
+    let sounds: Vec<_> = kit(level).into_iter().map(|x| Some(Sound { rate: FS, sides: [x.clone(), x] })).collect();
+    let set = measure(&tracks, &plan, &sounds);
+    (plan, set)
+}
+
+fn value(set: &[Option<Vec<Effect>>], track: usize, effect: &str, name: &str) -> f64 {
+    let e = set[track].as_ref().and_then(|e| e.iter().find(|e| e.name == effect)).unwrap_or_else(|| panic!("no {effect}"));
+    e.set.iter().find(|s| s.0 == name).unwrap_or_else(|| panic!("no {name}")).1
+}
+
+/// Recorded 6 dB softer, the compressors act 6 dB lower, and what has no level stays.
+#[test]
+fn a_softer_recording_gets_lower_thresholds_and_nothing_else() {
+    let ((plan, loud), (_, soft)) = (set_for(0.8), set_for(0.4));
+    for (i, n) in plan.new.iter().enumerate().filter(|(_, n)| n.name != "DRUM ROOM") {
+        let threshold = |s: &[Option<Vec<Effect>>]| value(s, i, "Mite Comp", "Stage 1 Threshold") * 60.0 - 60.0;
+        let (a, b) = (threshold(&loud), threshold(&soft));
+        assert!((a - b - 6.0).abs() < 0.8, "{}: {a} {b}", n.name);
+        assert!(a < -3.0 && b > -57.0, "{}: {a} {b}", n.name);
+    }
+    for name in ["KICK", "SNARE", "TOMS"] {
+        let i = plan.new.iter().position(|n| n.name == name).expect("bus");
+        for p in ["Band 1 Attack", "Band 1 Sustain", "Output"] {
+            assert!((value(&loud, i, "Mite Shape", p) - value(&soft, i, "Mite Shape", p)).abs() < 0.006, "{name} {p}");
+        }
+    }
+}
+
+/// The mix is set up while the band still records: nothing that has to delay the sound.
+/// (Each engine's own delay is asserted as it is tried.)
+#[test]
+fn nothing_delays_the_sound() {
+    let (_, set) = set_for(0.8);
+    for e in set.iter().flatten().flatten() {
+        assert_ne!(e.name, "Mite Limit");
+        assert!(!e.set.iter().any(|(n, v)| n.contains("Lookahead") && *v > 0.0), "{e:?}");
+        assert!(e.name != "Mite Sat" || !e.on || e.set.contains(&("Oversampling", 0.0)), "{e:?}");
+    }
+}
+
+/// A name that is not there would be passed over in silence.
+#[test]
+fn every_setting_has_its_parameter() {
+    let (_, set) = set_for(0.8);
+    let names = |p: &dyn Params| -> Vec<String> { p.param_map().iter().map(|(_, p, _)| unsafe { p.name() }.to_owned()).collect() };
+    let (comp, eq, sat, verb) = (names(&mite_comp_core::params::CompParams::default()), names(&mite_eq_core::params::EqParams::default()), names(&mite_sat_core::params::SatParams::default()), names(&mite_verb_core::params::VerbParams::default()));
+    let mut seen = 0;
+    for e in set.iter().flatten().flatten() {
+        let there = match e.name { "Mite Comp" => &comp, "Mite EQ" => &eq, "Mite Sat" => &sat, "Mite Verb" => &verb, _ => continue };
+        for (n, v) in &e.set {
+            assert!(there.iter().any(|t| t == n), "{} has no {n}", e.name);
+            assert!((0.0..=1.0).contains(v), "{} {n} {v}", e.name);
+            seen += 1;
+        }
+    }
+    assert!(seen > 30);
+}
+
+#[test]
+fn what_says_nothing_stays_unset() {
+    let tracks: Vec<Track> = NAMES.iter().map(|n| Track { name: (*n).into(), folder: None, is_folder: false, is_return: false, is: recognise(n, &[]) }).collect();
+    let p = plan(&tracks);
+    assert!(measure(&tracks, &p, &vec![None; NAMES.len()]).iter().all(Option::is_none));
+    assert!(measure(&tracks, &p, &vec![Some(Sound::silent(FS, 48_000)); NAMES.len()]).iter().all(Option::is_none));
+}
+
+/// All the way: the tracks are built with what was measured on them.
+#[test]
+fn a_build_sets_what_it_heard() {
+    let (desk, project) = common::playing(&NAMES, kit(0.8));
+    desk.build(desk.picture());
+    while desk.listening().is_some() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let change = project.1.lock().unwrap().last().cloned().expect("built");
+    assert!(change.add.iter().all(|a| a.effects.iter().any(|e| e.on)), "{:?}", change.add);
+    assert!(desk.note().contains("added and set"), "{}", desk.note());
+}
