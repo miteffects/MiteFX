@@ -20,6 +20,7 @@ use mite_ui::session::{Session, SessionConfig};
 use mite_ui::widgets::footer::draw_dropdown_button;
 use mite_ui::widgets::eq_icons::{draw_slope_icon, draw_type_icon};
 use mite_ui::widgets::{ease_range, Dropdown, DropdownEvent, Footer, FooterDial, FooterToggle, Help, Knob, KnobKind, LevelMeter, RangePicker, Readout, ToggleGlyph, READOUT_FLOOR_DB};
+use mite_ui::widgets::eq_hover::{draw_cursor, draw_ghost, note_name};
 use mite_ui::{Align, DrawCx, Key, MouseButton, ParamHost, RecordingHost, TextStyle, UiEvent, View};
 
 use crate::dsp::{PhaseMode, LP_RESOLUTIONS};
@@ -204,31 +205,7 @@ fn sy(db: f64) -> f64 {
     PLOT_TOP + (-db / 90.0) * (PLOT_BOT - PLOT_TOP)
 }
 
-/// The shape a new band takes at `freq` (auto shape): cuts at the extremes, shelves in the
-/// low and high ends, a Bell between.
-pub fn auto_kind(freq: f64) -> BandType {
-    if freq < 30.0 {
-        BandType::LowCut
-    } else if freq < 70.0 {
-        BandType::LowShelf
-    } else if freq > 15_000.0 {
-        BandType::HighCut
-    } else if freq > 9_000.0 {
-        BandType::HighShelf
-    } else {
-        BandType::Bell
-    }
-}
-
-fn note_name(freq: f64) -> String {
-    const NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
-    let midi = 69.0 + 12.0 * (freq / 440.0).log2();
-    let n = midi.round();
-    let cents = ((midi - n) * 100.0).round() as i32;
-    let idx = (n as i32).rem_euclid(12) as usize;
-    let octave = (n as i32).div_euclid(12) - 1;
-    format!("{}{} {}{} ct", NAMES[idx], octave, if cents < 0 { "−" } else { "+" }, cents.abs())
-}
+pub use mite_ui::widgets::eq_hover::auto_kind;
 
 /// Host ids for one band, built once.
 struct BandIds {
@@ -3433,8 +3410,7 @@ impl EqView {
     /// The band a click would make, as a ghost: its curve dashed over a faint fill, its node.
     fn draw_auto_preview(&self, cx: &mut DrawCx<'_>) {
         let Some(s) = self.auto_preview(cx.host) else { return };
-        let theme = cx.theme;
-        let color = Self::new_band_color(theme);
+        let color = Self::new_band_color(cx.theme);
         let xs: Vec<(f64, Option<usize>)> = (0..POINTS).map(|i| (grid_x(i), None)).collect();
         let values = self.curve_at(&s, &xs, self.sample_rate());
         let clamp = |db: f64| gy(if db.is_nan() { 0.0 } else { db.clamp(-40.0, 40.0) });
@@ -3443,11 +3419,7 @@ impl EqView {
         fill.line_to((PLOT_W, MID));
         fill.line_to((0.0, MID));
         fill.close_path();
-        cx.scene.fill(Fill::NonZero, Affine::IDENTITY, color.multiply_alpha(0.08), None, &fill);
-        cx.scene.stroke(&Stroke::new(1.5).with_dashes(0.0, [5.0, 4.0]), Affine::IDENTITY, color.multiply_alpha(0.75), None, &curve);
-        let node = Point::new(fx(s.freq), gy(s.gain_db));
-        cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.display.multiply_alpha(0.6), None, &Circle::new(node, 6.0));
-        cx.scene.stroke(&Stroke::new(1.4), Affine::IDENTITY, color.multiply_alpha(0.8), None, &Circle::new(node, 6.0));
+        draw_ghost(cx, &curve, &fill, Point::new(fx(s.freq), gy(s.gain_db)), color);
     }
 
     /// Where the pointer is on the plot (as Pro-Q shows it): a faint hairline, the frequency and
@@ -3458,29 +3430,11 @@ impl EqView {
         if p.x < 0.0 || p.x >= PLOT_W || p.y < PLOT_TOP || p.y > PLOT_BOT || over_panel || self.menu.is_some() || self.session.menu_open() {
             return;
         }
-        let theme = cx.theme;
-        cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, theme.text_lo.multiply_alpha(0.35), None, &Line::new((p.x.round() + 0.5, PLOT_TOP), (p.x.round() + 0.5, PLOT_BOT)));
-        let pill = |cx: &mut DrawCx<'_>, text: &str, x: f64, y: f64, align: Align| {
-            let style = TextStyle::READOUT.sized(11.0);
-            let w = f64::from(cx.text.measure(text, style)) + 16.0;
-            let x0 = match align {
-                Align::Left => x,
-                Align::Right => x - w,
-                Align::Center => x - 0.5 * w,
-            }
-            .clamp(2.0, PLOT_W - w - 2.0);
-            let r = RoundedRect::new(x0, y, x0 + w, y + 20.0, 10.0);
-            cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.panel_control, None, &r);
-            cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, theme.accent.multiply_alpha(0.8), None, &r);
-            cx.text.draw(cx.scene, text, x0 + 0.5 * w, y + 4.0, style, theme.text_hi, Align::Center);
-        };
         let f = xf(p.x);
-        let note = note_name(f);
-        let note = note.split(' ').next().unwrap_or_default();
-        pill(cx, &format!("{}  {note}", FREQ.format(f as f32)), p.x, DISPLAY_TOP + 2.0, Align::Center);
         let db = yg(p.y);
         let db = if db.abs() < 0.05 { 0.0 } else { db };
-        pill(cx, &format!("{}{:.1} dB", if db > 0.0 { "+" } else if db < 0.0 { "−" } else { "" }, db.abs()), PLOT_W - 6.0, p.y - 10.0, Align::Right);
+        let value = format!("{}{:.1} dB", if db > 0.0 { "+" } else if db < 0.0 { "−" } else { "" }, db.abs());
+        draw_cursor(cx, Rect::new(0.0, PLOT_TOP, PLOT_W, PLOT_BOT), p, &FREQ.format(f as f32), f, DISPLAY_TOP + 2.0, &value);
     }
 
     fn draw_match_panel(&mut self, cx: &mut DrawCx<'_>) {

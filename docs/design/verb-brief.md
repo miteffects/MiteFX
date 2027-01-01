@@ -108,7 +108,8 @@ bands on.
   input spectrum dim and the reverb's lit behind it (their own dB scale), and both EQs: the decay
   EQ (T60(f) in the accent from `decay_at`, decay time up on a log scale 0.1…30 s) and the tone
   EQ (the bands' summed analog response in the suite's curve colour, ±24 dB about the middle).
-  Two glyph pills top left (a falling tail, a bell) pick which one is edited: it is drawn lit
+  A switch top left, TONE then DECAY (words: the glyphs it had confused, user 2027-01-01; the editor
+  opens on TONE), picks which one is edited: it is drawn lit
   with its grid labels (seconds or dB), the other dim; grabbing one of the other's bands picks it.
   No grip until a band is made (user: "it doesnt have to have that middle default volume band"):
   DECAY is a dial in SPACE. The curve, the grips and the drag's solving use `DecayModel` (one line
@@ -116,8 +117,11 @@ bands on.
   exact mean cost 16 ms a drag event and froze the UI (user: "ui freezes when i change decay eq");
   now about 0.5 ms an event and 0.6 ms a draw (`examples/drag_bench`). Frozen: the curve rises off the top (it is
   infinite) and the plot says so with the snowflake pill.
-- **Bands** (eight per EQ, none by default): double-click the plot for a bell through the
-  pointer (decay: the curve passes through it; tone: its gain); right-click the plot for a band of
+- **Bands** (eight per EQ, none by default): as in Mite EQ, the band a click would make follows
+  the pointer as a dashed ghost, its shape by where it is (cuts at the ends, shelves, a bell between;
+  `mite_ui::widgets::eq_hover`, shared with Mite EQ), with the frequency, its note and the seconds or
+  dB in pills; a click makes it (decay: the curve passes through the pointer; tone: its gain), in
+  hand to drag; right-click the plot for a band of
   any shape there; right-click a band for its shape or to remove it; drag it (across: frequency;
   up and down: the decay through the pointer, or the gain; a tilt's decay doubles per 80 px);
   wheel for its width (a cut's slope); double-click removes it. A bell shows a bracket under it

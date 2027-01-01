@@ -624,6 +624,7 @@ impl Absorption {
             * self
                 .sections
                 .iter()
+                .filter(|c| **c != Coeffs::IDENTITY)
                 .map(|c| c.magnitude_sq(w))
                 .product::<f64>()
                 .sqrt()
@@ -633,21 +634,46 @@ impl Absorption {
 /// The grid the loop gain is checked on: DC, 64 log-spaced points, Nyquist, then each section's
 /// own frequency (a sharp bell's peak can sit between grid points).
 const GRID: usize = 66;
-fn check_points(s: &ReverbSettings, fs: f64) -> [f64; GRID + DECAY_BANDS] {
-    let mut p = [0.0; GRID + DECAY_BANDS];
-    for (i, v) in p.iter_mut().enumerate().take(GRID) {
-        *v = match i {
-            0 => 0.0,
-            i if i == GRID - 1 => std::f64::consts::PI,
-            _ => std::f64::consts::PI * 10f64.powf(-3.5 + 3.5 * (i - 1) as f64 / (GRID - 3) as f64),
-        };
+#[derive(Clone, Copy)]
+struct CheckPoints {
+    w: [f64; GRID + DECAY_BANDS],
+    phi: [[f64; 3]; GRID + DECAY_BANDS],
+}
+
+impl CheckPoints {
+    fn new(s: &ReverbSettings, fs: f64) -> Self {
+        let mut p = [0.0; GRID + DECAY_BANDS];
+        for (i, v) in p.iter_mut().enumerate().take(GRID) {
+            *v = match i {
+                0 => 0.0,
+                i if i == GRID - 1 => std::f64::consts::PI,
+                _ => std::f64::consts::PI * 10f64.powf(-3.5 + 3.5 * (i - 1) as f64 / (GRID - 3) as f64),
+            };
+        }
+        let w = |f: f32| std::f64::consts::TAU * (f64::from(f) / fs).clamp(0.0, 0.5);
+        for (k, b) in s.bands.iter().enumerate() {
+            p[GRID + k] = w(b.freq);
+        }
+        p.sort_by(f64::total_cmp);
+        Self { w: p, phi: p.map(phi) }
     }
-    let w = |f: f32| std::f64::consts::TAU * (f64::from(f) / fs).clamp(0.0, 0.5);
-    for (k, b) in s.bands.iter().enumerate() {
-        p[GRID + k] = w(b.freq);
-    }
-    p.sort_by(f64::total_cmp);
-    p
+}
+
+/// What a section's magnitude needs of a frequency (as [`Coeffs::magnitude_sq`]).
+fn phi(w: f64) -> [f64; 3] {
+    let s = (w * 0.5).sin();
+    let phi1 = s * s;
+    let phi0 = 1.0 - phi1;
+    [phi0, phi1, 4.0 * phi0 * phi1]
+}
+
+/// [`Coeffs::magnitude_sq`] with what does not depend on the frequency worked out: the numerator's
+/// and the denominator's weights. The same bits.
+fn weights(c: &Coeffs) -> [[f64; 3]; 2] {
+    [
+        [(c.b0 + c.b1 + c.b2).powi(2), (c.b0 - c.b1 + c.b2).powi(2), 4.0 * c.b0 * c.b2],
+        [(1.0 + c.a1 + c.a2).powi(2), (1.0 - c.a1 + c.a2).powi(2), 4.0 * c.a2],
+    ]
 }
 
 /// The absorption for a line of `len` samples: a pass loses −60 dB × len / (T60(f)·fs), with
@@ -655,6 +681,19 @@ fn check_points(s: &ReverbSettings, fs: f64) -> [f64; GRID + DECAY_BANDS] {
 /// band's dB a pass is what turns the decay there from T to T × mult). `freeze` (0…1) fades
 /// every loss to nothing. The loop gain is kept under 1 at every frequency.
 pub fn design_absorption(len: f64, s: &ReverbSettings, fs: f64, freeze: f64) -> Absorption {
+    design_checked(len, s, fs, freeze, &CheckPoints::new(s, fs), None)
+}
+
+/// [`design_absorption`] with the points its gain is checked on, which every line shares, and the
+/// line's last design if only bands moved since: those that did not (`moved`) are taken from it.
+fn design_checked(
+    len: f64,
+    s: &ReverbSettings,
+    fs: f64,
+    freeze: f64,
+    pts: &CheckPoints,
+    last: Option<(&Absorption, &[bool; DECAY_BANDS])>,
+) -> Absorption {
     let keep = (1.0 - freeze).clamp(0.0, 1.0);
     let t = f64::from(s.decay_s.max(0.01));
     // At most 100 dB a pass: a decay shorter than a pass round the loop is gone after one anyway.
@@ -663,7 +702,10 @@ pub fn design_absorption(len: f64, s: &ReverbSettings, fs: f64, freeze: f64) -> 
     let db = |d: f64| 10f64.powf(d / 20.0);
     let mut sections = [Coeffs::IDENTITY; SECTIONS];
     for (k, b) in s.bands.iter().enumerate() {
-        if b.on && b.shape.is_cut() {
+        if let Some((a, _)) = last.filter(|(_, moved)| !moved[k]) {
+            let own = k * CUT_SECTIONS..(k + 1) * CUT_SECTIONS;
+            sections[own.clone()].copy_from_slice(&a.sections[own]);
+        } else if b.on && b.shape.is_cut() {
             let a = f64::from(b.amount.clamp(0.0, 1.0)) * keep;
             if a > 1e-6 {
                 let cut = decay_cut(b, a, fs);
@@ -686,25 +728,46 @@ pub fn design_absorption(len: f64, s: &ReverbSettings, fs: f64, freeze: f64) -> 
         gain: db(mid),
         sections,
     };
-    if keep > 0.0 {
+    // Most of the slots are idle: the search asks only those that do something.
+    let mut used = [[[0.0; 3]; 2]; SECTIONS];
+    let mut count = 0;
+    for c in a.sections.iter().filter(|c| **c != Coeffs::IDENTITY) {
+        used[count] = weights(c);
+        count += 1;
+    }
+    let used = &used[..count];
+    // With none the loop is flat, and under 1 by its gain.
+    if keep > 0.0 && count > 0 {
+        let gain = a.gain;
+        let magnitude = |p: [f64; 3]| {
+            let at = |k: &[f64; 3]| k[0] * p[0] + k[1] * p[1] - k[2] * p[2];
+            gain * used.iter().map(|[num, den]| at(num) / at(den)).product::<f64>().sqrt()
+        };
         // The highest checked point, then refined between its neighbours (ternary search).
-        let pts = check_points(s, fs);
-        let best = (0..pts.len())
-            .max_by(|&i, &j| a.magnitude(pts[i]).total_cmp(&a.magnitude(pts[j])))
-            .unwrap_or(0);
+        // Section by section over the points, so that it runs as vectors.
+        let mut at = [1.0; GRID + DECAY_BANDS];
+        for [n, d] in used {
+            for (v, p) in at.iter_mut().zip(&pts.phi) {
+                *v *= (n[0] * p[0] + n[1] * p[1] - n[2] * p[2]) / (d[0] * p[0] + d[1] * p[1] - d[2] * p[2]);
+            }
+        }
+        let at = at.map(|v: f64| gain * v.sqrt());
+        let pts = &pts.w;
+        let best = (0..pts.len()).max_by(|&i, &j| at[i].total_cmp(&at[j])).unwrap_or(0);
         let (mut lo, mut hi) = (
             pts[best.saturating_sub(1)],
             pts[(best + 1).min(pts.len() - 1)],
         );
-        for _ in 0..40 {
+        // To a thousandth of the grid's step: at a maximum that is far inside the margin below.
+        for _ in 0..18 {
             let (m1, m2) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
-            if a.magnitude(m1) < a.magnitude(m2) {
+            if magnitude(phi(m1)) < magnitude(phi(m2)) {
                 lo = m1;
             } else {
                 hi = m2;
             }
         }
-        let peak = a.magnitude(pts[best]).max(a.magnitude(0.5 * (lo + hi)));
+        let peak = at[best].max(magnitude(phi(0.5 * (lo + hi))));
         // A margin for a broad maximum the search lands just beside (bands overlapping).
         let limit = 1.0 - 1e-5;
         if peak > limit {
@@ -959,9 +1022,23 @@ impl ModAllpass {
     }
 }
 
+/// What the absorption is designed from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct DesignKey {
+    size: f32,
+    decay_s: f32,
+    bands: [DecayBand; DECAY_BANDS],
+    freeze: f32,
+    kind: ReverbKind,
+}
+
+/// The lines designed in a control step while they take turns.
+const TURN_LINES: usize = 8;
+const _: () = assert!(LINES == 32 && LINES % TURN_LINES == 0);
+
 /// A line's absorption in the audio path: the sections that do something (f32, transposed
-/// direct form II) and a gain. A new design is reached along a straight line over one control
-/// step, every sample (a step every 32 samples is heard when the decay's tone moves fast). A
+/// direct form II) and a gain. A new design is reached along a straight line over one or more
+/// control steps, every sample (a step every 32 samples is heard when the decay's tone moves fast). A
 /// section that becomes identity stops running and forgets its state once it has glided there.
 #[derive(Debug, Clone, Copy)]
 struct LineFilter {
@@ -1007,9 +1084,10 @@ impl LineFilter {
         }
     }
 
-    /// `glide`: reach `a` over [`CONTROL`] samples (else at once).
-    fn set(&mut self, a: &Absorption, glide: bool) {
-        let n = CONTROL as f32;
+    /// Reaches `a` over `samples` (0: at once).
+    fn set(&mut self, a: &Absorption, samples: usize) {
+        let glide = samples > 0;
+        let n = samples as f32;
         let gain = a.gain as f32;
         self.d_gain = if glide { (gain - self.gain) / n } else { 0.0 };
         if !glide {
@@ -1047,7 +1125,7 @@ impl LineFilter {
                 self.z[k] = [0.0; 2];
             }
         }
-        self.left = if glide { CONTROL as u32 } else { 0 };
+        self.left = samples as u32;
         self.reindex();
     }
 
@@ -1381,7 +1459,15 @@ pub struct Reverb {
     duck_g: f32,
     duck_k: f32,
     phase: usize,
-    designed: Option<(ReverbSettings, f32, ReverbKind)>,
+    /// What the absorption was last designed for.
+    designed: Option<DesignKey>,
+    /// The network's lines: their last designs, those on an older one than `designed` (a bit
+    /// each), and the line the next turn starts at.
+    last: Box<[Absorption; LINES]>,
+    stale: u32,
+    next_line: usize,
+    #[cfg(test)]
+    designs: usize,
     /// The type running, the gain fading it out and in on a change (its step per sample), and
     /// the plate and spring tanks.
     kind: ReverbKind,
@@ -1453,6 +1539,11 @@ impl Reverb {
             duck_k: 1.0 - (-1.0 / (0.003 * fs)).exp(),
             phase: 0,
             designed: None,
+            last: Box::new([Absorption { gain: 0.0, sections: [Coeffs::IDENTITY; SECTIONS] }; LINES]),
+            stale: 0,
+            next_line: 0,
+            #[cfg(test)]
+            designs: 0,
             kind: s.kind,
             kind_g: 1.0,
             kind_step: 1.0 / (KIND_FADE_MS * 0.001 * fs),
@@ -1588,42 +1679,77 @@ impl Reverb {
             self.len[0] = self.len[1];
             self.long_len[0] = self.long_len[1];
         }
-        if self.designed != Some((g, freeze, self.kind)) {
-            let design =
-                |len: f32| design_absorption(f64::from(len), &g, f64::from(fs), f64::from(freeze));
+        // The absorption: designed again only when what it is made of moves (until 2027-01-01 when
+        // any dial glided, the ducking's too, at twice the time a control step has: dropouts while
+        // one turned).
+        let key = DesignKey { size: g.size, decay_s: g.decay_s, bands: g.bands, freeze, kind: self.kind };
+        let before = self.designed.replace(key);
+        if before != Some(key) {
+            #[cfg(test)]
+            {
+                self.designs += 1;
+            }
+            let pts = CheckPoints::new(&g, f64::from(fs));
+            let design = |len: f32| {
+                design_checked(f64::from(len), &g, f64::from(fs), f64::from(freeze), &pts, None)
+            };
             match self.kind {
                 ReverbKind::Plate | ReverbKind::Shimmer => {
                     self.plate_tank.size(g.size);
                     for h in 0..2 {
                         let a = design(self.plate_tank.half_len(h));
-                        self.plate_tank.filt[h].set(&a, !jump);
+                        self.plate_tank.filt[h].set(&a, if jump { 0 } else { CONTROL });
                     }
                 }
                 ReverbKind::Spring => {
                     self.spring.size(g.size);
                     for c in 0..2 {
                         let a = design(self.spring.loop_len(c));
-                        self.spring.filt[c].set(&a, !jump);
+                        self.spring.filt[c].set(&a, if jump { 0 } else { CONTROL });
                     }
                 }
                 _ => {
-                    for i in 0..LINES {
-                        self.filters[i].set(
-                            &design(self.topo.line_len_scaled(i, g.size, fs, v.scale)),
-                            !jump,
-                        );
+                    // While the bands stand still (DECAY, SIZE, Freeze) the lines take turns below.
+                    // A band that moves moves them all at once: reached over more steps, a fast
+                    // turn of its frequency passes through filters that boost (the gates hear it).
+                    let turns = !jump && before.is_some_and(|b| b.bands == key.bands && b.kind == key.kind);
+                    if turns {
+                        self.stale = u32::MAX;
+                    } else {
+                        // The bands that stood still keep their sections, if nothing else moved.
+                        let moved = before
+                            .filter(|b| self.stale == 0 && DesignKey { bands: key.bands, ..*b } == key)
+                            .map(|b| std::array::from_fn(|k| b.bands[k] != key.bands[k]));
+                        for i in 0..LINES {
+                            let len = self.topo.line_len_scaled(i, g.size, fs, v.scale);
+                            let last = moved.as_ref().map(|m| (&self.last[i], m));
+                            let a = design_checked(f64::from(len), &g, f64::from(fs), f64::from(freeze), &pts, last);
+                            self.filters[i].set(&a, if jump { 0 } else { CONTROL });
+                            self.last[i] = a;
+                        }
+                        self.stale = 0;
                     }
                 }
             }
-            let step = g.mod_rate.max(0.01) / fs;
-            for w in self
-                .wander
-                .iter_mut()
-                .chain(self.long_wander.iter_mut().flatten())
-            {
-                w.step = step;
+        }
+        if self.stale != 0 && self.kind.network() {
+            let pts = CheckPoints::new(&g, f64::from(fs));
+            for _ in 0..TURN_LINES {
+                let i = self.next_line;
+                self.next_line = (i + 1) % LINES;
+                if self.stale & (1 << i) != 0 {
+                    self.stale &= !(1 << i);
+                    let len = self.topo.line_len_scaled(i, g.size, fs, v.scale);
+                    let a = design_checked(f64::from(len), &g, f64::from(fs), f64::from(freeze), &pts, None);
+                    // Until its next turn comes.
+                    self.filters[i].set(&a, CONTROL * LINES / TURN_LINES);
+                    self.last[i] = a;
+                }
             }
-            self.designed = Some((g, freeze, self.kind));
+        }
+        let step = g.mod_rate.max(0.01) / fs;
+        for w in self.wander.iter_mut().chain(self.long_wander.iter_mut().flatten()) {
+            w.step = step;
         }
         for (i, m) in self.motion.iter_mut().enumerate() {
             let [a, b] = &mut self.long_wander[i];
@@ -2362,6 +2488,70 @@ mod tests {
         assert!(topo.main_ms.windows(2).all(|w| w[1] > w[0]));
         topo.mix_perm.iter().for_each(|&p| seen[p] = true);
         assert!(seen.iter().all(|&s| s));
+    }
+
+    /// Only what the absorption is made of designs it.
+    #[test]
+    fn turning_a_dial_designs_no_more_than_it_must() {
+        let s = ReverbSettings::default();
+        let n = 64 * CONTROL;
+        let x = vec![0.0f32; n];
+        let (mut l, mut r) = (x.clone(), x.clone());
+        let mut run = |v: &mut Reverb, s: &ReverbSettings| {
+            let before = v.designs;
+            v.process([&x, &x], [&mut l, &mut r], true, s);
+            v.designs - before
+        };
+        for other in [
+            ReverbSettings { duck_db: 24.0, duck_thresh_db: -50.0, ..s },
+            ReverbSettings { width: 0.2, early: 1.0, early_send: 0.7, early_size_ms: 80.0, ..s },
+            ReverbSettings { mod_depth: 1.0, mod_rate: 3.0, diffusion: 0.1, predelay_ms: 90.0, ..s },
+        ] {
+            let mut v = Reverb::new(48_000.0, &s);
+            assert_eq!(run(&mut v, &other), 0);
+        }
+        let mut v = Reverb::new(48_000.0, &s);
+        assert!(run(&mut v, &ReverbSettings { decay_s: 5.0, ..s }) > 0);
+        assert_eq!(run(&mut v, &ReverbSettings { decay_s: 5.0, ..s }), 0, "settled");
+        // Taken in turns (DECAY) or band by band (the rest standing still), every line ends on
+        // the design a fresh start gives.
+        let mut bands = s.bands;
+        for (k, b) in bands.iter_mut().enumerate() {
+            *b = DecayBand { on: true, freq: 100.0 * 2f32.powi(k as i32), mult: 0.5, ..*b };
+        }
+        let mut to = ReverbSettings { decay_s: 5.0, bands, ..s };
+        run(&mut v, &to);
+        to.decay_s = 1.0;
+        run(&mut v, &to);
+        to.bands[3].freq = 1500.0;
+        to.bands[5].shape = DecayShape::HighCut;
+        run(&mut v, &to);
+        assert_eq!(v.stale, 0);
+        let fresh = Reverb::new(48_000.0, &to);
+        for (a, b) in v.last.iter().zip(fresh.last.iter()) {
+            assert!((a.gain - b.gain).abs() < 1e-6, "{} {}", a.gain, b.gain);
+            for (p, q) in a.sections.iter().zip(&b.sections) {
+                assert!((p.b0 - q.b0).abs() < 1e-5 && (p.a2 - q.a2).abs() < 1e-5, "{p:?} {q:?}");
+            }
+        }
+    }
+
+    /// The magnitude with its weights worked out is the plain one, bit for bit.
+    #[test]
+    fn weighted_magnitudes_are_the_same_bits() {
+        let band = DecayBand { on: true, freq: 900.0, mult: 0.4, q: 3.0, ..DecayBand::default() };
+        let cut = DecayBand { on: true, shape: DecayShape::HighCut, freq: 7000.0, slope: 8, ..DecayBand::default() };
+        let mut sections = vec![decay_section(&band, -3.0, 48_000.0)];
+        sections.extend_from_slice(decay_cut(&cut, 1.0, 48_000.0).as_slice());
+        for c in sections {
+            let [num, den] = weights(&c);
+            for k in 0..=100 {
+                let w = std::f64::consts::PI * f64::from(k) / 100.0;
+                let p = phi(w);
+                let at = |k: [f64; 3]| k[0] * p[0] + k[1] * p[1] - k[2] * p[2];
+                assert_eq!(at(num) / at(den), c.magnitude_sq(w));
+            }
+        }
     }
 
     #[test]

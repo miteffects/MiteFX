@@ -47,4 +47,12 @@ fn main() {
         dr = dr.max(draw(&mut view));
     }
     println!("drag move: worst event {ev:.2} ms, worst draw {dr:.2} ms");
+    // The ghost of a new band: moving, then at rest.
+    view.event(&UiEvent::PointerUp { pos: p, button: MouseButton::Left, mods }, &host);
+    let mut moving = 0.0f64;
+    for k in 0..30 {
+        view.event(&UiEvent::PointerMove { pos: Point::new(300.0 + k as f64 * 7.0, 400.0), mods }, &host);
+        moving = moving.max(draw(&mut view));
+    }
+    println!("ghost: worst draw {moving:.2} ms moving, {:.2} ms at rest", draw(&mut view));
 }

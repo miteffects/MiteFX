@@ -28,6 +28,15 @@ fn setup() -> (VerbView, MemoryParamHost) {
     (view, host)
 }
 
+/// [`setup`] with the decay EQ picked.
+fn setup_decay() -> (VerbView, MemoryParamHost) {
+    let (mut view, host) = setup();
+    let pill = view.layer_pill(Layer::Decay).center();
+    click(&mut view, &host, pill, MouseButton::Left);
+    assert_eq!(view.layer(), Layer::Decay);
+    (view, host)
+}
+
 fn draw(view: &mut VerbView, host: &MemoryParamHost) {
     let theme = Theme::load(ThemeKind::Dark, mite_verb::editor::ACCENT);
     let mut text = mite_ui::Typesetter::new();
@@ -88,13 +97,16 @@ fn no_band_is_on_by_default() {
 #[test]
 fn decay_is_a_dial_and_the_curve_has_no_grip_until_a_band_is_made() {
     let (mut view, host) = setup();
-    // Nothing on the flat curve to grab: a press there is not a drag.
+    // The flat curve is no grip: a press on it makes a band, as anywhere on the plot, and the
+    // dial stays.
     let at = Point::new(600.0, view.decay_y(2.0));
-    view.event(&UiEvent::PointerMove { pos: at, mods: MODS }, &host);
-    view.event(&UiEvent::PointerDown { pos: at, button: MouseButton::Left, mods: MODS }, &host);
-    view.event(&UiEvent::PointerMove { pos: Point::new(600.0, view.decay_y(5.0)), mods: MODS }, &host);
-    view.event(&UiEvent::PointerUp { pos: at, button: MouseButton::Left, mods: MODS }, &host);
+    let to = Point::new(600.0, view.decay_y(5.0));
+    drag(&mut view, &host, at, to);
     assert!((plain(&host, DECAY.id) - DECAY.default).abs() < 1e-4);
+    // Made and dragged in one go: one undo step.
+    assert_eq!(plain(&host, "e1_on"), 1.0);
+    undo(&mut view, &host);
+    assert_eq!(plain(&host, "e1_on"), 0.0);
     // The DECAY dial sets it.
     let dial = view.dial(DECAY.id).expect("decay dial");
     drag(&mut view, &host, dial, Point::new(dial.x, dial.y - 60.0));
@@ -104,10 +116,10 @@ fn decay_is_a_dial_and_the_curve_has_no_grip_until_a_band_is_made() {
 }
 
 #[test]
-fn a_double_click_makes_a_decay_bell_through_the_pointer_and_another_removes_it() {
-    let (mut view, host) = setup();
+fn a_click_makes_a_decay_bell_through_the_pointer_and_a_double_click_removes_it() {
+    let (mut view, host) = setup_decay();
     let at = Point::new(400.0, view.decay_y(0.8));
-    double_click(&mut view, &host, at);
+    click(&mut view, &host, at, MouseButton::Left);
     assert_eq!(plain(&host, "d1_on"), 1.0);
     assert_eq!(plain(&host, "d1_type"), 0.0);
     assert!(plain(&host, "d1_mult") < 0.6, "{}", plain(&host, "d1_mult"));
@@ -129,9 +141,9 @@ fn a_double_click_makes_a_decay_bell_through_the_pointer_and_another_removes_it(
 
 #[test]
 fn a_decay_band_takes_any_shape_from_its_menu() {
-    let (mut view, host) = setup();
+    let (mut view, host) = setup_decay();
     let at = Point::new(900.0, view.decay_y(0.7));
-    double_click(&mut view, &host, at);
+    click(&mut view, &host, at, MouseButton::Left);
     let p = view.node(&host, Node::Decay(0));
     // High Shelf: above it the whole top end rings shorter.
     pick_shape(&mut view, &host, p, 2);
@@ -163,7 +175,7 @@ fn a_decay_band_takes_any_shape_from_its_menu() {
 
 #[test]
 fn a_right_click_on_the_plot_makes_a_band_of_the_picked_shape() {
-    let (mut view, host) = setup();
+    let (mut view, host) = setup_decay();
     // A low shelf, ringing longer under 200 Hz.
     let at = Point::new(250.0, view.decay_y(4.0));
     pick_shape(&mut view, &host, at, 1);
@@ -175,10 +187,10 @@ fn a_right_click_on_the_plot_makes_a_band_of_the_picked_shape() {
 
 #[test]
 fn eight_decay_bands_at_most() {
-    let (mut view, host) = setup();
+    let (mut view, host) = setup_decay();
     for k in 0..9 {
         let at = Point::new(80.0 + 120.0 * f64::from(k), view.decay_y(1.0));
-        double_click(&mut view, &host, at);
+        click(&mut view, &host, at, MouseButton::Left);
     }
     for b in 1..=8 {
         assert_eq!(plain(&host, &format!("d{b}_on")), 1.0, "band {b}");
@@ -189,13 +201,12 @@ fn eight_decay_bands_at_most() {
 #[test]
 fn the_tone_layer_makes_eq_bands_of_every_shape() {
     let (mut view, host) = setup();
-    assert_eq!(view.layer(), Layer::Decay);
-    let pill = view.layer_pill(Layer::Tone).center();
-    click(&mut view, &host, pill, MouseButton::Left);
+    // The tone EQ comes first: picked when the editor opens, left in the switch.
     assert_eq!(view.layer(), Layer::Tone);
-    // A double-click: a bell at the pointer's gain.
+    assert!(view.layer_pill(Layer::Tone).x0 < view.layer_pill(Layer::Decay).x0);
+    // A click: a bell at the pointer's gain.
     let at = Point::new(600.0, view.tone_y(-6.0));
-    double_click(&mut view, &host, at);
+    click(&mut view, &host, at, MouseButton::Left);
     assert_eq!(plain(&host, "e1_on"), 1.0);
     assert_eq!(plain(&host, "e1_type"), 0.0);
     assert!((plain(&host, "e1_gain") + 6.0).abs() < 0.3, "{}", plain(&host, "e1_gain"));
@@ -299,4 +310,49 @@ fn picking_shimmer_brings_its_amount_back() {
     view.event(&UiEvent::PointerUp { pos: pick, button: MouseButton::Left, mods: MODS }, &host);
     assert_eq!(plain(&host, "reverb_type"), 5.0);
     assert_eq!(plain(&host, "shimmer"), 50.0);
+}
+
+/// As in Mite EQ: the shape follows the place, a drag goes on with the new band in hand, and a
+/// double-click is not a click and its undoing.
+#[test]
+fn a_click_makes_the_shape_its_place_suggests_in_both_eqs() {
+    use mite_dsp::eq::BandType;
+    use mite_dsp::reverb::DecayShape;
+    let x = |hz: f64| 28.0 + 1124.0 * (hz / 20.0).ln() / 1000f64.ln();
+    let places = [
+        (24.0, BandType::LowCut, DecayShape::LowCut),
+        (50.0, BandType::LowShelf, DecayShape::LowShelf),
+        (1000.0, BandType::Bell, DecayShape::Bell),
+        (11_000.0, BandType::HighShelf, DecayShape::HighShelf),
+        (17_000.0, BandType::HighCut, DecayShape::HighCut),
+    ];
+    for (hz, tone, decay) in places {
+        let (mut view, host) = setup();
+        let at = Point::new(x(hz), view.tone_y(9.0));
+        click(&mut view, &host, at, MouseButton::Left);
+        view.event(&UiEvent::DoubleClick { pos: at, mods: MODS }, &host);
+        assert_eq!(plain(&host, "e1_on"), 1.0, "{hz} Hz");
+        assert_eq!(plain(&host, "e1_type") as usize, tone as usize, "{hz} Hz");
+        assert_eq!(plain(&host, "e2_on"), 0.0, "{hz} Hz");
+
+        let (mut view, host) = setup_decay();
+        let at = Point::new(x(hz), view.decay_y(0.8));
+        click(&mut view, &host, at, MouseButton::Left);
+        assert_eq!(plain(&host, "d1_on"), 1.0, "{hz} Hz");
+        assert_eq!(plain(&host, "d1_type") as usize, decay.index(), "{hz} Hz");
+        assert_eq!(plain(&host, "e1_on"), 0.0, "{hz} Hz");
+    }
+}
+
+/// Only looking changes nothing.
+#[test]
+fn hovering_writes_nothing() {
+    let (mut view, host) = setup_decay();
+    let before: Vec<f32> = ids().iter().map(|id| host.normalized(id)).collect();
+    for k in 0..40 {
+        view.event(&UiEvent::PointerMove { pos: Point::new(30.0 * f64::from(k), 60.0 + 9.0 * f64::from(k)), mods: MODS }, &host);
+        draw(&mut view, &host);
+    }
+    let after: Vec<f32> = ids().iter().map(|id| host.normalized(id)).collect();
+    assert_eq!(before, after);
 }
