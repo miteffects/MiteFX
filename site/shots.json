@@ -80,7 +80,7 @@
   ],
   [
    "img/mite-sat-3.webp",
-   "Up to 16\u00d7 oversampling, linear or minimum phase"
+   "Up to 16× oversampling, linear or minimum phase"
   ]
  ],
  "mite-tape": [
@@ -90,7 +90,7 @@
   ],
   [
    "img/mite-tape-2.webp",
-   "3\u00be ips, a worn deck: wow, flutter, hiss and the top falling away"
+   "3¾ ips, a worn deck: wow, flutter, hiss and the top falling away"
   ],
   [
    "img/mite-tape-3.webp",
@@ -205,10 +205,20 @@
    "Leveling built in: an even take before you touch a note"
   ]
  ],
+ "mite-kit": [
+  [
+   "img/mite-kit-1.webp",
+   "Drums: every hit found, the tom cut to its own, each one clickable"
+  ],
+  [
+   "img/mite-kit-2.webp",
+   "Before Align: every mic listed, nothing moved yet"
+  ]
+ ],
  "mite-tuner": [
   [
    "img/mite-tuner-1.webp",
-   "In tune: within \u00b12 cents"
+   "In tune: within ±2 cents"
   ],
   [
    "img/mite-tuner-2.webp",

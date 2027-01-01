@@ -41,7 +41,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  PACKAGES: -p mite_gain -p mite_eq -p mite_comp -p mite_shape -p mite_sat -p mite_limit -p mite_gate -p mite_multiband -p mite_verb -p mite_delay -p mite_tuner -p mite_double -p mite_deess -p mite_denoise -p mite_analyzer -p mite_mod -p mite_pitch -p mite_tape
+  PACKAGES: -p mite_gain -p mite_eq -p mite_comp -p mite_shape -p mite_sat -p mite_limit -p mite_gate -p mite_multiband -p mite_verb -p mite_delay -p mite_tuner -p mite_double -p mite_deess -p mite_denoise -p mite_analyzer -p mite_mod -p mite_pitch -p mite_tape -p mite_kit
 
 jobs:
   platforms:
@@ -182,7 +182,7 @@ jobs:
           Depends: libc6, libx11-6, libx11-xcb1, libxcb1, libxcursor1, libgl1
           Recommends: libvulkan1
           Description: free, open-source audio plugins (VST3 and CLAP)
-           Eighteen plugins for mixing and mastering: EQ, compressors, limiter,
+           Nineteen plugins for mixing and mastering: EQ, compressors, limiter,
            saturation, tape, reverb, delay, pitch editor, tuner and analyzer.
           CONTROL
           sed -i 's/^          //' "$root/DEBIAN/control"

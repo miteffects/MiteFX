@@ -54,7 +54,7 @@ fn workflow_list(file: &str, key: &str) -> String {
 }
 
 /// Built, but not published yet.
-const HELD_BACK: [&str; 3] = ["mite_leveler", "mite_organ", "mite_kit"];
+const HELD_BACK: [&str; 2] = ["mite_leveler", "mite_organ"];
 
 /// Mite Leveler once ran in no validator: nothing says so when a list is forgotten.
 #[test]

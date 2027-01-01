@@ -103,7 +103,7 @@ not and says so. `--example align_probe` runs it on files.
   floor tom is still not sure.
 
 **Open:** the user's ears in REAPER; the pictures are not saved with the project (a reload shows the
-shifts only); PUNCH stays out (it is not alignment); held back from the release until heard.
+shifts only); PUNCH stays out (it is not alignment); released in 0.2.0 (user, 2027-01-01). Not wanted: saved waveforms, a warning about the tracks' own polarity buttons.
 
 ## Toms cut to their own hits (2026-12-30): the engine, `mite_dsp::strikes`
 

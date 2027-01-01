@@ -50,8 +50,8 @@ mite-denoise-1 SNAPSHOT_VARIANT=learned
 mite-denoise-2 SNAPSHOT_VARIANT=learning
 mite-denoise-3 SNAPSHOT_VARIANT=listen
 mite-verb
-mite-verb-1 SNAPSHOT_VARIANT=hall
-mite-verb-2 SNAPSHOT_VARIANT=bands
+mite-verb-1 SNAPSHOT_VARIANT=hall SNAPSHOT_CLICK=110,76
+mite-verb-2 SNAPSHOT_VARIANT=bands SNAPSHOT_CLICK=110,76
 mite-verb-3 SNAPSHOT_VARIANT=freeze
 mite-delay
 mite-delay-1 SNAPSHOT_VARIANT=taps
@@ -68,6 +68,9 @@ mite-pitch
 mite-pitch-1 SNAPSHOT_ARA=1
 mite-pitch-2 THEME=light
 mite-pitch-3 SNAPSHOT_LEVEL=70
+mite-kit
+mite-kit-1 MITE_KIT_SNAP_CLICK=258,24
+mite-kit-2 MITE_KIT_SNAP_FRESH=1
 mite-tuner
 mite-tuner-1 SNAPSHOT_HZ=109.99
 mite-tuner-2 SNAPSHOT_HZ=82

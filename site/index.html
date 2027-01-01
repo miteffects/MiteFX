@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MiteFX: free, open-source audio plugins</title>
-<meta name="description" content="18 free, open-source audio plugins (VST3 and CLAP) for Windows, macOS and Linux: EQ, compressor, limiter, saturation, reverb, delay, pitch editor and more.">
+<meta name="description" content="19 free, open-source audio plugins (VST3 and CLAP) for Windows, macOS and Linux: EQ, compressor, limiter, saturation, reverb, delay, pitch editor and more.">
 <meta property="og:title" content="MiteFX: free, open-source audio plugins">
-<meta property="og:description" content="18 free plugins, VST3 and CLAP, for Windows, macOS and Linux.">
+<meta property="og:description" content="19 free plugins, VST3 and CLAP, for Windows, macOS and Linux.">
 <meta property="og:image" content="img/mite-sat.webp">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23101217'/%3E%3Cg fill='none' stroke-linecap='round'%3E%3Cpath d='M11.2 14 L6.5 9.5 M10.4 17 L4.5 15 M10.2 20.5 L4.5 21.5 M10.8 24 L6 28 M20.8 14 L25.5 9.5 M21.6 17 L27.5 15 M21.8 20.5 L27.5 21.5 M21.2 24 L26 28' stroke='%23a3abb8' stroke-width='1.6'/%3E%3Cpath d='M16 11 C20.5 11 22 15 22 19 C22 24 19.5 28 16 28 C12.5 28 10 24 10 19 C10 15 11.5 11 16 11 Z M18.6 7.4 A2.6 2.6 0 1 1 13.4 7.4 A2.6 2.6 0 1 1 18.6 7.4 Z' stroke='%23e8ebf0' stroke-width='2'/%3E%3Cpath d='M11.8 21 C14 21 14.6 16.5 16 16.5 C17.4 16.5 18 21 20.2 21' stroke='%23F0284A' stroke-width='2.2'/%3E%3C/g%3E%3C/svg%3E">
 <link rel="stylesheet" href="style.css?v=__V__">
@@ -29,7 +29,7 @@
   <canvas id="signal" aria-hidden="true"></canvas>
   <p class="eyebrow">Free · open source · VST3 &amp; CLAP</p>
   <h1>Studio-grade audio plugins,<br>free for everyone.</h1>
-  <p class="lede">Eighteen plugins for mixing and mastering: an EQ, compressors, a limiter, saturation, a tape machine,
+  <p class="lede">Nineteen plugins for mixing and mastering: an EQ, compressors, a limiter, saturation, a tape machine,
   reverb, delay, noise reduction and a pitch editor. For Windows, macOS and Linux, under the GNU GPL.</p>
   <div class="cta" id="download">
     <a class="btn" data-platform="Windows" href="https://github.com/miteffects/MiteFX/releases/latest/download/MiteFX-Windows-Setup.exe">Download for Windows</a>
@@ -45,7 +45,7 @@
 </section>
 
 <section class="facts">
-  <div><b data-count="18">18</b><span>plugins</span></div>
+  <div><b data-count="19">19</b><span>plugins</span></div>
   <div><b data-count="3">3</b><span>platforms</span></div>
   <div><b>VST3 · CLAP</b><span>formats</span></div>
   <div><b>GPL-3.0</b><span>free software</span></div>
@@ -124,6 +124,7 @@ const plugins = [
   ["mite-mod", "Mite Mod", "#D9C6FE", "Chorus, ensemble, flanger, phaser, vibrato, a rotary speaker and micro pitch shift, with a modulation matrix."],
   ["mite-double", "Mite Double", "#FBB5B1", "Doubler: a convincing second take from one performance, timing and pitch drifting like a player's."],
   ["mite-pitch", "Mite Pitch", "#FFD1E3", "Pitch and timing editor: drag notes, snap to the scale and the grid, even out the level. ARA in VST3 hosts."],
+  ["mite-kit", "Mite Kit", "#ADAD7D", "Drum microphones lined up with one press, and every drum cut to its own hits, bleed turned down, not guessed mic by mic."],
   ["mite-tuner", "Mite Tuner", "#C8FCF4", "Tuner with a big note, a sub-cent strip and a pitch trace."],
   ["mite-analyzer", "Mite Analyzer", "#B7BFC7", "Loudness, true peak, spectrum, spectrogram, stereo image, and the phase response of a whole chain."],
   ["mite-gain", "Mite Gain", "#95A0AB", "Gain with a meter: the smallest plugin, for trimming levels anywhere in a chain."],
@@ -144,6 +145,7 @@ const FEATURES = {
   "mite-mod": ["Chorus, ensemble, flanger (through-zero too), phaser, vibrato", "A rotary speaker, slow and fast", "Micro pitch shift for width", "Free or tempo-synced, with a modulation matrix"],
   "mite-double": ["Up to three doubles from one take", "Timing and pitch drift like a second performance", "Stereo spread, correlation drawn", "Auto gain"],
   "mite-pitch": ["Notes detected and drawn: drag pitch and timing", "Snap to scale and grid, bars and beats", "ARA in VST3 hosts: the whole track, no transfer", "Leveling built in: an even take before you touch a note", "Tools for vibrato, drift, formants, level and attack", "Edits play at once, with undo"],
+  "mite-kit": ["One press lines up every mic against the overheads: time, polarity and phase", "Reads the whole song in REAPER; other hosts listen while it plays", "Toms, kick and snare cut to their own hits (REAPER)", "Keep, length, dips and bleed turned while you listen; click a hit to keep or drop it", "Unsure mics are shown, not moved", "The cuts follow items you move, split or copy"],
   "mite-tuner": ["A big note you can read across the room", "A cents strip and a pitch trace", "Sub-cent accuracy", "Chromatic, drop, open, 7-string and bass tunings"],
   "mite-analyzer": ["Loudness (LUFS) and true peak", "Spectrum and spectrogram, L/R or Mid/Side", "Stereo image", "The phase and group delay of a whole chain, marked where it changes with level"],
   "mite-gain": ["Gain with a meter", "Dark, light, high-contrast and colour-blind themes"],

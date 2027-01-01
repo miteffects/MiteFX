@@ -7,7 +7,7 @@ What each MiteFX release changed, by plugin. All plugins share one version.
 - A line that starts with **Sound:** changes what an existing project sounds like.
 - Plugins that are not in the downloads yet are left out.
 
-## 0.2.0 (unreleased)
+## 0.2.0 (2027-01-01)
 
 ### Every plugin
 - The window shows the plugin's version under its name.
@@ -15,6 +15,11 @@ What each MiteFX release changed, by plugin. All plugins share one version.
 - The power button is lit while the plugin works, and amber and struck through while it is bypassed.
 - A fault while drawing a plugin's window no longer takes the host down with it.
 - A render that REAPER starts on a CLAP plugin is treated as a render: it waits for filters that are still being designed.
+
+### Mite Kit
+- New plugin. It lines up the microphones of a drum kit against the overheads with one press: time, polarity and phase. In REAPER it reads the whole song, in other hosts it listens while the song plays.
+- Cuts toms, kick and snare to their own hits, told apart by what every mic heard (REAPER only). Kick and snare are off until switched on.
+- Put it first on every drum track.
 
 ### Auto gain (EQ, Comp, Multiband, Shape, Sat, Tape)
 - A sudden move and its makeup arrive together: no loud moment after a big drive move.
