@@ -114,6 +114,16 @@ impl Mic {
         align::kernel(phase, f64::from(self.shift_ms) * 1e-3, self.inverted, f64::from(rate), centre(rate), kernel_len(rate))
     }
 
+    /// As [`Member::direct`] has it: no mic can play earlier than it comes.
+    fn direct(&self) -> f32 {
+        (1.0 + self.shift_ms.max(0.0)) * if self.inverted { -1.0 } else { 1.0 }
+    }
+
+    /// What is left of it without latency.
+    pub fn without_latency(&self) -> Self {
+        Self { shift_ms: self.shift_ms.max(0.0), turned: false, ..self.clone() }
+    }
+
     pub fn kernel_set(&self, rate: f32) -> Box<KernelSet> {
         Box::new(KernelSet::new(block_len(rate), KernelLayout::Shared, &[self.kernel(rate)], centre(rate)))
     }
@@ -341,6 +351,8 @@ pub struct Member {
     pub rate: AtomicF32,
     /// To the audio thread: what the mic goes through, and what to record into.
     pub kernel: Handover<KernelSet>,
+    /// The same without latency: 1 + the shift, ms; negative: turned over.
+    pub direct: AtomicF32,
     pub recording: Handover<Arc<Recording>>,
     /// And the gain over the song that leaves a drum its own hits (`None`: none).
     pub gain: Handover<Option<SongGain>>,
@@ -360,7 +372,7 @@ pub struct Member {
 
 impl Member {
     pub fn new(kit: &'static Kit) -> Self {
-        Self { kit, mic: Mutex::default(), name: Mutex::default(), excerpts: Mutex::default(), picture: Mutex::default(), playing_at: AtomicU64::new(f64::NAN.to_bits()), gain: Handover::new(), rate: AtomicF32::new(48_000.0), kernel: Handover::new(), recording: Handover::new(), items: Mutex::default(), on_main: Mutex::default(), project: AtomicUsize::new(0), now: Mutex::default(), edits: Mutex::default(), telling: AtomicBool::new(false), gone: AtomicBool::new(false) }
+        Self { kit, mic: Mutex::default(), name: Mutex::default(), excerpts: Mutex::default(), picture: Mutex::default(), playing_at: AtomicU64::new(f64::NAN.to_bits()), gain: Handover::new(), rate: AtomicF32::new(48_000.0), kernel: Handover::new(), direct: AtomicF32::new(1.0), recording: Handover::new(), items: Mutex::default(), on_main: Mutex::default(), project: AtomicUsize::new(0), now: Mutex::default(), edits: Mutex::default(), telling: AtomicBool::new(false), gone: AtomicBool::new(false) }
     }
 
     pub fn mic(&self) -> Mic {
@@ -400,6 +412,7 @@ impl Member {
             let rate = self.rate.load();
             if (mic.shift_ms, mic.inverted, mic.turned, &mic.phase) != (was.shift_ms, was.inverted, was.turned, &was.phase) {
                 self.kernel.send(mic.kernel_set(rate));
+                self.direct.store(mic.direct());
             }
             if mic.cut != was.cut || mic.read != was.read {
                 self.gain.send(Box::new(self.gain_of(&mic, rate)));
@@ -467,6 +480,7 @@ impl Member {
         self.rate.store(rate);
         drop(self.kernel.take());
         drop(self.gain.take());
+        self.direct.store(mic.direct());
         (mic.kernel_set(rate), Box::new(self.gain_of(&mic, rate)))
     }
 
@@ -772,6 +786,27 @@ impl Kit {
         }
         drop(run);
         self.changed();
+    }
+
+    /// ALIGN asked for from outside, with the kit's other instances perhaps still on their way.
+    pub fn align_when_met(&'static self, me: &Arc<Member>) {
+        let me = Arc::downgrade(me);
+        mite_core::background::spawn("mite-kit-meet", move || {
+            let mut met = 0;
+            for _ in 0..20 {
+                std::thread::sleep(Duration::from_millis(250));
+                let Some(me) = me.upgrade() else { return };
+                let mics = self.mics(&me);
+                let whole = mics.iter().any(|m| m.1 == Is::Reference) && mics.iter().any(|m| matches!(m.1, Is::Close(_)));
+                if whole && mics.len() == met {
+                    if !self.running() {
+                        self.align(&me);
+                    }
+                    return;
+                }
+                met = mics.len();
+            }
+        });
     }
 
     /// (A run that breaks must not leave ALIGN lit for good.)

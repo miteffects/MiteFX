@@ -126,7 +126,7 @@ impl Rig {
                     std::thread::sleep(Duration::from_millis(35));
                 }
                 let n = block.len();
-                e.process(&mut [block], Transport { playing: true, pos: Some(from + at) }, false);
+                e.process(&mut [block], Transport { playing: true, pos: Some(from + at) }, false, false);
                 at += n as i64;
             }
             out
@@ -135,7 +135,7 @@ impl Rig {
 
     pub fn stop(&mut self) {
         for e in &mut self.engines {
-            e.process(&mut [&mut [0.0f32; 64]], Transport { playing: false, pos: Some(0) }, false);
+            e.process(&mut [&mut [0.0f32; 64]], Transport { playing: false, pos: Some(0) }, false, false);
         }
     }
 

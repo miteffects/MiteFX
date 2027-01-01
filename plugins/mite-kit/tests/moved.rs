@@ -105,10 +105,10 @@ impl Song {
             out.resize(x.len() + late, 0.0);
             let e = &mut self.rig.engines[TOM];
             e.reset();
-            e.process(&mut [&mut vec![0.0; 4800]], Transport { playing: false, pos: None }, false);
+            e.process(&mut [&mut vec![0.0; 4800]], Transport { playing: false, pos: None }, false, false);
             e.reset();
             for (k, b) in out.chunks_mut(500).enumerate() {
-                e.process(&mut [b], Transport { playing: true, pos: Some(500 * k as i64) }, false);
+                e.process(&mut [b], Transport { playing: true, pos: Some(500 * k as i64) }, false, false);
             }
             out.split_off(late)
         });

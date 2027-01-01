@@ -3,7 +3,7 @@
 //! toggles (auto gain, delta, bypass), then dials with their name and value beside them.
 
 use mite_core::ParamSpec;
-use vello::kurbo::{Affine, BezPath, Cap, Join, Line, Point, Rect, Stroke};
+use vello::kurbo::{Circle, Affine, BezPath, Cap, Join, Line, Point, Rect, Stroke};
 use vello::peniko::{Color, Fill};
 use vello::Scene;
 
@@ -41,6 +41,8 @@ pub enum ToggleGlyph {
     Unity,
     /// DC filter: a wave lifted off the centre line, brought back onto it.
     DcFilter,
+    /// Zero latency, while recording: a dot in a ring.
+    Live,
 }
 
 /// A toggle: its parameter (on at ≥ 0.5), glyph, and what the help strip says about it.
@@ -326,6 +328,10 @@ pub fn draw_toggle_glyph(scene: &mut Scene, glyph: ToggleGlyph, c: Point, color:
             level.move_to((c.x - 8.5, c.y - 1.0));
             level.line_to((c.x + 8.5, c.y - 1.0));
             scene.stroke(&round, Affine::IDENTITY, color, None, &level);
+        }
+        ToggleGlyph::Live => {
+            scene.stroke(&Stroke::new(1.5), Affine::IDENTITY, color, None, &Circle::new(c, 7.0));
+            scene.fill(Fill::NonZero, Affine::IDENTITY, color, None, &Circle::new(c, 3.5));
         }
         ToggleGlyph::DcFilter => {
             let wave = |dy: f64| {

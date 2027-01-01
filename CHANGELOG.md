@@ -15,6 +15,9 @@ What each MiteFX release changed, by plugin. All plugins share one version.
 ### Mite Comp
 - New instances listen to peaks instead of RMS. Existing projects keep what they have.
 
+### Mite Kit
+- Zero Latency switch in the footer, for while you still record: mics are lined up in time and polarity, and the phase correction waits until you switch it off.
+
 ### Mite Multiband
 - New instances listen to peaks instead of RMS. Existing projects keep what they have.
 

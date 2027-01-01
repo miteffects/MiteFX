@@ -61,7 +61,7 @@ fn a_mic_that_does_not_move_is_only_late() {
     let (_, mut e) = lone();
     let x: Vec<f32> = (0..20_000).map(|i| ((i * 7919 % 1000) as f32 / 500.0) - 1.0).collect();
     let mut y = x.clone();
-    y.chunks_mut(333).for_each(|b| e.process(&mut [b], STILL, false));
+    y.chunks_mut(333).for_each(|b| e.process(&mut [b], STILL, false, false));
     let worst = (latency(FS)..x.len()).map(|i| (y[i] - x[i - latency(FS)]).abs()).fold(0.0, f32::max);
     assert!(worst < 1e-7, "{worst}");
 }
@@ -74,7 +74,7 @@ fn a_moved_mic_is_late_by_its_shift_and_moving_it_does_not_click() {
     e.prepare(FS);
     let mut x = vec![0.0f32; 8000];
     x[100] = 1.0;
-    e.process(&mut [&mut x], STILL, false);
+    e.process(&mut [&mut x], STILL, false, false);
     let at = x.iter().position(|v| *v > 0.5).expect("the impulse");
     assert_eq!(at, 100 + latency(FS) + 96);
     // A steady tone while it is dragged about: no step beyond the tone's own.
@@ -85,7 +85,7 @@ fn a_moved_mic_is_late_by_its_shift_and_moving_it_does_not_click() {
             m.set(|mic| mic.shift_ms = ((b as f32) * 0.37).sin() * 8.0);
         }
         let mut y: Vec<f32> = (0..256).map(|i| (std::f32::consts::TAU * 200.0 * (b * 256 + i) as f32 / FS).sin()).collect();
-        e.process(&mut [&mut y], STILL, false);
+        e.process(&mut [&mut y], STILL, false, false);
         for v in y {
             if b > 20 { worst = worst.max((v - last).abs()) }
             last = v;
@@ -105,7 +105,7 @@ fn the_compare_switch_is_never_rendered() {
         e.set_offline(offline);
         e.reset();
         let mut x = vec![0.5f32; 8000];
-        e.process(&mut [&mut x], STILL, false);
+        e.process(&mut [&mut x], STILL, false, false);
         x[7999]
     };
     assert!((run(false) - 0.5).abs() < 1e-6 && (run(true) + 0.5).abs() < 1e-6);
@@ -223,4 +223,43 @@ fn files_are_read_at_their_own_rate() {
             }
         }
     }
+}
+
+/// Without latency: later by what was found, turned over, at once, and the phase left alone.
+#[test]
+fn without_latency_a_mic_is_late_by_its_shift_alone() {
+    let (m, _) = lone();
+    m.set(|m| (m.shift_ms, m.inverted, m.phase) = (2.513, true, vec![0.7; mite_dsp::align::POINTS]));
+    let mut e = AlignEngine::new(48_000.0, m.clone());
+    e.set_live(true);
+    e.reset();
+    assert_eq!(e.latency(), 0);
+    let tone = |t: f32| (std::f32::consts::TAU * 1000.0 * t).sin();
+    let x: Vec<f32> = (0..9600).map(|i| tone(i as f32 / 48_000.0)).collect();
+    let mut y = x.clone();
+    y.chunks_mut(333).for_each(|b| e.process(&mut [b], STILL, false, true));
+    let worst = (4800..9600).map(|i| (y[i] + tone(i as f32 / 48_000.0 - 2.513e-3)).abs()).fold(0.0, f32::max);
+    assert!(worst < 2e-3, "{worst}");
+    // What would have to come earlier comes as it is.
+    m.set(|m| (m.shift_ms, m.inverted) = (-3.0, false));
+    let mut y = x.clone();
+    y.chunks_mut(333).for_each(|b| e.process(&mut [b], STILL, false, true));
+    assert!((4800..9600).all(|i| (y[i] - x[i]).abs() < 1e-6));
+}
+
+/// Switched while it plays the latency changes in silence: no click, and both ways.
+#[test]
+fn the_latency_changes_behind_a_dip() {
+    let (_m, mut e) = lone();
+    let full = e.latency();
+    let mut y: Vec<f32> = (0..48_000).map(|i| (std::f32::consts::TAU * 200.0 * i as f32 / 48_000.0).sin()).collect();
+    for (k, b) in y.chunks_mut(480).enumerate() {
+        e.process(&mut [b], STILL, false, (30..60).contains(&k));
+        if k == 50 {
+            assert_eq!(e.latency(), 0);
+        }
+    }
+    assert_eq!(e.latency(), full);
+    let step = y[6000..].windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+    assert!(step < 0.03, "{step}");
 }

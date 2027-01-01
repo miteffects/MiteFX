@@ -149,3 +149,7 @@ Each was shown by a failing test first (`tests/together.rs`, `mite-dsp/tests/str
 ## The crash (2026-12-31, user: "lciked as recorded and everything went to shit")
 
 The Drums page moved over a song that begins at 12.73 s: `clamp(start, end - (end - start))`, and the difference rounds to just before `start`, on which `clamp` panics. The window's thread ended, the editor stood still, and closing it resumed the panic in REAPER, which aborted. "As recorded" was only the click after it. Reproduced in a private REAPER (items moved while the page is dragged): the old build takes it down, the new one does not; `mite-ui` now contains a view's panic in every editor (the last picture stays), and that alone kept REAPER up through 36 of them.
+
+## Zero latency (2027-01-01, state 2)
+
+Mite Mix puts Kit on every mic while the band still records, so it may not delay anything. The fixed 36 ms is for the phase filter and for mics that move earlier; on the user's kit every close mic moves 2 to 3.4 ms later. `zero_latency` therefore plays the shift from a line (32-tap sinc) and the polarity, without the phase; a mic that would have to come earlier stays. Switched while playing, the latency changes in silence (`dsp::Direct`, a gate found the click of a filter that starts empty). The host's `align` switch is ALIGN for who sets the plugin up from outside; it runs once, and again where a build was undone and redone.

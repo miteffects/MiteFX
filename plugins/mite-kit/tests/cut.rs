@@ -35,7 +35,7 @@ fn play(rig: &mut Rig, x: &[f32], from: i64, playing: bool, block: usize) -> Vec
     let mut at = 0;
     for b in out.chunks_mut(block) {
         let n = b.len();
-        e.process(&mut [b], Transport { playing, pos: Some(from + at) }, false);
+        e.process(&mut [b], Transport { playing, pos: Some(from + at) }, false, false);
         at += n as i64;
     }
     out.split_off(late)
@@ -219,7 +219,7 @@ fn a_kick_is_cut_as_one_drum_with_some_bleed_left() {
         out.resize(x.len() + late, 0.0);
         rig.engines[0].reset();
         for (k, b) in out.chunks_mut(512).enumerate() {
-            rig.engines[0].process(&mut [b], Transport { playing: true, pos: Some(START + 512 * k as i64) }, false);
+            rig.engines[0].process(&mut [b], Transport { playing: true, pos: Some(START + 512 * k as i64) }, false, false);
         }
         out.split_off(late)
     };

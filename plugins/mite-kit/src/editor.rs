@@ -26,7 +26,7 @@ use mite_ui::{Align, DrawCx, Key, MemoryParamHost, MouseButton, ParamHost, TextS
 
 use crate::dsp::{centre, latency, MAX_SHIFT_MS};
 use crate::kit::{Excerpt, Member, Mic, Stage, EXCERPT_PRE_MS};
-use crate::params::BYPASS;
+use crate::params::{BYPASS, LIVE};
 use crate::roles::{Is, ROLES, ROLE_NAMES};
 use crate::drums::Drums;
 
@@ -52,7 +52,7 @@ const ON_OFF: ParamSpec = ParamSpec { id: BYPASS.id, name: BYPASS.name, unit: ""
 
 /// The plugin's parameters as a host in memory holds them (tests, snapshots).
 pub fn memory_host() -> MemoryParamHost {
-    MemoryParamHost::new().with(ON_OFF)
+    MemoryParamHost::new().with(ON_OFF).with(ParamSpec { id: LIVE.id, name: LIVE.name, ..ON_OFF })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -116,6 +116,8 @@ pub struct AlignView {
     drag: Option<Drag>,
     menu: Option<(Arc<Member>, Dropdown)>,
     footer: Footer,
+    /// Without latency ([`LIVE`]).
+    live: bool,
     /// The Drums page, and whether it is shown.
     pub drums: Drums,
     cutting: bool,
@@ -125,15 +127,23 @@ pub struct AlignView {
 
 impl AlignView {
     pub fn new(me: Arc<Member>) -> Self {
-        let toggles = vec![FooterToggle { id: BYPASS.id, glyph: ToggleGlyph::Bypass, words: "Bypass: this mic as recorded, at the same latency" }];
+        let toggles = vec![FooterToggle { id: LIVE.id, glyph: ToggleGlyph::Live, words: "Zero latency, for while you still record: time and polarity only, phase waits" }, FooterToggle { id: BYPASS.id, glyph: ToggleGlyph::Bypass, words: "Bypass: this mic as recorded, at the same latency" }];
         let footer = Footer::new(BOTTOM, (WIDTH, HEIGHT), toggles, Vec::new());
         let drums = Drums::new(me.clone(), Rect::new(0.0, TOP, WIDTH, BOTTOM));
-        let mut v = Self { drums, cutting: false, asks: None, me, seen: None, rows: Vec::new(), drum: String::new(), view: (-4.0, 16.0), scroll: 0, hot: Hot::None, drag: None, menu: None, footer };
+        let mut v = Self { drums, cutting: false, asks: None, me, seen: None, rows: Vec::new(), drum: String::new(), view: (-4.0, 16.0), scroll: 0, hot: Hot::None, drag: None, menu: None, footer, live: false };
         v.refresh();
         v
     }
 
     /// Reads the kit again; a waveform is filtered again only when its mic changed.
+    /// The pictures are of what is heard.
+    fn hear(&mut self, host: &dyn ParamHost) {
+        if live(host) != self.live {
+            self.live = !self.live;
+            self.seen = None;
+        }
+    }
+
     fn refresh(&mut self) {
         let v = self.me.kit.version();
         if self.seen == Some(v) {
@@ -157,10 +167,11 @@ impl AlignView {
         }
         for (member, is) in mics {
             let (mic, source) = (member.mic(), member.excerpts());
+            let heard = if self.live { mic.without_latency() } else { mic.clone() };
             let kept = old.iter_mut().find(|r| Arc::ptr_eq(&r.member, &member)).and_then(|r| r.wave.take());
             let wave = match kept {
-                Some(w) if w.drum == self.drum && Arc::ptr_eq(&w.source, &source) && w.mic == mic => Some(w),
-                _ => source.iter().find(|e| e.drum == self.drum).map(|e| Wave { after: played(&mic, e), before: e.audio.clone(), rate: e.rate, drum: e.drum.clone(), mic: mic.clone(), source: source.clone(), drawn: RefCell::new(None) }),
+                Some(w) if w.drum == self.drum && Arc::ptr_eq(&w.source, &source) && w.mic == heard => Some(w),
+                _ => source.iter().find(|e| e.drum == self.drum).map(|e| Wave { after: played(&heard, e), before: e.audio.clone(), rate: e.rate, drum: e.drum.clone(), mic: heard.clone(), source: source.clone(), drawn: RefCell::new(None) }),
             };
             self.rows.push(Row { name: member.name(), member, is, mic, wave });
         }
@@ -442,6 +453,10 @@ impl AlignView {
     }
 }
 
+fn live(host: &dyn ParamHost) -> bool {
+    host.normalized(LIVE.id) >= 0.5
+}
+
 /// An excerpt as it plays after `mic`, at the reference's time (the latency taken out).
 fn played(mic: &Mic, e: &Excerpt) -> Vec<f32> {
     const BLOCK: usize = 1024;
@@ -486,6 +501,7 @@ impl View for AlignView {
     }
 
     fn draw(&mut self, cx: &mut DrawCx<'_>) {
+        self.hear(cx.host);
         self.refresh();
         let theme = cx.theme;
         let kit = self.me.kit;
@@ -528,7 +544,7 @@ impl View for AlignView {
         let rate = self.me.rate.load();
         let help = self.footer.help(cx.host).unwrap_or_else(|| self.help());
         help.draw(cx, Rect::new(14.0, BOTTOM + 8.0, WIDTH - 180.0, HEIGHT - 8.0));
-        self.footer.draw_latency(cx, WIDTH - 110.0, latency(rate) as f64 / f64::from(rate) * 1e3);
+        self.footer.draw_latency(cx, WIDTH - 110.0, if live(cx.host) { 0.0 } else { latency(rate) as f64 / f64::from(rate) * 1e3 });
         if let Some((_, d)) = &self.menu {
             d.draw(cx, theme.accent, |_, _, _, _| {});
         }
@@ -683,7 +699,8 @@ impl View for AlignView {
         }
     }
 
-    fn tick(&mut self, _host: &dyn ParamHost) -> bool {
+    fn tick(&mut self, host: &dyn ParamHost) -> bool {
+        self.hear(host);
         // (Asked first: it follows the song even when something else changed.)
         let plays = self.drums.tick() && self.cutting;
         plays || self.seen != Some(self.me.kit.version())

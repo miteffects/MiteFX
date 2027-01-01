@@ -1,1 +1,3 @@
 bypass | bool | false
+zero_latency | bool | false
+align | bool | false

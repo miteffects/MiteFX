@@ -1,0 +1,19 @@
+{
+  "fields": {
+    "mic": "{\"role\":\"Snare\",\"shift_ms\":2.5,\"inverted\":true,\"turned\":true,\"phase\":[],\"found\":{\"shift_ms\":2.625,\"inverted\":true,\"phase\":[],\"sure\":false,\"hits\":7}}",
+    "mitefx_state": "2",
+    "preset": "Init",
+    "snapshots": "{\"active\":0,\"slots\":[{},{\"bypass\":1.0},null,null]}"
+  },
+  "params": {
+    "bypass": {
+      "bool": true
+    },
+    "align": {
+      "bool": false
+    },
+    "zero_latency": {
+      "bool": false
+    }
+  }
+}

@@ -27,6 +27,15 @@ pub struct MiteKit {
     params: Arc<AlignParams>,
     engine: AlignEngine,
     member: Arc<Member>,
+    /// The latency last told, and whether ALIGN was asked for already.
+    told: usize,
+    asked: bool,
+}
+
+/// What is done off the audio thread. (Asking for [`Task::Align`] allocates nothing.)
+pub enum Task {
+    Job(kit::Job),
+    Align,
 }
 
 impl Default for MiteKit {
@@ -35,7 +44,7 @@ impl Default for MiteKit {
         let member = params.member.clone();
         KIT.members.register(&member);
         KIT.changed();
-        Self { params, engine: AlignEngine::new(48_000.0, member.clone()), member }
+        Self { params, engine: AlignEngine::new(48_000.0, member.clone()), member, told: 0, asked: false }
     }
 }
 
@@ -60,14 +69,18 @@ impl Plugin for MiteKit {
     const SAMPLE_ACCURATE_AUTOMATION: bool = false;
 
     type SysExMessage = ();
-    type BackgroundTask = kit::Job;
+    type BackgroundTask = Task;
 
     fn task_executor(&mut self) -> TaskExecutor<Self> {
-        Box::new(|job| job())
+        let member = Arc::downgrade(&self.member);
+        Box::new(move |task| match task {
+            Task::Job(job) => job(),
+            Task::Align => if let Some(m) = member.upgrade() { m.kit.align_when_met(&m) },
+        })
     }
 
     fn filter_state(state: &mut PluginState) {
-        mite_plugin::state::migrate(state, params::STATE_VERSION, &[]);
+        mite_plugin::state::migrate(state, params::STATE_VERSION, &[|_| {}]);
         mite_plugin::state::keep_in_range("Mite Kit", state);
     }
 
@@ -91,9 +104,13 @@ impl Plugin for MiteKit {
 
     fn initialize(&mut self, _layout: &AudioIOLayout, config: &BufferConfig, context: &mut impl InitContext<Self>) -> bool {
         self.member.look();
+        self.engine.set_live(self.params.live.value());
         self.engine.prepare(config.sample_rate);
+        // (Asked for and never done: a build that was undone and redone.)
+        self.asked = self.params.align.value() && self.member.mic().found.is_some();
         self.engine.set_offline(config.process_mode == ProcessMode::Offline);
-        context.set_latency_samples(dsp::latency(config.sample_rate) as u32);
+        self.told = self.engine.latency();
+        context.set_latency_samples(self.told as u32);
         true
     }
 
@@ -111,7 +128,17 @@ impl Plugin for MiteKit {
     fn process(&mut self, buffer: &mut Buffer, _aux: &mut AuxiliaryBuffers, context: &mut impl ProcessContext<Self>) -> ProcessStatus {
         let t = context.transport();
         let transport = Transport { playing: t.playing, pos: t.pos_samples() };
-        self.engine.process(buffer.as_slice(), transport, self.params.bypass.value());
+        self.engine.process(buffer.as_slice(), transport, self.params.bypass.value(), self.params.live.value());
+        let latency = self.engine.latency();
+        if latency != self.told {
+            self.told = latency;
+            context.set_latency_samples(latency as u32);
+        }
+        let asked = self.params.align.value();
+        if asked && !self.asked {
+            context.execute_background(Task::Align);
+        }
+        self.asked = asked;
         ProcessStatus::Normal
     }
 }
@@ -120,7 +147,7 @@ impl Plugin for MiteKit {
 fn meet(context: *const c_void, items: Option<TrackItems>, main: MainThread<MiteKit>) {
     if let (Some(items), false) = (items, context.is_null()) {
         // SAFETY: `Arc::as_ptr` of the member the live instance keeps.
-        unsafe { &*context.cast::<Member>() }.set_host(Some(Arc::new(items)), Some(main));
+        unsafe { &*context.cast::<Member>() }.set_host(Some(Arc::new(items)), Some(Arc::new(move |job| main(Task::Job(job)))));
     }
 }
 
