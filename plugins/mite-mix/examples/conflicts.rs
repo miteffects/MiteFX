@@ -139,6 +139,19 @@ fn main() {
         (out, now)
     };
     let (zero, _) = play(&[]);
+    // What the compressor does to a hit, and what one of 8 ms would: against none, by the time after it.
+    let held = |ms: f32, ratio: Option<f64>| {
+        let now: Levels = start.iter().map(|(h, v)| (h.clone(), match h { Handle::Param { name: "Stage 1 Attack", .. } => mite_plugin::log_position(0.05, 250.0, ms), Handle::Param { name: "Stage 1 Ratio", .. } => ratio.unwrap_or(*v), _ => *v })).collect();
+        let y = through_bus(&mix(1.0), |e, n| now.iter().find(|(h, _)| matches!(h, Handle::Param { effect, name, .. } if *effect == e && *name == n)).map(|h| *h.1));
+        [(0.0, 5.0), (5.0, 10.0), (10.0, 20.0), (20.0, 40.0), (40.0, 80.0), (80.0, 150.0)].map(|(a, b)| {
+            let at = |ms: f32| (ms * 1e-3 * y.rate) as usize;
+            10.0 * hits.iter().map(|h| y.sides[0][(h + at(a)).min(y.len())..(h + at(b)).min(y.len())].iter().map(|v| v * v).sum::<f32>()).sum::<f32>().max(1e-12).log10()
+        })
+    };
+    let none = held(30.0, Some(0.0));
+    for ms in [8.0, 30.0] {
+        println!("attack {ms:>2} ms, 0-5 5-10 10-20 20-40 40-80 80-150 ms after the hit: {}", held(ms, None).iter().zip(none).map(|(a, b)| format!("{:+.1}", a - b)).collect::<Vec<_>>().join(" "));
+    }
     println!("{} hits, rings {rings:?}", hits.len());
     println!("{:>10} {}", "", PARTS.map(|p| format!("{p:>6}")).join(" "));
     println!("{:>10} {}", "as built", zero.map(|v| format!("{v:>6.1}")).join(" "));

@@ -206,3 +206,14 @@ fn a_snare_has_a_spectral_band_and_every_effect_its_auto_gain() {
         assert!(gain.exact(), "{} cannot read what it is handed", e.name);
     }
 }
+
+/// What is in the chain lets the hit through; the fast one is beside it.
+#[test]
+fn only_the_parallel_compressor_is_fast() {
+    use mite_comp_core::params::S_ATTACK;
+    let (plan, set) = set_for(0.8);
+    for (i, n) in plan.new.iter().enumerate().filter(|(_, n)| !["DRUM SHORT", "DRUM LONG"].contains(&n.name)) {
+        let ms = mite_plugin::log_value(S_ATTACK.min, S_ATTACK.max, value(&set, i, "Mite Comp", "Stage 1 Attack"));
+        assert!(if n.name == "DRUM FAT" { ms <= 1.0 } else { ms >= 20.0 }, "{}: {ms} ms", n.name);
+    }
+}

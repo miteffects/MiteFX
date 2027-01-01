@@ -354,13 +354,18 @@ struct Want {
     shave: f32,
 }
 
+/// In the chain itself a compressor lets the hit through and holds what follows; what is fast is
+/// DRUM FAT, beside it (user, 2027-01-01).
+const SLOW_MS: f32 = 30.0;
+const FAST_MS: f32 = 0.5;
+
 /// From a mix its owner was happy with (2027-01-02): attack brought up, some ring, then the peaks
 /// taken down again.
 fn want(part: Part) -> Want {
     match part {
-        Part::Kick => Want { punch: 19.0, ring: 2.0, attack_ms: 10.0, cut_db: 4.0, shave: 2.0 },
-        Part::Snare => Want { punch: 25.0, ring: 1.5, attack_ms: 8.0, cut_db: 4.0, shave: 3.0 },
-        _ => Want { punch: 24.0, ring: 3.0, attack_ms: 15.0, cut_db: 4.0, shave: 2.0 },
+        Part::Kick => Want { punch: 19.0, ring: 2.0, attack_ms: SLOW_MS, cut_db: 4.0, shave: 2.0 },
+        Part::Snare => Want { punch: 25.0, ring: 1.5, attack_ms: SLOW_MS, cut_db: 4.0, shave: 3.0 },
+        _ => Want { punch: 24.0, ring: 3.0, attack_ms: SLOW_MS, cut_db: 4.0, shave: 2.0 },
     }
 }
 
@@ -754,7 +759,7 @@ pub fn measure(tracks: &[Track], plan: &Plan, sounds: &[Option<Sound>]) -> Measu
         out[overheads] = raw[overheads].as_ref().and_then(|x| {
             let (mut t, here) = stretch_of(x)?;
             // (Fast: the snare is louder up there than the cymbals, and has its own track for its snap.)
-            t.compress(&here, &Squeeze { character: CLEAN, ratio: 8.0, attack_ms: 0.3, release_ms: 60.0, cut_db: 6.0, level_db: 0.0 });
+            t.compress(&here, &Squeeze { character: CLEAN, ratio: 3.0, attack_ms: SLOW_MS, release_ms: 120.0, cut_db: 3.0, level_db: 0.0 });
             let tone = tone(Part::Overhead, &Spectrum::of(&t.sound, &here));
             // The loudest hit of all that was listened to, not of the stretch alone.
             let level = Played::Eq(tone.clone(), 0.0);
@@ -804,7 +809,7 @@ pub fn measure(tracks: &[Track], plan: &Plan, sounds: &[Option<Sound>]) -> Measu
         out[i] = match n.chain {
             Chain::Drums => {
                 let mut t = Through::new(kit.clone());
-                t.compress(&here, &Squeeze { character: BUS, ratio: 2.0, attack_ms: 30.0, release_ms: 120.0, cut_db: 2.0, level_db: 0.0 });
+                t.compress(&here, &Squeeze { character: BUS, ratio: 2.0, attack_ms: SLOW_MS, release_ms: 120.0, cut_db: 2.0, level_db: 0.0 });
                 t.eq(&DRUMS_TONE, 0.0);
                 t.saturate(&here, 1.0);
                 let effects = t.effects.clone();
@@ -815,7 +820,7 @@ pub fn measure(tracks: &[Track], plan: &Plan, sounds: &[Option<Sound>]) -> Measu
                 let mut t = Through::new(sent());
                 t.eq(&FAT_TONE, 0.0);
                 let level_db = under - FAT_UNDER_DB - t.sound.loudness();
-                t.compress(&here, &Squeeze { character: CLEAN, ratio: 8.0, attack_ms: 3.0, release_ms: 80.0, cut_db: 12.0, level_db });
+                t.compress(&here, &Squeeze { character: CLEAN, ratio: 8.0, attack_ms: FAST_MS, release_ms: 80.0, cut_db: 12.0, level_db });
                 let effects = t.effects.clone();
                 done.push((i, t));
                 Some(effects)

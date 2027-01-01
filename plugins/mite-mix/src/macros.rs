@@ -111,12 +111,12 @@ pub fn snare(tracks: &[Track], ids: &[&str]) -> Option<Bus> {
         vec![gain(NOTE), sustain(0.25)],
         vec![gain(BOX), sustain(0.1)],
         vec![gain(CRACK), attack(0.1), free("Mite Comp", "Stage 1 Threshold", -0.3 / 60.0)],
-        vec![gain(SNAP), attack(0.35), free("Mite Comp", "Stage 1 Attack", 0.01)],
+        vec![gain(SNAP), attack(0.35), free("Mite Comp", "Stage 1 Attack", 0.004)],
         vec![gain(TOP), of("Mite Sat", &sat::B_TONE, "Band 1 Tone", 0.2)],
         vec![of("Mite EQ", &eq::RANGE, RING_RANGE, 1.0), free("Mite Comp", "Stage 1 Release", -0.006)],
         bottom.chain([sustain(0.08)]).collect(),
         vec![of("Mite Sat", &sat::B_DRIVE, "Band 1 Drive", 1.0), of("Mite Sat", &sat::B_PUNCH, "Band 1 Punch", -0.5)],
-        vec![ratio, attack(0.02), free("Mite Comp", "Stage 1 Attack", 0.001)],
+        vec![ratio, attack(0.02), free("Mite Comp", "Stage 1 Attack", 0.0005)],
         send(Chain::Fat).into_iter().chain([attack(0.01), free("Mite Comp", "Stage 1 Threshold", -0.01 / 60.0)]).collect(),
         send(Chain::Short).into_iter().chain(send(Chain::Long)).chain([sustain(0.01)]).collect(),
     ];
@@ -303,6 +303,24 @@ mod tests {
                 assert!(back.iter().all(|(h, v)| (now[h] - v).abs() < 1e-9), "{} by {to}", SNARE[i].name);
             }
         }
+    }
+
+    /// The compressor in the chain never catches the hit itself, whatever the dials do.
+    #[test]
+    fn no_dial_makes_the_attack_faster_than_10_ms() {
+        let (bus, mut now, _) = built();
+        let at = |name| Handle::Param { track: "s".into(), effect: "Mite Comp", name };
+        now.insert(at("Stage 1 Attack"), log_position(comp::S_ATTACK.min, comp::S_ATTACK.max, 30.0));
+        now.insert(at("Stage 1 Ratio"), log_position(comp::S_RATIO.min, comp::S_RATIO.max, 4.0));
+        // (As much snap as Build ever gives.)
+        now.insert(on_eq("s", NAMES[SNAP][3]), 0.5 + 7.0 / 60.0);
+        let base = bus.learn(&now);
+        for i in 0..COUNT {
+            let m = bus.moved(i, &now, f64::from(SNARE[i].min), &base);
+            now.extend(m);
+        }
+        let ms = mite_plugin::log_value(comp::S_ATTACK.min, comp::S_ATTACK.max, now[&at("Stage 1 Attack")]);
+        assert!(ms >= 10.0, "{ms} ms");
     }
 
     #[test]
