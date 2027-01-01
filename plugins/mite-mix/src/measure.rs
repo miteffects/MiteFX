@@ -606,9 +606,21 @@ fn drum(x: &Sound, part: Part) -> Option<Through> {
     Some(t)
 }
 
+/// What was worked out.
+#[derive(Debug, Clone, Default)]
+pub struct Measured {
+    /// Each new track's effects; `None` where the recording does not say.
+    pub effects: Vec<Option<Vec<Effect>>>,
+    /// The faders of what goes to the master, dB: all the same, so that the loudest hit fits.
+    pub down_db: f32,
+}
+
+/// The loudest hit of the whole kit comes to this, dBFS: nothing holds it but headroom.
+const KIT_TOP_DB: f32 = -3.0;
+
 /// The effects of each new track of `plan`, or `None` where the recording does not say.
 /// `sounds`: what the old tracks play, as their faders have them; one that is not known is `None`.
-pub fn measure(tracks: &[Track], plan: &Plan, sounds: &[Option<Sound>]) -> Vec<Option<Vec<Effect>>> {
+pub fn measure(tracks: &[Track], plan: &Plan, sounds: &[Option<Sound>]) -> Measured {
     let lined_up = lined_up(tracks, sounds);
     let sounds = &lined_up[..];
     let sum = |holds: &[usize]| -> Option<Sound> {
@@ -631,6 +643,7 @@ pub fn measure(tracks: &[Track], plan: &Plan, sounds: &[Option<Sound>]) -> Vec<O
     // Then all together, where there is most of everything. (An older bus is not known.)
     let buses: Vec<usize> = (0..plan.new.len()).filter(|&i| plan.new[i].chain == Chain::Drum).collect();
     let known = !buses.is_empty() && buses.iter().all(|&i| raw[i].is_some()) && plan.sends.iter().all(|s| matches!(s.from, Place::New(_)));
+    let mut done: Vec<(usize, Through)> = Vec::new();
     if let Some(overheads) = (0..plan.new.len()).find(|&i| plan.new[i].chain == Chain::Overheads) {
         out[overheads] = raw[overheads].as_ref().and_then(|x| {
             let (mut t, here) = stretch_of(x)?;
@@ -642,14 +655,16 @@ pub fn measure(tracks: &[Track], plan: &Plan, sounds: &[Option<Sound>]) -> Vec<O
             let match_db = t.sound.loudness() - level.play(&t.sound).loudness();
             let top = level.play(&t.played.iter().fold(x.clone(), |x, p| p.play(&x))).peak(0, usize::MAX / 2) + match_db;
             t.eq(&tone, (OH_TOP_DB - top).min(0.0));
-            Some(t.effects)
+            let effects = t.effects.clone();
+            done.push((overheads, t));
+            Some(effects)
         });
     }
     if !known {
-        return out;
+        return Measured { effects: out, down_db: 0.0 };
     }
     let whole = |i: usize| raw[i].as_ref().filter(|x| !x.is_empty());
-    let Some(first) = buses.iter().find_map(|&i| whole(i)) else { return out };
+    let Some(first) = buses.iter().find_map(|&i| whole(i)) else { return Measured { effects: out, down_db: 0.0 } };
     let longest = (0..plan.new.len()).filter_map(whole).map(Sound::len).max().unwrap_or(0);
     let mut all = Sound::silent(first.rate, longest);
     buses.iter().filter_map(|&i| whole(i)).for_each(|x| all.add(x, 1.0));
@@ -666,7 +681,7 @@ pub fn measure(tracks: &[Track], plan: &Plan, sounds: &[Option<Sound>]) -> Vec<O
     (0..plan.new.len()).filter(|&i| plan.new[i].chain == Chain::Drums).filter_map(whole).for_each(|x| kit.add(&x.part(from, len), 1.0));
     let here = hits(&kit);
     if here.len() < FEWEST {
-        return out;
+        return Measured { effects: out, down_db: 0.0 };
     }
     let under = kit.loudness();
     for (i, n) in plan.new.iter().enumerate() {
@@ -685,15 +700,19 @@ pub fn measure(tracks: &[Track], plan: &Plan, sounds: &[Option<Sound>]) -> Vec<O
                 let mut t = Through::new(kit.clone());
                 t.compress(&here, &Squeeze { character: BUS, ratio: 2.0, attack_ms: 30.0, release_ms: 120.0, cut_db: 2.0, level_db: 0.0 });
                 t.eq(&DRUMS_TONE, 0.0);
-                t.saturate(&here, 0.5);
-                Some(t.effects)
+                t.saturate(&here, 1.5);
+                let effects = t.effects.clone();
+                done.push((i, t));
+                Some(effects)
             }
             Chain::Fat => {
                 let mut t = Through::new(sent());
                 t.eq(&FAT_TONE, 0.0);
                 let level_db = under - FAT_UNDER_DB - t.sound.loudness();
                 t.compress(&here, &Squeeze { character: CLEAN, ratio: 8.0, attack_ms: 3.0, release_ms: 80.0, cut_db: 12.0, level_db });
-                Some(t.effects)
+                let effects = t.effects.clone();
+                done.push((i, t));
+                Some(effects)
             }
             Chain::Short | Chain::Long => {
                 let space = if n.chain == Chain::Short { SHORT } else { LONG };
@@ -704,7 +723,27 @@ pub fn measure(tracks: &[Track], plan: &Plan, sounds: &[Option<Sound>]) -> Vec<O
             Chain::Drum | Chain::Overheads => continue,
         };
     }
-    out
+    // All of it from end to end, for its loudest hit. (The reverbs are far under it.)
+    let buses: Vec<(usize, Sound)> = std::thread::scope(|s| {
+        let work: Vec<_> = buses.iter().map(|&i| { let (x, t) = (&raw[i], &drums[i]); s.spawn(move || Some((i, t.iter().flat_map(|t| &t.played).fold(x.clone()?, |x, p| p.play(&x))))) }).collect();
+        work.into_iter().filter_map(|w| w.join().ok().flatten()).collect()
+    });
+    let top = std::thread::scope(|s| {
+        let (raw, buses) = (&raw, &buses);
+        let work: Vec<_> = done.iter().map(|(i, t)| s.spawn(move || {
+            let mut x = Sound::silent(first.rate, longest);
+            match plan.new[*i].chain {
+                Chain::Drums => buses.iter().map(|b| (&b.1, 1.0)).chain(raw[*i].iter().map(|x| (x, 1.0))).for_each(|(y, g)| x.add(y, g)),
+                Chain::Fat => plan.sends.iter().filter(|s| s.to == Place::New(*i)).for_each(|s| if let Some(b) = buses.iter().find(|b| Place::New(b.0) == s.from) { x.add(&b.1, mite_dsp::db_to_gain(s.db as f32)) }),
+                _ => raw[*i].iter().for_each(|y| x.add(y, 1.0)),
+            }
+            t.played.iter().fold(x, |x, p| p.play(&x))
+        })).collect();
+        let mut all = Sound::silent(first.rate, longest);
+        work.into_iter().filter_map(|w| w.join().ok()).for_each(|x| all.add(&x, 1.0));
+        all.peak(0, longest)
+    });
+    Measured { effects: out, down_db: round((KIT_TOP_DB - top).clamp(-18.0, 0.0)) }
 }
 
 /// The busiest stretch of `x`, and where the hits are in it.

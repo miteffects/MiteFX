@@ -9,7 +9,7 @@ use std::time::Duration;
 use mite_plugin::log_position;
 use mite_plugin::reaper::TrackItems;
 use mite_plugin::session::{Add, Change, Effect, Open, SessionTrack};
-use crate::measure::{eq_set, measure, verb_set, Sound, FAT_TONE, LONG, SHORT};
+use crate::measure::{eq_set, measure, verb_set, Measured, Sound, FAT_TONE, LONG, SHORT};
 use mite_session::{arrange, plan, recognise, Chain, Guess, Part, Place, Plan, Track};
 
 pub type Job = Box<dyn FnOnce() + Send>;
@@ -181,14 +181,14 @@ fn kit_on(p: &Picture) -> Vec<(usize, Effect)> {
 }
 
 /// The plan as REAPER carries it out.
-pub fn change(p: &Picture, measured: &[Option<Vec<Effect>>]) -> Change {
+pub fn change(p: &Picture, measured: &Measured) -> Change {
     let at = |place: Place| match place {
         Place::Old(i) => i,
         Place::New(i) => p.seen.len() + i,
     };
     Change {
         seen: p.seen.clone(),
-        add: p.plan.new.iter().enumerate().map(|(i, n)| Add { name: n.name.to_owned(), effects: measured.get(i).cloned().flatten().unwrap_or_else(|| effects(n.chain)) }).collect(),
+        add: p.plan.new.iter().enumerate().map(|(i, n)| Add { name: n.name.to_owned(), gain: if n.folder.is_none() { 10f64.powf(f64::from(measured.down_db) / 20.0) } else { 1.0 }, effects: measured.effects.get(i).cloned().flatten().unwrap_or_else(|| effects(n.chain)) }).collect(),
         first: kit_on(p),
         order: p.order.iter().map(|(t, depth)| (at(*t), *depth)).collect(),
         sends: p.plan.sends.iter().map(|s| (at(s.from), at(s.to), 10f64.powf(f64::from(s.db) / 20.0))).collect(),
@@ -392,7 +392,7 @@ impl Desk {
             let measured = match heard {
                 Ok(Some(m)) => Some(m),
                 Ok(None) if stopped => None,
-                _ => Some((Vec::new(), shown, String::new())),
+                _ => Some((Measured::default(), shown, String::new())),
             };
             // (The button is a button again once the tracks are there.)
             if !measured.filter(|_| !stopped).is_some_and(|(m, shown, words)| desk.carry_out(shown, m, words)) {
@@ -404,7 +404,7 @@ impl Desk {
         }
     }
 
-    fn carry_out(self: &Arc<Self>, shown: Arc<Picture>, measured: Vec<Option<Vec<Effect>>>, words: String) -> bool {
+    fn carry_out(self: &Arc<Self>, shown: Arc<Picture>, measured: Measured, words: String) -> bool {
         let asked = self.on_main(move |desk, project| {
             desk.heard.store(0, Ordering::Release);
             if lock(&desk.open).is_some() {
@@ -415,7 +415,7 @@ impl Desk {
                 Ok(open) => {
                     let missing = open.missing.join(", ");
                     *lock(&desk.open) = Some(open);
-                    let unset: Vec<&str> = shown.plan.new.iter().zip(measured.iter().map(Option::as_ref).chain(std::iter::repeat(None))).filter(|(_, m)| m.is_none()).map(|(n, _)| n.name).collect();
+                    let unset: Vec<&str> = shown.plan.new.iter().zip(measured.effects.iter().map(Option::as_ref).chain(std::iter::repeat(None))).filter(|(_, m)| m.is_none()).map(|(n, _)| n.name).collect();
                     let mut says = Vec::new();
                     if n > 0 {
                         says.push(format!("{n} tracks added{}", if unset.is_empty() && missing.is_empty() { " and set" } else { "" }));
@@ -428,7 +428,7 @@ impl Desk {
                     if !words.is_empty() {
                         says.push(words);
                     }
-                    if !shown.plan.kit.is_empty() {
+                    if !shown.plan.kit.is_empty() && !missing.contains("Mite Kit") {
                         says.push(format!("Mite Kit lines up {} mics", shown.plan.kit.len()));
                     }
                     says.join(" · ")

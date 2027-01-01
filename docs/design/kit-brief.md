@@ -153,3 +153,4 @@ The Drums page moved over a song that begins at 12.73 s: `clamp(start, end - (en
 ## Zero latency (2027-01-01, state 2)
 
 Mite Mix puts Kit on every mic while the band still records, so it may not delay anything. The fixed 36 ms is for the phase filter and for mics that move earlier; on the user's kit every close mic moves 2 to 3.4 ms later. `zero_latency` therefore plays the shift from a line (32-tap sinc) and the polarity, without the phase; a mic that would have to come earlier stays. Switched while playing, the latency changes in silence (`dsp::Direct`, a gate found the click of a filter that starts empty). The host's `align` switch is ALIGN for who sets the plugin up from outside; it runs once, and again where a build was undone and redone.
+ALIGN needs no window open: `mite_plugin::main_loop` is REAPER's own timer on its main thread (a VST3 plugin on Linux is otherwise called there only through its editor).

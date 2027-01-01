@@ -38,7 +38,7 @@ fn set_for(level: f32) -> (Plan, Vec<Option<Vec<Effect>>>) {
     let tracks: Vec<Track> = NAMES.iter().map(|n| Track { name: (*n).into(), folder: None, is_folder: false, has_kit: false, is_return: false, is: recognise(n, &[]) }).collect();
     let plan = plan(&tracks);
     let sounds: Vec<_> = kit(level).into_iter().map(|x| Some(Sound { rate: FS, sides: [x.clone(), x] })).collect();
-    let set = measure(&tracks, &plan, &sounds);
+    let set = measure(&tracks, &plan, &sounds).effects;
     (plan, set)
 }
 
@@ -111,8 +111,8 @@ fn the_overheads_stay_under_full_scale() {
 fn what_says_nothing_stays_unset() {
     let tracks: Vec<Track> = NAMES.iter().map(|n| Track { name: (*n).into(), folder: None, is_folder: false, has_kit: false, is_return: false, is: recognise(n, &[]) }).collect();
     let p = plan(&tracks);
-    assert!(measure(&tracks, &p, &vec![None; NAMES.len()]).iter().all(Option::is_none));
-    assert!(measure(&tracks, &p, &vec![Some(Sound::silent(FS, 48_000)); NAMES.len()]).iter().all(Option::is_none));
+    assert!(measure(&tracks, &p, &vec![None; NAMES.len()]).effects.iter().all(Option::is_none));
+    assert!(measure(&tracks, &p, &vec![Some(Sound::silent(FS, 48_000)); NAMES.len()]).effects.iter().all(Option::is_none));
 }
 
 /// A close microphone needs more than a touch: every drum has its own EQ of several moves.
@@ -191,6 +191,10 @@ fn a_build_sets_what_it_heard() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     let change = project.1.lock().unwrap().last().cloned().expect("built");
+    // Headroom: what goes to the master comes down together, what is inside DRUMS stays.
+    let fader = |n: &str| change.add.iter().find(|a| a.name == n).expect("track").gain;
+    assert!(fader("DRUMS") < 1.0 && fader("KICK") == 1.0);
+    assert!(["OH", "DRUM FAT", "DRUM SHORT", "DRUM LONG"].iter().all(|n| fader(n) == fader("DRUMS")));
     assert!(change.add.iter().all(|a| a.effects.iter().all(|e| e.on)), "nothing is there switched off: {:?}", change.add);
     for a in &change.add {
         for e in a.effects.iter().filter(|e| e.name == "Mite Comp") {

@@ -12,6 +12,7 @@ pub mod gates;
 pub mod matrix;
 pub mod midi;
 mod params;
+pub mod main_loop;
 pub mod reaper;
 pub mod session;
 pub mod rest;

@@ -6,6 +6,7 @@
 use std::ffi::c_void;
 use std::sync::Arc;
 
+use mite_plugin::main_loop;
 use mite_plugin::reaper::TrackItems;
 use nih_plug::prelude::*;
 
@@ -147,7 +148,10 @@ impl Plugin for MiteKit {
 fn meet(context: *const c_void, items: Option<TrackItems>, main: MainThread<MiteKit>) {
     if let (Some(items), false) = (items, context.is_null()) {
         // SAFETY: `Arc::as_ptr` of the member the live instance keeps.
-        unsafe { &*context.cast::<Member>() }.set_host(Some(Arc::new(items)), Some(Arc::new(move |job| main(Task::Job(job)))));
+        let member = unsafe { &*context.cast::<Member>() };
+        // (With or without a window: Mite Mix starts ALIGN with none open.)
+        items.join_main_loop(context as usize);
+        member.set_host(Some(Arc::new(items)), Some(Arc::new(move |job| if let Err(job) = main_loop::post(job) { main(Task::Job(job)) })));
     }
 }
 
@@ -155,6 +159,7 @@ fn part(context: *const c_void) {
     if !context.is_null() {
         // SAFETY: as in `meet`.
         unsafe { &*context.cast::<Member>() }.set_host(None, None);
+        main_loop::leave(context as usize);
     }
 }
 

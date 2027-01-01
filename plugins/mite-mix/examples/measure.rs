@@ -38,7 +38,8 @@ fn main() {
     let t = std::time::Instant::now();
     let set = measure(&tracks, &plan, &sounds);
     println!("measured in {:.1} s", t.elapsed().as_secs_f32());
-    for (n, e) in plan.new.iter().zip(&set) {
+    println!("faders {} dB", set.down_db);
+    for (n, e) in plan.new.iter().zip(&set.effects) {
         println!("{}", n.name);
         for e in e.iter().flatten() {
             println!("  {}{} {}", e.name, if e.on { "" } else { " (off)" }, e.set.iter().map(|(k, v)| format!("{k} {v:.3}")).collect::<Vec<_>>().join(", "));

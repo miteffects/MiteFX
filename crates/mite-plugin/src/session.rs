@@ -51,6 +51,8 @@ pub struct Effect {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Add {
     pub name: String,
+    /// Its fader (1: 0 dB).
+    pub gain: f64,
     pub effects: Vec<Effect>,
 }
 
@@ -315,6 +317,7 @@ impl TrackItems {
                 if let Ok(name) = CString::new(a.name.as_str()) {
                     (api.text)(t, c"P_NAME".as_ptr(), name.as_ptr().cast_mut(), true);
                 }
+                (api.set_value)(t, c"D_VOL".as_ptr(), a.gain);
                 for e in &a.effects {
                     api.put(t, e, LAST, &mut open);
                 }

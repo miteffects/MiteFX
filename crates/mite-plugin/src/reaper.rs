@@ -54,6 +54,7 @@ struct Api {
     layout: Option<Layout>,
     dirty: Option<unsafe extern "C" fn(*mut c_void)>,
     session: Option<crate::session::SessionApi>,
+    register: Option<crate::main_loop::Register>,
 }
 
 /// What says where an item is and what it plays.
@@ -168,6 +169,11 @@ impl Api {
                 layout: layout(),
                 session: crate::session::SessionApi::load(&get),
                 dirty: f(c"MarkProjectDirty").map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void)>(p)),
+            register: {
+                let f = get(c"plugin_register");
+                // SAFETY: REAPER's function of this name and signature.
+                (!f.is_null()).then(|| unsafe { std::mem::transmute::<*mut c_void, crate::main_loop::Register>(f) })
+            },
             })
         }
     }
@@ -250,6 +256,12 @@ impl TrackItems {
             let context = std::mem::transmute::<*mut c_void, ClapContext>(context);
             Some(Self { host: Host::Clap { host, context }, api: Api::load(|name| get(name.as_ptr()))?, main: std::thread::current().id(), reading: Mutex::new(None), song_rate: AtomicU32::new(0) })
         }
+    }
+
+    /// From now on [`crate::main_loop::post`] works for instance `user`, until
+    /// [`crate::main_loop::leave`]. On the main thread; whether it does.
+    pub fn join_main_loop(&self, user: usize) -> bool {
+        self.on_main() && crate::main_loop::join(user, self.api.register)
     }
 
     /// Whether this is the thread REAPER may be asked on.

@@ -71,6 +71,8 @@ the bus; Smash and Room are the two sends.
     drums"): kick, snare, toms and OH each have an EQ of 4 or 5 bands before the compressor, from the spectrum of
     their own hits: the note up, the middle down (4 to 9 dB), click or crack and top up (to 9 dB). Cuts go
     where it is loudest; amounts go toward a target for that drum, never under a least. DRUMS and FAT have four fixed bands.
+  - **Headroom in place of a limiter:** lined up, a kit's hits add up. All that goes to the master (DRUMS, OH,
+    FAT, both reverbs) has its fader down by the same dB, so that the loudest hit of what was listened to comes to −3 dBFS.
   - **Mite Kit first on every mic** (user, 2027-01-01), at zero latency; Build starts its ALIGN. What is measured here is
     measured on the mics lined up the same way (`align::solve`): apart, snare top and bottom take 14 dB from each
     other at 160 Hz, and an EQ would answer that.
