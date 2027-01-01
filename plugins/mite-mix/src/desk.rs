@@ -10,7 +10,7 @@ use mite_plugin::log_position;
 use mite_plugin::reaper::TrackItems;
 use mite_plugin::session::{Add, Again, Change, Effect, Handle, Open, SessionTrack};
 use crate::macros::{self, Base, Board, Bus, Levels};
-use crate::measure::{eq_set, measure, verb_set, Measured, Sound, FAT_TONE, LONG, SHORT};
+use crate::measure::{model_at, BESIDE, IN_CHAIN, eq_set, measure, verb_set, Measured, Sound, FAT_TONE, LONG, SHORT};
 use mite_session::{arrange, built, plan, recognise, Chain, Guess, Part, Place, Plan, Track};
 
 pub type Job = Box<dyn FnOnce() + Send>;
@@ -109,12 +109,13 @@ struct Inner {
     note: String,
     /// What Build set the macros' settings to, by track id.
     built: BTreeMap<String, Base>,
-    board: Option<Arc<Board>>,
+    boards: Arc<Vec<Board>>,
 }
 
 /// A macro in the hand, or just let go: until REAPER has its settings the window shows these.
 struct Turning {
-    which: usize,
+    /// The drum, by its place in [`macros::KINDS`], and the dial.
+    which: (usize, usize),
     /// Where the dial was, and where it is.
     from: f32,
     to: f32,
@@ -185,9 +186,11 @@ fn effects(chain: Chain) -> Vec<Effect> {
         .iter()
         .map(|&name| {
             let set = match (chain, name) {
-                // −34 dB, 8:1, 3 ms, 80 ms: it holds everything down.
-                (Chain::Fat, "Mite Comp") => vec![("Auto Makeup", 0.0), ("Stage 1 Threshold", 26.0 / 60.0), ("Stage 1 Ratio", log_position(1.0, 100.0, 8.0)), ("Stage 1 Attack", log_position(0.05, 250.0, 3.0)), ("Stage 1 Release", log_position(5.0, 2500.0, 80.0))],
+                // −34 dB, 8:1, 0.5 ms, 80 ms: it holds everything down.
+                (Chain::Fat, "Mite Comp") => vec![("Auto Makeup", 0.0), ("Stage 1 Threshold", 26.0 / 60.0), ("Stage 1 Ratio", log_position(1.0, 100.0, 8.0)), ("Stage 1 Attack", log_position(0.05, 250.0, 0.5)), ("Stage 1 Release", log_position(5.0, 2500.0, 80.0))],
                 (Chain::Fat, "Mite EQ") => eq_set(&FAT_TONE, 0.0),
+                (Chain::Fat, "Mite Sat") => vec![("Oversampling", 0.0), ("Band 1 Model", model_at(BESIDE)), ("Band 1 Drive", 12.0 / 36.0)],
+                (_, "Mite Sat") => vec![("Oversampling", 0.0), ("Band 1 Model", model_at(IN_CHAIN))],
                 (Chain::Short, _) => verb_set(&SHORT, 0.0),
                 (Chain::Long, _) => verb_set(&LONG, 0.0),
                 _ => Vec::new(),
@@ -271,7 +274,7 @@ fn levels(bus: &Bus, project: &dyn Project) -> Levels {
 
 fn finish(t: &mut Turning, project: &dyn Project) {
     if std::mem::take(&mut t.open) {
-        project.end_step(&format!("Mite Mix: Snare {}", macros::SNARE[t.which].name));
+        project.end_step(&format!("Mite Mix: {} {}", macros::KINDS[t.which.0].name, macros::KINDS[t.which.0].dials[t.which.1].name));
     }
 }
 
@@ -396,19 +399,20 @@ impl Desk {
         lock(&self.inner).built = built;
     }
 
-    /// The snare's macros, once there is something for them to move.
-    pub fn board(&self) -> Option<Arc<Board>> {
-        lock(&self.inner).board.clone()
+    /// The macros of each drum, once there is something for them to move.
+    pub fn boards(&self) -> Arc<Vec<Board>> {
+        lock(&self.inner).boards.clone()
     }
 
-    /// Where macro `i` stands, dB; in the hand it is where the hand is.
-    pub fn stands(&self, i: usize) -> Option<f32> {
-        let there = self.board()?.stands[i]?;
+    /// Where a macro stands (its drum's place in [`macros::KINDS`], its own), dB; in the hand it is
+    /// where the hand is.
+    pub fn stands(&self, i: (usize, usize)) -> Option<f32> {
+        let there = self.boards().iter().find(|b| b.kind == i.0)?.stands[i.1]?;
         Some(lock(&self.turning).as_ref().filter(|t| t.which == i).map_or(there as f32, |t| t.to))
     }
 
     /// A hand takes macro `i`, whose dial is at `from`.
-    pub fn take(self: &Arc<Self>, i: usize, from: f32) {
+    pub fn take(self: &Arc<Self>, i: (usize, usize), from: f32) {
         let last = {
             let mut t = lock(&self.turning);
             match t.as_mut() {
@@ -425,7 +429,7 @@ impl Desk {
         }
     }
 
-    pub fn turn(self: &Arc<Self>, i: usize, to: f32) {
+    pub fn turn(self: &Arc<Self>, i: (usize, usize), to: f32) {
         match lock(&self.turning).as_mut().filter(|t| t.which == i) {
             Some(t) => t.to = to,
             None => return,
@@ -440,7 +444,7 @@ impl Desk {
         }
     }
 
-    pub fn let_go(&self, i: usize) {
+    pub fn let_go(&self, i: (usize, usize)) {
         if let Some(t) = lock(&self.turning).as_mut().filter(|t| t.which == i) {
             t.let_go = Some(Instant::now());
         }
@@ -451,27 +455,27 @@ impl Desk {
         self.on_main(|desk, project| desk.settle(project, true));
     }
 
-    fn bus(&self) -> Option<Bus> {
+    fn buses(&self) -> Vec<Bus> {
         let p = self.picture();
-        macros::snare(&p.tracks, &p.seen.iter().map(|t| t.id.as_str()).collect::<Vec<_>>())
+        macros::buses(&p.tracks, &p.seen.iter().map(|t| t.id.as_str()).collect::<Vec<_>>())
     }
 
     fn turn_now(&self, project: &dyn Project) {
         {
-            let bus = self.bus();
+            let buses = self.buses();
             let mut turning = lock(&self.turning);
             let Some(t) = turning.as_mut() else { return };
             if t.bus.is_none() {
-                let Some(bus) = bus else { return };
+                let Some(bus) = buses.into_iter().find(|b| b.kind == t.which.0) else { return };
                 t.start = levels(&bus, project);
                 t.bus = Some(bus);
             }
             let Some(bus) = &t.bus else { return };
             let base = lock(&self.inner).built.get(&bus.id).cloned().unwrap_or_default();
-            let at = bus.stands(t.which, &t.start).unwrap_or(0.0);
+            let at = bus.stands(t.which.1, &t.start).unwrap_or(0.0);
             // (From past the dial's end: on from there, until it comes back onto it.)
             let to = if t.to == t.from { at } else { f64::from(t.to) };
-            t.held = bus.moved(t.which, &t.start, to, &base);
+            t.held = bus.moved(t.which.1, &t.start, to, &base);
             // (A hand that only rests on it makes no step.)
             if to != at && !std::mem::replace(&mut t.open, true) {
                 project.begin_step();
@@ -502,16 +506,16 @@ impl Desk {
         if lock(&self.open).is_some() {
             return;
         }
-        let board = self.bus().map(|bus| {
+        let boards: Vec<Board> = self.buses().into_iter().map(|bus| {
             let mut now = levels(&bus, project);
             if let Some(t) = lock(&self.turning).as_ref() {
                 now.extend(t.held.iter().cloned());
             }
-            Board { track: bus.track, stands: std::array::from_fn(|i| bus.stands(i, &now)) }
-        });
+            Board { kind: bus.kind, track: bus.track, stands: std::array::from_fn(|i| bus.stands(i, &now)) }
+        }).collect();
         let mut inner = lock(&self.inner);
-        if inner.board.as_deref() != board.as_ref() {
-            inner.board = board.map(Arc::new);
+        if *inner.boards != boards {
+            inner.boards = Arc::new(boards);
             drop(inner);
             self.changed();
         }
@@ -519,7 +523,12 @@ impl Desk {
 
     /// From where Build put a macro to its 0, all it moves goes back to nothing with it.
     fn remember(&self, project: &dyn Project, before: &Picture, change: &Change) {
-        let Some(bus) = self.bus() else { return };
+        for bus in self.buses() {
+            self.remember_one(bus, project, before, change);
+        }
+    }
+
+    fn remember_one(&self, bus: Bus, project: &dyn Project, before: &Picture, change: &Change) {
         let fresh = before.seen.iter().all(|t| t.id != bus.id);
         let name = self.picture().seen[bus.track].name.clone();
         let effects = if fresh { change.add.iter().find(|a| a.name == name).map(|a| &a.effects) } else { change.again.iter().find(|a| before.seen[a.track].id == bus.id).map(|a| &a.effects) };

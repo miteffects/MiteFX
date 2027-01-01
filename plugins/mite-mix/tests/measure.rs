@@ -217,3 +217,14 @@ fn only_the_parallel_compressor_is_fast() {
         assert!(if n.name == "DRUM FAT" { ms <= 1.0 } else { ms >= 20.0 }, "{}: {ms} ms", n.name);
     }
 }
+
+/// Tape on the drums, tube on the crushed copy beside them.
+#[test]
+fn tape_in_the_chains_and_tube_beside_them() {
+    let (plan, set) = set_for(0.8);
+    for (i, n) in plan.new.iter().enumerate().filter(|(_, n)| ["KICK", "SNARE", "TOMS", "DRUMS", "DRUM FAT"].contains(&n.name)) {
+        let model = mite_dsp::sat::Model::from_index((value(&set, i, "Mite Sat", "Band 1 Model") * 8.0).round() as usize);
+        assert_eq!(model.name(), if n.name == "DRUM FAT" { "Tube" } else { "Tape" }, "{}", n.name);
+        assert!(value(&set, i, "Mite Sat", "Band 1 Drive") > 0.02, "{} is not driven", n.name);
+    }
+}

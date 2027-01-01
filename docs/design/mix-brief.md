@@ -38,7 +38,7 @@ DRUMS          Comp > EQ > Sat
   TOMS         Shape > EQ > Comp > Sat
   hat, rooms, percussion
 OH             Comp > EQ                      beside the drums: what crushes them leaves the cymbals alone
-DRUM FAT       EQ > Comp                      parallel, sends from KICK, SNARE and TOMS
+DRUM FAT       EQ > Comp > Sat                parallel, sends from KICK, SNARE and TOMS
 DRUM SHORT     Verb, 0.7 s room, all wet      sends from KICK, SNARE and TOMS
 DRUM LONG      Verb, 2.4 s chamber, all wet   sends from SNARE and TOMS
 ```
@@ -51,7 +51,7 @@ REAPER's undo as well. The others go along from wherever they are.
 
 | | leads | goes along, for each dB |
 |---|---|---|
-| Body ±12 | EQ band 2 (the note) | Shape sustain 0.25 dB |
+| Body ±12 | EQ band 2, a bell at 190 Hz, Q 1.6 (user) | Shape sustain 0.25 dB |
 | Box ±12 | EQ band 3, a bell at 650 Hz, Q 1.6 (user: at the loudest from 420 Hz it overlapped Ring) | Shape sustain 0.1 dB |
 | Crack ±12 | EQ band 7, loudest third between 1.15 and 1.75 kHz | Shape attack 0.1 dB, Comp threshold −0.3 dB |
 | Snap ±12 | EQ band 4, a bell between 3.4 and 4.8 kHz | Shape attack 0.35 dB, Comp attack longer |
@@ -62,6 +62,22 @@ REAPER's undo as well. The others go along from wherever they are.
 | Punch 0…100 % | Comp's ratio, 1:1 to 20:1 | Shape attack 0.02 dB, Comp attack longer |
 | Smash 0…200 % | the send to DRUM FAT | Shape attack 0.01 dB, Comp threshold −0.01 dB |
 | Room 0…200 % | the sends to DRUM SHORT and LONG | Shape sustain 0.01 dB |
+
+**The kick** (user, 2027-01-01: "let's do kick in similar manner"), by the same rules; the page's name switches between the drums:
+
+| Dial | Leads | Goes along |
+|---|---|---|
+| Weight ±12 | EQ band 2, 60 Hz | Shape sustain 0.25 dB |
+| Thump ±12 | EQ band 6, 120 Hz | Shape sustain 0.1 dB |
+| Box ±12 | EQ band 3, 400 Hz | Shape sustain 0.1 dB |
+| Knock ±12 | EQ band 7, 1.8 kHz | Shape attack 0.1 dB, Comp threshold −0.3 dB |
+| Click ±12 | EQ band 4, 4 kHz | Shape attack 0.35 dB, Comp attack longer |
+| Edge ±12 | EQ band 5, 8 kHz | Sat tone 0.2 dB |
+| Sub −24…+12 | the sub or outside mic's fader | Shape sustain 0.08 dB |
+| Drive, Punch, Smash, Room | as the snare's | (Room: the kick goes to DRUM SHORT only) |
+
+**Tape in the chains, tube beside them** (user, 2027-01-01): Sat on every drum and DRUMS is its Tape model; DRUM FAT got a Sat of its own, Tube,
+after the compressor. The kick's takes 1 dB off the hits, not 2: harder driven, it made the 400 Hz that Box takes out.
 
 **0 is nothing** (user, 2027-01-01: "i dont like your 0 positions, they are already preworked. make them neutral for 0"). A dial shows the
 setting itself, and Build's work is where the dials stand afterwards; with all of them at 0 the snare comes out as it went in, sample

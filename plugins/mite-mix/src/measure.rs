@@ -15,7 +15,7 @@ use mite_dsp::dynamics::{CompSettings, Compressor, Detector};
 use mite_dsp::eq::{BandSettings, BandType, Dynamics, DEFAULT_SLOPE};
 use mite_dsp::loudness::KWeighting;
 use mite_dsp::reverb::{Reverb, ReverbKind, ReverbSettings};
-use mite_dsp::sat::{SatSettings, Saturator};
+use mite_dsp::sat::{Model, SatSettings, Saturator};
 use mite_dsp::shape::{ShapeSettings, Shaper};
 use mite_plugin::{log_position, log_value};
 use mite_plugin::session::Effect;
@@ -293,19 +293,19 @@ impl Through {
     }
 
     /// Drives it until its hits stand `shave` dB less over the rest.
-    fn saturate(&mut self, hits: &[usize], shave: f32) {
+    fn saturate(&mut self, hits: &[usize], model: Model, shave: f32) {
         use mite_sat_core::params as sat;
         let x = &self.sound;
         let crest = |y: &Sound| median(hits.iter().map(|&h| y.peak(h, y.ms(8.0))).collect()) - y.loudness();
         let with = |drive: f32| {
             let mut s = SatSettings { auto_gain: false, ..SatSettings::default() };
-            s.bands[0].drive_db = drive;
+            (s.bands[0].drive_db, s.bands[0].model) = (drive, model);
             s
         };
         let play = |drive: f32| Played::Sat(with(drive), 0.0).play(x);
         let before = crest(x);
         let drive = round(solve(0.0, 36.0, shave, |d| before - crest(&play(d))));
-        self.go("Mite Sat", "Auto Gain", vec![("Oversampling", 0.0), ("Band 1 Drive", at(&sat::B_DRIVE, drive))], Played::Sat(with(drive), 0.0));
+        self.go("Mite Sat", "Auto Gain", vec![("Oversampling", 0.0), ("Band 1 Model", model_at(model)), ("Band 1 Drive", at(&sat::B_DRIVE, drive))], Played::Sat(with(drive), 0.0));
     }
 
     /// An EQ, louder than it came by `level_db`.
@@ -357,13 +357,22 @@ struct Want {
 /// In the chain itself a compressor lets the hit through and holds what follows; what is fast is
 /// DRUM FAT, beside it (user, 2027-01-01).
 const SLOW_MS: f32 = 30.0;
+/// Tape on the drums themselves, tube on the crushed copy (user, 2027-01-01).
+pub const IN_CHAIN: Model = Model::Tape;
+pub const BESIDE: Model = Model::Tube;
+
+/// Where a host has it.
+pub fn model_at(m: Model) -> f64 {
+    choice(m.index(), Model::ALL.len())
+}
+
 const FAST_MS: f32 = 0.5;
 
 /// From a mix its owner was happy with (2027-01-02): attack brought up, some ring, then the peaks
 /// taken down again.
 fn want(part: Part) -> Want {
     match part {
-        Part::Kick => Want { punch: 19.0, ring: 2.0, attack_ms: SLOW_MS, cut_db: 4.0, shave: 2.0 },
+        Part::Kick => Want { punch: 19.0, ring: 2.0, attack_ms: SLOW_MS, cut_db: 4.0, shave: 1.0 },
         Part::Snare => Want { punch: 25.0, ring: 1.5, attack_ms: SLOW_MS, cut_db: 4.0, shave: 3.0 },
         _ => Want { punch: 24.0, ring: 3.0, attack_ms: SLOW_MS, cut_db: 4.0, shave: 2.0 },
     }
@@ -488,22 +497,23 @@ fn tone(part: Part, s: &Spectrum) -> Vec<Tone> {
     let hz = |v: f32| if v < 1000.0 { v.round() } else { (v / 10.0).round() * 10.0 };
     match part {
         Part::Kick => {
-            let (note, top) = s.top(40.0, 100.0);
-            let (box_hz, _) = s.top(220.0, 600.0);
+            let (_, top) = s.top(40.0, 100.0);
             vec![
                 cut(BandType::LowCut, 28.0, GENTLE),
-                bell(hz(note), 3.0, 1.1),
-                bell(hz(box_hz), s.toward(top, (220.0, 600.0), -27.0, (-9.0, -4.0)), 1.0),
-                bell(4000.0, s.toward(top, (2800.0, 5600.0), -21.0, (3.0, 9.0)), 0.9),
+                bell(60.0, 3.0, 1.6),
+                bell(400.0, s.toward(top, (300.0, 540.0), -27.0, (-9.0, -4.0)), 1.3),
+                bell(4000.0, s.toward(top, (2800.0, 5600.0), -21.0, (3.0, 9.0)), 1.3),
                 // (Up there a kick mic hears cymbals.)
-                shelf(BandType::HighShelf, 9000.0, s.toward(top, (8000.0, 12_000.0), -42.0, (0.0, 2.5))),
+                bell(8000.0, s.toward(top, (6500.0, 9800.0), -38.0, (0.0, 2.5)), 1.4),
+                bell(120.0, s.toward(top, (100.0, 145.0), -4.0, (-2.0, 2.0)), 1.6),
+                bell(1800.0, s.toward(top, (1400.0, 2300.0), -24.0, (0.0, 4.0)), 1.3),
             ]
         }
         Part::Snare => {
             let (note, top) = s.top(140.0, 260.0);
             vec![
                 cut(BandType::LowCut, (0.55 * note).clamp(70.0, 120.0).round(), DEFAULT_SLOPE),
-                bell(hz(note), 2.5, 1.2),
+                bell(190.0, 2.5, 1.6),
                 // (Clear of what Ring turns, 200 to 400 Hz: user, 2027-01-01.)
                 bell(650.0, s.toward(top, (520.0, 820.0), -12.0, (-8.0, -3.0)), 1.6),
                 // The stick, and an octave over it the sizzle: a bell too, no shelf (user, 2027-01-01).
@@ -676,7 +686,7 @@ pub fn through_bus(x: &Sound, now: impl Fn(&str, &str) -> Option<f64>) -> Sound 
     (s.bands[0].attack_db, s.bands[0].sustain_db) = (shape("Band 1 Attack"), shape("Band 1 Sustain"));
     let tone: Vec<Tone> = EQ_NAMES.iter().enumerate().filter(|(_, n)| now("Mite EQ", n[0]).is_some_and(|v| v > 0.5)).map(|(i, n)| {
         let pick = |k: usize, of: usize| (now("Mite EQ", n[k]).unwrap_or(0.0) * (of - 1) as f64).round() as usize;
-        Tone { kind: BandType::ALL[pick(1, BandType::ALL.len())], hz: of(&eq::FREQ, "Mite EQ", n[2]), db: of(&eq::GAIN, "Mite EQ", n[3]), q: of(&eq::Q, "Mite EQ", n[4]), slope: pick(5, eq::SLOPE.choices.len()), rings: (i == RING_PLACE).then(|| of(&eq::RANGE, "Mite EQ", RING_RANGE)) }
+        Tone { kind: BandType::ALL[pick(1, BandType::ALL.len())], hz: of(&eq::FREQ, "Mite EQ", n[2]), db: of(&eq::GAIN, "Mite EQ", n[3]), q: of(&eq::Q, "Mite EQ", n[4]), slope: pick(5, eq::SLOPE.choices.len()), rings: (i == RING_PLACE && now("Mite EQ", "Band 6 Spectral").is_some_and(|v| v > 0.5)).then(|| of(&eq::RANGE, "Mite EQ", RING_RANGE)) }
     }).collect();
     let mut c = CompSettings { style: mite_comp_core::characters::style(CLEAN, Default::default), ..CompSettings::default() };
     let stage = &mut c.stages[0];
@@ -684,6 +694,7 @@ pub fn through_bus(x: &Sound, now: impl Fn(&str, &str) -> Option<f64>) -> Sound 
     (stage.threshold_db, stage.ratio) = (of(&comp::S_THRESH, "Mite Comp", "Stage 1 Threshold"), of(&comp::S_RATIO, "Mite Comp", "Stage 1 Ratio"));
     (stage.attack_ms, stage.release_ms) = (of(&comp::S_ATTACK, "Mite Comp", "Stage 1 Attack"), of(&comp::S_RELEASE, "Mite Comp", "Stage 1 Release"));
     let mut d = SatSettings { auto_gain: false, ..SatSettings::default() };
+    d.bands[0].model = now("Mite Sat", "Band 1 Model").map_or(Model::DEFAULT, |v| Model::from_index((v * (Model::ALL.len() - 1) as f64).round() as usize));
     d.bands[0].punch_db = of(&sat::B_PUNCH, "Mite Sat", "Band 1 Punch");
     (d.bands[0].drive_db, d.bands[0].tone_db) = (of(&sat::B_DRIVE, "Mite Sat", "Band 1 Drive"), of(&sat::B_TONE, "Mite Sat", "Band 1 Tone"));
     [Played::Shape(s, 0.0), Played::Eq(tone, 0.0), Played::Comp(c, 0.0), Played::Sat(d, 0.0)].into_iter().fold(x.clone(), |x, p| {
@@ -713,7 +724,7 @@ fn drum(x: &Sound, part: Part) -> Option<Through> {
     }
     t.eq(&tone, 0.0);
     t.compress(&here, &Squeeze { character: CLEAN, ratio: 4.0, attack_ms: want.attack_ms, release_ms: (0.35 * gap).clamp(50.0, 150.0).round(), cut_db: want.cut_db, level_db: 0.0 });
-    t.saturate(&here, want.shave);
+    t.saturate(&here, IN_CHAIN, want.shave);
     Some(t)
 }
 
@@ -811,7 +822,7 @@ pub fn measure(tracks: &[Track], plan: &Plan, sounds: &[Option<Sound>]) -> Measu
                 let mut t = Through::new(kit.clone());
                 t.compress(&here, &Squeeze { character: BUS, ratio: 2.0, attack_ms: SLOW_MS, release_ms: 120.0, cut_db: 2.0, level_db: 0.0 });
                 t.eq(&DRUMS_TONE, 0.0);
-                t.saturate(&here, 1.0);
+                t.saturate(&here, IN_CHAIN, 1.0);
                 let effects = t.effects.clone();
                 done.push((i, t));
                 Some(effects)
@@ -821,6 +832,7 @@ pub fn measure(tracks: &[Track], plan: &Plan, sounds: &[Option<Sound>]) -> Measu
                 t.eq(&FAT_TONE, 0.0);
                 let level_db = under - FAT_UNDER_DB - t.sound.loudness();
                 t.compress(&here, &Squeeze { character: CLEAN, ratio: 8.0, attack_ms: FAST_MS, release_ms: 80.0, cut_db: 12.0, level_db });
+                t.saturate(&here, BESIDE, 2.0);
                 let effects = t.effects.clone();
                 done.push((i, t));
                 Some(effects)

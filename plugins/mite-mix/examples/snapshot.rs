@@ -45,6 +45,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             view.event(&UiEvent::PointerMove { pos: at - (0.0, by), mods: Modifiers::default() }, &host);
             view.event(&UiEvent::PointerUp { pos: at - (0.0, by), button: MouseButton::Left, mods: Modifiers::default() }, &host);
         };
+        // `MITE_MIX_PAGE=1`: the snare.
+        let page = std::env::var("MITE_MIX_PAGE").ok().and_then(|p| p.parse().ok()).unwrap_or(0);
+        view.event(&UiEvent::PointerDown { pos: MixView::page_point(page), button: MouseButton::Left, mods: Modifiers::default() }, &host);
         drag(&mut view, MixView::dial_point(2), 40.0);
         drag(&mut view, MixView::dial_point(9), -30.0);
         if std::env::var("MITE_MIX_SNAP").as_deref() == Ok("tree") {

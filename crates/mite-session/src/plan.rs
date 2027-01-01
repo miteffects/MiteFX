@@ -50,7 +50,7 @@ impl Chain {
             Chain::Drum => &["Mite Shape", "Mite EQ", "Mite Comp", "Mite Sat"],
             Chain::Drums => &["Mite Comp", "Mite EQ", "Mite Sat"],
             Chain::Overheads => &["Mite Comp", "Mite EQ"],
-            Chain::Fat => &["Mite EQ", "Mite Comp"],
+            Chain::Fat => &["Mite EQ", "Mite Comp", "Mite Sat"],
             Chain::Short | Chain::Long => &["Mite Verb"],
         }
     }
@@ -126,8 +126,8 @@ pub fn built(tracks: &[Track]) -> Option<(Plan, Vec<usize>)> {
     let chains = [("DRUMS", Chain::Drums), ("KICK", Chain::Drum), ("SNARE", Chain::Drum), ("TOMS", Chain::Drum), ("OH", Chain::Overheads), ("DRUM FAT", Chain::Fat), ("DRUM SHORT", Chain::Short), ("DRUM ROOM", Chain::Short), ("DRUM LONG", Chain::Long)];
     let mut ours: Vec<(usize, &'static str, Chain)> = Vec::new();
     for (name, chain) in chains {
-        // (The EQ of the single drums came later.)
-        let has = |t: &Track| chain.effects().iter().filter(|e| chain != Chain::Drum || **e != "Mite EQ").all(|e| t.effects.iter().any(|h| h.contains(e)));
+        // (The EQ of the single drums came later, and so did what saturates FAT.)
+        let has = |t: &Track| chain.effects().iter().filter(|e| !matches!((chain, **e), (Chain::Drum, "Mite EQ") | (Chain::Fat, "Mite Sat"))).all(|e| t.effects.iter().any(|h| h.contains(e)));
         if let Some(i) = tracks.iter().position(|t| t.name == name && has(t)).filter(|_| ours.iter().all(|o| o.2 == Chain::Drum || o.2 != chain)) {
             ours.push((i, name, chain));
         }

@@ -162,7 +162,11 @@ fn a_track_without_a_host_is_no_trouble() {
     assert!(!desk.has_host());
 }
 
-/// A built session with the undo step closed, and its window.
+/// Their places among the drums with macros.
+const KICK: usize = 0;
+const SNARE: usize = 1;
+
+/// A built session with the undo step closed, and its window at the snare.
 fn mixed() -> (MixView, std::sync::Arc<mite_mix::desk::Desk>, std::sync::Arc<common::Fake>) {
     let (desk, project) = common::playing(&BARE, common::kit());
     let mut v = MixView::new(desk.clone());
@@ -176,6 +180,7 @@ fn mixed() -> (MixView, std::sync::Arc<mite_mix::desk::Desk>, std::sync::Arc<com
     }
     desk.look();
     v.tick(&MemoryParamHost::new());
+    click(&mut v, MixView::page_point(SNARE));
     (v, desk, project)
 }
 
@@ -190,8 +195,12 @@ fn drag(v: &mut MixView, at: Point, up: f64) {
 }
 
 fn of(project: &common::Fake, effect: &str, name: &str) -> f64 {
+    on(project, "SNARE", effect, name)
+}
+
+fn on(project: &common::Fake, bus: &str, effect: &str, name: &str) -> f64 {
     let p = project.0.lock().unwrap();
-    let id = p.1.iter().find(|t| t.name == "SNARE").expect("bus").id.clone();
+    let id = p.1.iter().find(|t| t.name == bus).expect("bus").id.clone();
     let all = project.4 .0.lock().unwrap();
     *all.iter().find(|(h, _)| matches!(h, mite_plugin::session::Handle::Param { track, effect: e, name: n } if *track == id && *e == effect && *n == name)).expect("setting").1
 }
@@ -206,14 +215,15 @@ fn rest(desk: &std::sync::Arc<mite_mix::desk::Desk>) {
 fn a_macro_moves_the_real_settings_in_one_undo_step() {
     let (mut v, desk, project) = mixed();
     assert!(v.shows_macros(), "built, the macros are what there is to do");
-    let board = desk.board().expect("a snare");
+    let boards = desk.boards();
+    let board = &boards[SNARE];
     assert!(board.stands.iter().all(Option::is_some), "{:?}", board.stands);
     assert!(board.stands[3].unwrap() > 1.0 && board.stands[8].unwrap() > 10.0, "a dial shows what Build did: {:?}", board.stands);
     let (gain, attack) = (of(&project, "Mite EQ", "Band 4 Gain"), of(&project, "Mite Shape", "Band 1 Attack"));
-    let from = f64::from(desk.stands(3).expect("there"));
+    let from = f64::from(desk.stands((SNARE, 3)).expect("there"));
     assert!((gain - 0.5 - from / 60.0).abs() < 1e-6);
     drag(&mut v, MixView::dial_point(3), 40.0);
-    let by = f64::from(desk.stands(3).expect("there")) - from;
+    let by = f64::from(desk.stands((SNARE, 3)).expect("there")) - from;
     assert!(by > 2.0);
     assert!((of(&project, "Mite EQ", "Band 4 Gain") - gain - by / 60.0).abs() < 1e-5);
     assert!((of(&project, "Mite Shape", "Band 1 Attack") - attack - 0.35 * by / 36.0).abs() < 1e-5);
@@ -252,27 +262,28 @@ fn a_macro_in_the_hand_is_let_go_when_the_window_goes() {
 #[test]
 fn two_macros_in_a_row_are_two_steps() {
     let (mut v, desk, project) = mixed();
-    let from = [9, 10].map(|i| desk.stands(i).expect("there"));
+    let from = [9, 10].map(|i| desk.stands((SNARE, i)).expect("there"));
     drag(&mut v, MixView::dial_point(9), 20.0);
     drag(&mut v, MixView::dial_point(10), -20.0);
     rest(&desk);
     assert_eq!(*project.4 .1.lock().unwrap(), ["Mite Mix: Snare Smash", "Mite Mix: Snare Room"]);
-    assert!(desk.stands(9).unwrap() > from[0] + 1.0 && desk.stands(10).unwrap() < from[1] - 1.0);
+    assert!(desk.stands((SNARE, 9)).unwrap() > from[0] + 1.0 && desk.stands((SNARE, 10)).unwrap() < from[1] - 1.0);
 }
 
 #[test]
 fn what_build_did_is_kept_with_the_project() {
     let (_v, desk, project) = mixed();
     drag(&mut MixView::new(desk.clone()), MixView::dial_point(0), 0.0);
-    let id = desk.built().keys().next().expect("a bus").clone();
+    let id = project.0.lock().unwrap().1.iter().find(|t| t.name == "SNARE").expect("bus").id.clone();
+    assert_eq!(desk.built().len(), 2, "kick and snare");
     let h = mite_plugin::session::Handle::Param { track: id, effect: "Mite EQ", name: "Band 2 Gain" };
-    let from = desk.stands(0).expect("body");
+    let from = desk.stands((SNARE, 0)).expect("body");
     *project.4 .0.lock().unwrap().get_mut(&h).expect("gain") += 3.0 / 60.0;
     let again = std::sync::Arc::new(mite_mix::desk::Desk::default());
     again.set_built(desk.built());
     again.set_host(Some((project.clone(), std::sync::Arc::new(|job| job()))));
     again.look();
-    assert!((again.stands(0).expect("body") - from - 3.0).abs() < 1e-3, "moved by hand while nobody looked");
+    assert!((again.stands((SNARE, 0)).expect("body") - from - 3.0).abs() < 1e-3, "moved by hand while nobody looked");
     assert_eq!(again.built(), desk.built());
 }
 
@@ -291,7 +302,7 @@ fn rebuild_sets_its_own_tracks_anew_and_nothing_else() {
     };
     desk.look();
     v.tick(&MemoryParamHost::new());
-    assert!(desk.board().is_none() && !v.shows_macros());
+    assert!(desk.boards().iter().all(|b| b.kind == KICK));
     click(&mut v, MixView::rebuild_point());
     built(&desk);
     let change = project.1.lock().unwrap().last().cloned().expect("rebuilt");
@@ -303,3 +314,32 @@ fn rebuild_sets_its_own_tracks_anew_and_nothing_else() {
     assert!(desk.note().starts_with("8 tracks set anew"), "{}", desk.note());
 }
 
+/// The kick has a page of its own: what is turned there moves the kick and leaves the snare alone.
+#[test]
+fn the_kick_has_macros_of_its_own() {
+    let (mut v, desk, project) = mixed();
+    click(&mut v, MixView::page_point(KICK));
+    assert!(v.shows_macros());
+    let boards = desk.boards();
+    assert!(boards[KICK].stands.iter().all(Option::is_some), "{:?}", boards[KICK].stands);
+    let snare = boards[SNARE].stands;
+    let sub = project.0.lock().unwrap().1.iter().find(|t| t.name == "Kick Sub").expect("mic").id.clone();
+    let fader = || *project.4 .0.lock().unwrap().get(&mite_plugin::session::Handle::Fader(sub.clone())).expect("fader");
+    let (thump, was) = (on(&project, "KICK", "Mite EQ", "Band 6 Gain"), fader());
+    drag(&mut v, MixView::dial_point(1), 30.0);
+    drag(&mut v, MixView::dial_point(6), -30.0);
+    rest(&desk);
+    assert!(on(&project, "KICK", "Mite EQ", "Band 6 Gain") > thump + 0.02 && fader() < was * 0.9);
+    assert_eq!(*project.4 .1.lock().unwrap(), ["Mite Mix: Kick Thump", "Mite Mix: Kick Sub"]);
+    assert_eq!(desk.boards()[SNARE].stands, snare);
+    // All of it to 0: no band does anything, nothing is driven, compressed or sent.
+    for i in 0..11 {
+        v.event(&UiEvent::DoubleClick { pos: MixView::dial_point(i), mods: Modifiers::default() }, &MemoryParamHost::new());
+        rest(&desk);
+    }
+    for n in 2..=7 {
+        assert!((on(&project, "KICK", "Mite EQ", ["", "", "Band 2 Gain", "Band 3 Gain", "Band 4 Gain", "Band 5 Gain", "Band 6 Gain", "Band 7 Gain"][n]) - 0.5).abs() < 1e-9, "band {n}");
+    }
+    assert!((on(&project, "KICK", "Mite Shape", "Band 1 Attack") - 0.5).abs() < 1e-9 && (on(&project, "KICK", "Mite Shape", "Band 1 Sustain") - 0.5).abs() < 1e-9);
+    assert!(on(&project, "KICK", "Mite Sat", "Band 1 Drive") == 0.0 && on(&project, "KICK", "Mite Comp", "Stage 1 Ratio") == 0.0);
+}
