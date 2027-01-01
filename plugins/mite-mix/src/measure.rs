@@ -294,7 +294,6 @@ impl Through {
 
     /// Drives it until its hits stand `shave` dB less over the rest.
     fn saturate(&mut self, hits: &[usize], model: Model, shave: f32) {
-        use mite_sat_core::params as sat;
         let x = &self.sound;
         let crest = |y: &Sound| median(hits.iter().map(|&h| y.peak(h, y.ms(8.0))).collect()) - y.loudness();
         let with = |drive: f32| {
@@ -305,7 +304,21 @@ impl Through {
         let play = |drive: f32| Played::Sat(with(drive), 0.0).play(x);
         let before = crest(x);
         let drive = round(solve(0.0, 36.0, shave, |d| before - crest(&play(d))));
-        self.go("Mite Sat", "Auto Gain", vec![("Oversampling", 0.0), ("Band 1 Model", model_at(model)), ("Band 1 Drive", at(&sat::B_DRIVE, drive))], Played::Sat(with(drive), 0.0));
+        self.drive(model, drive);
+    }
+
+    /// What is crushed already has no hits to measure by: they are driven to `over` dBFS.
+    fn saturate_to(&mut self, hits: &[usize], model: Model, over: f32) {
+        let x = &self.sound;
+        let peak = median(hits.iter().map(|&h| x.peak(h, x.ms(60.0))).collect());
+        self.drive(model, round((over - peak).clamp(6.0, 30.0)));
+    }
+
+    fn drive(&mut self, model: Model, drive: f32) {
+        use mite_sat_core::params as sat;
+        let mut s = SatSettings { auto_gain: false, ..SatSettings::default() };
+        (s.bands[0].drive_db, s.bands[0].model) = (drive, model);
+        self.go("Mite Sat", "Auto Gain", vec![("Oversampling", 0.0), ("Band 1 Model", model_at(model)), ("Band 1 Drive", at(&sat::B_DRIVE, drive))], Played::Sat(s, 0.0));
     }
 
     /// An EQ, louder than it came by `level_db`.
@@ -832,7 +845,7 @@ pub fn measure(tracks: &[Track], plan: &Plan, sounds: &[Option<Sound>]) -> Measu
                 t.eq(&FAT_TONE, 0.0);
                 let level_db = under - FAT_UNDER_DB - t.sound.loudness();
                 t.compress(&here, &Squeeze { character: CLEAN, ratio: 8.0, attack_ms: FAST_MS, release_ms: 80.0, cut_db: 12.0, level_db });
-                t.saturate(&here, BESIDE, 2.0);
+                t.saturate_to(&here, BESIDE, 3.0);
                 let effects = t.effects.clone();
                 done.push((i, t));
                 Some(effects)

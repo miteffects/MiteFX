@@ -225,6 +225,7 @@ fn tape_in_the_chains_and_tube_beside_them() {
     for (i, n) in plan.new.iter().enumerate().filter(|(_, n)| ["KICK", "SNARE", "TOMS", "DRUMS", "DRUM FAT"].contains(&n.name)) {
         let model = mite_dsp::sat::Model::from_index((value(&set, i, "Mite Sat", "Band 1 Model") * 8.0).round() as usize);
         assert_eq!(model.name(), if n.name == "DRUM FAT" { "Tube" } else { "Tape" }, "{}", n.name);
-        assert!(value(&set, i, "Mite Sat", "Band 1 Drive") > 0.02, "{} is not driven", n.name);
+        let drive = value(&set, i, "Mite Sat", "Band 1 Drive") * 36.0;
+        assert!(drive > 0.7 && drive < 32.0, "{}: {drive} dB", n.name);
     }
 }

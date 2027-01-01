@@ -45,8 +45,8 @@ DRUM LONG      Verb, 2.4 s chamber, all wet   sends from SNARE and TOMS
 
 ## Macros
 
-The snare first (user, 2027-01-01: "go for it, make macros"); `plugins/mite-mix/src/macros.rs`. Each dial is dB from what Build
-measured, and its first setting leads: where the dial stands is read from it, so a hand on the EQ moves the macro too, and
+The snare first (user, 2027-01-01: "go for it, make macros"); `plugins/mite-mix/src/macros.rs`. Each dial's
+first setting leads: where the dial stands is read from it, so a hand on the EQ moves the macro too, and
 REAPER's undo as well. The others go along from wherever they are.
 
 | | leads | goes along, for each dB |
@@ -77,7 +77,7 @@ REAPER's undo as well. The others go along from wherever they are.
 | Drive, Punch, Smash, Room | as the snare's | (Room: the kick goes to DRUM SHORT only) |
 
 **Tape in the chains, tube beside them** (user, 2027-01-01): Sat on every drum and DRUMS is its Tape model; DRUM FAT got a Sat of its own, Tube,
-after the compressor. The kick's takes 1 dB off the hits, not 2: harder driven, it made the 400 Hz that Box takes out.
+after the compressor, driven until its hits come to +3 dBFS (crushed, they say nothing by their peaks). The kick's takes 1 dB off the hits, not 2: harder driven, it made the 400 Hz that Box takes out.
 
 **0 is nothing** (user, 2027-01-01: "i dont like your 0 positions, they are already preworked. make them neutral for 0"). A dial shows the
 setting itself, and Build's work is where the dials stand afterwards; with all of them at 0 the snare comes out as it went in, sample
