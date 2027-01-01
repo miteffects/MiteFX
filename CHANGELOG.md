@@ -12,7 +12,10 @@ What each MiteFX release changed, by plugin. All plugins share one version.
 ### Every plugin
 - MIDI learn: click the MIDI socket under the plugin's name, touch a control, move a knob on your controller. Links are saved with the project.
 
-### Mite Comp, Mite Multiband
+### Mite Comp
+- New instances listen to peaks instead of RMS. Existing projects keep what they have.
+
+### Mite Multiband
 - New instances listen to peaks instead of RMS. Existing projects keep what they have.
 
 ## 0.2.0 (2027-01-01)

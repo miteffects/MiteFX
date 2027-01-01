@@ -95,6 +95,18 @@ fn every_setting_has_its_parameter() {
     assert!(seen > 30);
 }
 
+/// Loud overheads get headroom; those that have it keep their level.
+#[test]
+fn the_overheads_stay_under_full_scale() {
+    let out = |level: f32| {
+        let (plan, set) = set_for(level);
+        let i = plan.new.iter().position(|n| n.name == "OH").expect("bus");
+        value(&set, i, "Mite EQ", "Output") * 48.0 - 24.0
+    };
+    assert!(out(3.0) < out(0.4) - 2.0, "{} {}", out(3.0), out(0.4));
+    assert!((out(0.4) - out(0.2)).abs() < 0.3);
+}
+
 #[test]
 fn what_says_nothing_stays_unset() {
     let tracks: Vec<Track> = NAMES.iter().map(|n| Track { name: (*n).into(), folder: None, is_folder: false, is_return: false, is: recognise(n, &[]) }).collect();

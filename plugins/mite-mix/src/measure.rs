@@ -270,8 +270,8 @@ impl Through {
         self.go(Played::Sat(with(drive), out));
     }
 
-    /// An EQ that leaves the level as it was.
-    fn eq(&mut self, tone: &[Tone]) {
+    /// An EQ, louder than it came by `level_db`.
+    fn eq(&mut self, tone: &[Tone], level_db: f32) {
         let mut s = [BandSettings::default(); mite_eq_core::params::BANDS];
         for (s, t) in s.iter_mut().zip(tone) {
             *s = t.band();
@@ -279,7 +279,7 @@ impl Through {
         let mut e = mite_eq_core::dsp::EqEngine::new(self.sound.rate, &s, 0.0);
         let y = self.sound.through(|c| { e.process(c, &s, 0.0, None, None); });
         debug_assert_eq!(e.latency(), 0);
-        let out = round(self.sound.loudness() - y.loudness()).clamp(-24.0, 24.0);
+        let out = round(self.sound.loudness() + level_db - y.loudness()).clamp(-24.0, 24.0);
         self.effects.push(Effect { name: "Mite EQ", on: true, set: eq_set(tone, out) });
         self.sound = y.louder(out);
     }
@@ -349,6 +349,10 @@ const CLEAN: usize = 0;
 const BUS: usize = 4;
 /// How far under the drums the crushed copy lies, dB: to be heard when it is taken away.
 const FAT_UNDER_DB: f32 = 9.0;
+
+/// The overheads stay under this, dBFS: a snare in two or three of them adds up to more than the
+/// rest of the kit.
+const OH_TOP_DB: f32 = -4.0;
 
 /// One band of an EQ.
 #[derive(Clone, Copy)]
@@ -485,8 +489,11 @@ pub fn measure(tracks: &[Track], plan: &Plan, sounds: &[Option<Sound>]) -> Vec<O
     if let Some(overheads) = (0..plan.new.len()).find(|&i| plan.new[i].chain == Chain::Overheads) {
         out[overheads] = raw[overheads].as_ref().and_then(|x| {
             let (mut t, here) = stretch_of(x)?;
-            t.compress(&here, &Squeeze { character: BUS, ratio: 4.0, attack_ms: 7.5, release_ms: 60.0, cut_db: 3.0, level_db: 0.0 });
-            t.eq(&OH_TONE);
+            // (Fast: the snare is louder up there than the cymbals, and has its own track for its snap.)
+            t.compress(&here, &Squeeze { character: CLEAN, ratio: 8.0, attack_ms: 0.3, release_ms: 60.0, cut_db: 6.0, level_db: 0.0 });
+            // The loudest hit of all that was listened to, not of the stretch alone.
+            let top = t.played.iter().fold(x.clone(), |x, p| p.play(&x)).peak(0, usize::MAX / 2);
+            t.eq(&OH_TONE, (OH_TOP_DB - top).min(0.0));
             Some(t.effects)
         });
     }
@@ -529,13 +536,13 @@ pub fn measure(tracks: &[Track], plan: &Plan, sounds: &[Option<Sound>]) -> Vec<O
             Chain::Drums => {
                 let mut t = Through::new(kit.clone());
                 t.compress(&here, &Squeeze { character: BUS, ratio: 2.0, attack_ms: 30.0, release_ms: 120.0, cut_db: 2.0, level_db: 0.0 });
-                t.eq(&DRUMS_TONE);
+                t.eq(&DRUMS_TONE, 0.0);
                 t.saturate(&here, 0.5);
                 Some(t.effects)
             }
             Chain::Fat => {
                 let mut t = Through::new(sent());
-                t.eq(&FAT_TONE);
+                t.eq(&FAT_TONE, 0.0);
                 let level_db = under - FAT_UNDER_DB - t.sound.loudness();
                 t.compress(&here, &Squeeze { character: CLEAN, ratio: 8.0, attack_ms: 3.0, release_ms: 80.0, cut_db: 12.0, level_db });
                 Some(t.effects)

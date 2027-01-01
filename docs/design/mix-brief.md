@@ -60,9 +60,9 @@ the bus; Smash and Room are the two sends.
   - **Build listens first** (2027-01-01, `measure`): two minutes from the song's middle, each bus through
     the plugins' own engines on its busiest 12 s. Shape brings the attack up to a punch per drum (19, 25,
     24 dB over what follows; +6.6, +4.4, +4.0 dB on the recording it was tuned by) and the ring where it
-    stands clear of the bleed; Comp takes 4 dB off the middle hit (2 dB on DRUMS, 3 on OH, 12 on DRUM
-    FAT); Sat is driven until the hits stand 1 to 1.5 dB less over the rest. Every effect leaves the level
-    as it was. DRUM FAT lies 9 dB under the drums, DRUM SHORT 14, DRUM LONG 18. A 6 dB softer recording gets 6 dB lower
+    stands clear of the bleed; Comp takes 4 dB off the middle hit (2 dB on DRUMS, 6 on OH,
+    caught in 0.3 ms, 12 on DRUM FAT); Sat is driven until the hits stand 1 to 1.5 dB less over the rest. Every effect leaves the level
+    as it was, but the overheads are held under −4 dBFS: on a real kit the snare in them went 3 dB over. DRUM FAT lies 9 dB under the drums, DRUM SHORT 14, DRUM LONG 18. A 6 dB softer recording gets 6 dB lower
     thresholds (tested).
   - **Nothing is added switched off** (user, 2027-01-01: "every instrument fx chain is muted … verb has 0 eq"):
     DRUMS gets +1.5 dB at 100 Hz and −2 at 400, OH −3 at 350 and +1.5 above 9 kHz (no low cut: it would
