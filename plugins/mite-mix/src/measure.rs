@@ -501,11 +501,11 @@ fn tone(part: Part, s: &Spectrum) -> Vec<Tone> {
         }
         Part::Snare => {
             let (note, top) = s.top(140.0, 260.0);
-            let (box_hz, _) = s.top(420.0, 850.0);
             vec![
                 cut(BandType::LowCut, (0.55 * note).clamp(70.0, 120.0).round(), DEFAULT_SLOPE),
                 bell(hz(note), 2.5, 1.2),
-                bell(hz(box_hz), s.toward(top, (420.0, 850.0), -12.0, (-8.0, -3.0)), 1.3),
+                // (Clear of what Ring turns, 200 to 400 Hz: user, 2027-01-01.)
+                bell(650.0, s.toward(top, (520.0, 820.0), -12.0, (-8.0, -3.0)), 1.6),
                 // The stick, and an octave over it the sizzle: a bell too, no shelf (user, 2027-01-01).
                 bell(hz(s.top(3400.0, 4800.0).0), s.toward(top, (3200.0, 5200.0), -11.0, (2.5, 7.0)), 1.3),
                 bell(8000.0, s.toward(top, (6500.0, 9800.0), -15.0, (1.0, 5.0)), 1.4),

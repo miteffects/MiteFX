@@ -52,7 +52,7 @@ REAPER's undo as well. The others go along from wherever they are.
 | | leads | goes along, for each dB |
 |---|---|---|
 | Body ±12 | EQ band 2 (the note) | Shape sustain 0.25 dB |
-| Box ±12 | EQ band 3, the cardboard between 420 and 850 Hz | Shape sustain 0.1 dB |
+| Box ±12 | EQ band 3, a bell at 650 Hz, Q 1.6 (user: at the loudest from 420 Hz it overlapped Ring) | Shape sustain 0.1 dB |
 | Crack ±12 | EQ band 7, loudest third between 1.15 and 1.75 kHz | Shape attack 0.1 dB, Comp threshold −0.3 dB |
 | Snap ±12 | EQ band 4, a bell between 3.4 and 4.8 kHz | Shape attack 0.35 dB, Comp attack longer |
 | Sizzle ±12 (id `air`) | EQ band 5, a bell at 8 kHz, Q 1.4 | Sat tone 0.2 dB |

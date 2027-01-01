@@ -43,7 +43,7 @@ pub const SNARE: [ParamSpec; COUNT] = [
 /// What each does, for the line of help.
 pub const SAYS: [&str; COUNT] = [
     "its note and a longer tail",
-    "the cardboard in the middle, and the tail with it",
+    "the cardboard at 650 Hz, and the tail with it",
     "1.4 kHz where stick and shell meet, and the attack",
     "the stick around 4 kHz, a harder attack, and the compressor lets it through",
     "a bell at 8 kHz, and a brighter saturation",
