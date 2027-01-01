@@ -1,6 +1,6 @@
 //! The Verb editor driven through events, against a stand-in host: no band by default; the decay
 //! EQ's Base grip and bands (the curve passes through where they are dropped; one undo step
-//! each), their shapes from the right-click menu; the tone EQ's bands; the layer pills; the
+//! each), their shapes from the band panel; the tone EQ's bands; the layer switch; the
 //! ducking threshold; the dial groups; Freeze in the footer.
 
 use std::sync::Arc;
@@ -70,11 +70,11 @@ fn double_click(view: &mut VerbView, host: &MemoryParamHost, at: Point) {
     draw(view, host);
 }
 
-/// Right-clicks `at` and picks row `row` of the shape menu.
+/// Picks the band at `at` and row `row` of its panel's shape menu.
 fn pick_shape(view: &mut VerbView, host: &MemoryParamHost, at: Point, row: usize) {
-    view.event(&UiEvent::PointerMove { pos: at, mods: MODS }, host);
-    view.event(&UiEvent::PointerDown { pos: at, button: MouseButton::Right, mods: MODS }, host);
-    draw(view, host);
+    click(view, host, at, MouseButton::Left);
+    let (shape, ..) = view.band_panel().expect("the band's panel");
+    click(view, host, shape.center(), MouseButton::Left);
     let rows = view.menu_rows();
     assert!(rows.len() > row, "menu rows {}", rows.len());
     click(view, host, rows[row].center(), MouseButton::Left);
@@ -116,7 +116,7 @@ fn decay_is_a_dial_and_the_curve_has_no_grip_until_a_band_is_made() {
 }
 
 #[test]
-fn a_click_makes_a_decay_bell_through_the_pointer_and_a_double_click_removes_it() {
+fn a_click_makes_a_decay_bell_through_the_pointer_a_double_click_resets_it_a_right_click_deletes_it() {
     let (mut view, host) = setup_decay();
     let at = Point::new(400.0, view.decay_y(0.8));
     click(&mut view, &host, at, MouseButton::Left);
@@ -136,7 +136,13 @@ fn a_click_makes_a_decay_bell_through_the_pointer_and_a_double_click_removes_it(
     view.event(&UiEvent::Wheel { pos: p, lines: 3.0, mods: MODS }, &host);
     assert!(plain(&host, "d1_q") > q);
     double_click(&mut view, &host, p);
+    assert_eq!(plain(&host, "d1_on"), 1.0);
+    assert!((plain(&host, "d1_mult") - 1.0).abs() < 1e-3);
+    let p = view.node(&host, Node::Decay(0));
+    click(&mut view, &host, p, MouseButton::Right);
     assert_eq!(plain(&host, "d1_on"), 0.0);
+    assert_eq!(view.selected(), None);
+    assert!(view.band_panel().is_none());
 }
 
 #[test]
@@ -167,22 +173,72 @@ fn a_decay_band_takes_any_shape_from_its_menu() {
     drag(&mut view, &host, p, Point::new(p.x - 60.0, p.y - 80.0));
     assert!(f64::from(plain(&host, "d1_freq")) < corner * 0.8);
     assert_eq!(plain(&host, "d1_mult"), mult);
-    // Remove (the last row).
-    let p = view.node(&host, Node::Decay(0));
-    pick_shape(&mut view, &host, p, 6);
+    // The panel's bin.
+    let (_, slope, _, bin) = view.band_panel().expect("panel");
+    assert!(slope.is_some(), "a cut has a slope button");
+    click(&mut view, &host, bin.center(), MouseButton::Left);
     assert_eq!(plain(&host, "d1_on"), 0.0);
 }
 
+/// As Mite EQ's: a click picks the band; its dials set it; Escape or close puts the panel away and
+/// the band stays; the wheel anywhere on the plot and Alt-drag set its Q; undo takes the panel too.
 #[test]
-fn a_right_click_on_the_plot_makes_a_band_of_the_picked_shape() {
-    let (mut view, host) = setup_decay();
-    // A low shelf, ringing longer under 200 Hz.
-    let at = Point::new(250.0, view.decay_y(4.0));
-    pick_shape(&mut view, &host, at, 1);
-    assert_eq!(plain(&host, "d1_on"), 1.0);
-    assert_eq!(plain(&host, "d1_type"), 1.0);
-    let s = settings(&host);
-    assert!(decay_at(&s, 30.0, 48_000.0) > 3.0, "{}", decay_at(&s, 30.0, 48_000.0));
+fn the_picked_band_has_a_panel() {
+    let (mut view, host) = setup();
+    let at = Point::new(500.0, view.tone_y(6.0));
+    click(&mut view, &host, at, MouseButton::Left);
+    assert_eq!(view.selected(), Some(Node::Tone(0)));
+    for id in ["e1_freq", "e1_gain", "e1_q"] {
+        let before = plain(&host, id);
+        let dial = view.band_dial(id).expect(id);
+        drag(&mut view, &host, dial, Point::new(dial.x, dial.y - 30.0));
+        assert!(plain(&host, id) > before, "{id}");
+    }
+    assert_eq!(plain(&host, "e2_on"), 0.0, "the panel is not the plot");
+    let q = plain(&host, "e1_q");
+    view.event(&UiEvent::Wheel { pos: Point::new(900.0, 200.0), lines: 2.0, mods: MODS }, &host);
+    assert!(plain(&host, "e1_q") > q);
+    let (q, gain) = (plain(&host, "e1_q"), plain(&host, "e1_gain"));
+    let p = view.node(&host, Node::Tone(0));
+    let alt = Modifiers { alt: true, ..MODS };
+    view.event(&UiEvent::PointerDown { pos: p, button: MouseButton::Left, mods: alt }, &host);
+    view.event(&UiEvent::PointerMove { pos: Point::new(p.x, p.y + 120.0), mods: alt }, &host);
+    view.event(&UiEvent::PointerUp { pos: p, button: MouseButton::Left, mods: alt }, &host);
+    assert!((plain(&host, "e1_q") / q - 0.5).abs() < 0.02, "{} from {q}", plain(&host, "e1_q"));
+    assert_eq!(plain(&host, "e1_gain"), gain);
+    view.event(&UiEvent::KeyDown { key: Key::Escape, mods: MODS }, &host);
+    draw(&mut view, &host);
+    assert!(view.band_panel().is_none());
+    assert_eq!(plain(&host, "e1_on"), 1.0);
+    click(&mut view, &host, p, MouseButton::Left);
+    let (_, _, close, _) = view.band_panel().expect("panel");
+    click(&mut view, &host, close.center(), MouseButton::Left);
+    assert!(view.band_panel().is_none());
+    click(&mut view, &host, p, MouseButton::Left);
+    host.set_plain("e1_on", 0.0);
+    view.tick(&host);
+    draw(&mut view, &host);
+    assert_eq!(view.selected(), None);
+    assert!(view.band_panel().is_none());
+}
+
+/// Wherever a band sits, its panel leaves its node free to grab.
+#[test]
+fn the_panel_never_covers_its_band() {
+    for layer in [Layer::Tone, Layer::Decay] {
+        for i in 0..24 {
+            for y in [90.0, 250.0, 345.0, 390.0, 425.0] {
+                let (mut view, host) = if layer == Layer::Tone { setup() } else { setup_decay() };
+                let at = Point::new(20.0 + 48.0 * f64::from(i), y);
+                click(&mut view, &host, at, MouseButton::Left);
+                let Some(node) = view.selected() else { continue };
+                let (shape, _, close, _) = view.band_panel().expect("panel");
+                let panel = shape.union(close).inflate(14.0, 12.0);
+                let p = view.node(&host, node);
+                assert!(!panel.contains(p), "{node:?} at {p:?} under {panel:?}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -216,9 +272,9 @@ fn the_tone_layer_makes_eq_bands_of_every_shape() {
     let to = Point::new(p.x + 100.0, view.tone_y(3.0));
     drag(&mut view, &host, p, to);
     assert!((plain(&host, "e1_gain") - 3.0).abs() < 0.3);
-    // A right-click on the plot: a low cut; the wheel steps its slope.
-    let at = Point::new(120.0, view.tone_y(0.0) + 40.0);
-    pick_shape(&mut view, &host, at, 3);
+    // A low cut from the far left; the wheel steps its slope.
+    let at = Point::new(12.0, view.tone_y(0.0) + 40.0);
+    click(&mut view, &host, at, MouseButton::Left);
     assert_eq!(plain(&host, "e2_type"), 3.0);
     assert_eq!(plain(&host, "e2_gain"), 0.0);
     let p = view.node(&host, Node::Tone(1));
@@ -226,7 +282,7 @@ fn the_tone_layer_makes_eq_bands_of_every_shape() {
     view.event(&UiEvent::PointerMove { pos: p, mods: MODS }, &host);
     view.event(&UiEvent::Wheel { pos: p, lines: 1.0, mods: MODS }, &host);
     assert_eq!(plain(&host, "e2_slope"), slope + 1.0);
-    // Its menu offers every EQ shape: Notch.
+    // Its panel offers every EQ shape: Notch.
     pick_shape(&mut view, &host, p, 5);
     assert_eq!(plain(&host, "e2_type"), 5.0);
     // Grabbing a decay band goes back to the decay layer.
@@ -318,7 +374,7 @@ fn picking_shimmer_brings_its_amount_back() {
 fn a_click_makes_the_shape_its_place_suggests_in_both_eqs() {
     use mite_dsp::eq::BandType;
     use mite_dsp::reverb::DecayShape;
-    let x = |hz: f64| 28.0 + 1124.0 * (hz / 20.0).ln() / 1000f64.ln();
+    let x = |hz: f64| 1144.0 * (hz / 20.0).ln() / 1000f64.ln();
     let places = [
         (24.0, BandType::LowCut, DecayShape::LowCut),
         (50.0, BandType::LowShelf, DecayShape::LowShelf),

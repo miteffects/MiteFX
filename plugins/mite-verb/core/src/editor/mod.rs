@@ -5,8 +5,10 @@
 //! seconds scale) and the tone EQ (the reverb's level per frequency, ±24 dB about the middle).
 //! Neither has a band until one is made (user, 2026-11-04: "fully flexible eq like eq plugin …
 //! dont make default bands"). The switch top left (TONE, DECAY) picks which one the pointer edits;
-//! the other stays drawn, dim, and grabbing one of its bands picks it. As in Mite EQ, the band a
-//! click would make follows the pointer as a ghost, its shape by where it is. The decay curve is drawn and
+//! the other stays drawn, dim, and grabbing one of its bands picks it. Bands look and answer as
+//! Mite EQ's (user, 2027-01-01: "make ux as same as possible"; shared: `mite_ui::widgets::eq_band`,
+//! `eq_hover`): the ghost of the band a click would make, the area each band acts on shaded, the
+//! picked band's panel. TONE is orange, DECAY the accent. The decay curve is drawn and
 //! dragged against `DecayModel` (one mean line, designed once per change: a drag costs well under
 //! a millisecond; the exact 32-line mean froze the UI). Under the plot the dials, large, grouped by
 //! what they do (SPACE, DUCK; EARLY, SHIMMER, MOD); the meters on the right. No level history
@@ -29,10 +31,11 @@ use mite_ui::paint::{glow_stroke, panel};
 use mite_ui::peniko::{Color, Fill};
 use mite_ui::session::{Session, SessionConfig};
 use mite_ui::widgets::brand::{draw_mark, draw_title};
+use mite_ui::widgets::eq_band::{draw_node, draw_panel_buttons, draw_panel_dropdown, draw_panel_frame, draw_panel_title};
 use mite_ui::widgets::eq_hover::{auto_kind, draw_cursor, draw_ghost, note_name};
-use mite_ui::widgets::eq_icons::draw_type_icon;
+use mite_ui::widgets::eq_icons::{draw_slope_icon, draw_type_icon};
 use mite_ui::widgets::{InOut, Dropdown, DropdownEvent, Footer, FooterDial, FooterToggle, Help, Knob, KnobKind, ToggleGlyph};
-use mite_ui::{write_if_changed, Align, DrawCx, MouseButton, ParamHost, RecordingHost, TextStyle, UiEvent, View};
+use mite_ui::{write_if_changed, Align, DrawCx, Key, MouseButton, ParamHost, RecordingHost, TextStyle, UiEvent, View};
 
 use crate::dsp::{record, HISTORY_RECORDS};
 use crate::params::*;
@@ -55,8 +58,9 @@ const TYPE_BUTTON: Rect = Rect::new(16.0, FOOTER_TOP + 9.0, 176.0, FOOTER_TOP + 
 
 /// The plot.
 const PLOT: Rect = Rect::new(0.0, DISPLAY_TOP, 1180.0, DISPLAY_TOP + 392.0);
-pub(crate) const PLOT_X0: f64 = 28.0;
-pub(crate) const PLOT_W: f64 = 1124.0;
+/// The curves' span; the edited layer's scale stands right of it, as Mite EQ's.
+pub(crate) const PLOT_X0: f64 = 0.0;
+pub(crate) const PLOT_W: f64 = 1144.0;
 /// The decay axis: 0.1…30 s, log, between these.
 const DECAY_TOP: f64 = PLOT.y0 + 26.0;
 const DECAY_BOTTOM: f64 = PLOT.y1 - 20.0;
@@ -64,13 +68,19 @@ const DECAY_MIN: f64 = 0.1;
 const DECAY_MAX: f64 = 30.0;
 /// The tone axis: ±this about the middle of the decay axis.
 const TONE_DB: f64 = 24.0;
-const CURVE_POINTS: usize = 240;
-const GRIP_R: f64 = 8.0;
-const GRIP_HIT: f64 = 14.0;
+const CURVE_POINTS: usize = 400;
+/// Mite EQ's node reach.
+const GRIP_HIT: f64 = 16.0;
+
+/// The picked band's panel: Mite EQ's without placement and solo, so narrow enough that one of the
+/// plot's bottom corners is always clear of the band.
+const BAND_PANEL: (f64, f64) = (560.0, 104.0);
+const BAND_DIAL: f64 = 56.0;
+const BAND_DIAL_STEP: f64 = 84.0;
 /// The layer switch, top left of the plot: two halves, named (glyphs said too little; user,
 /// 2027-01-01), in [`LAYERS`]' order.
 const PILL: (f64, f64) = (62.0, 24.0);
-const PILL_X: f64 = 44.0;
+const PILL_X: f64 = 14.0;
 const PILL_Y: f64 = PLOT.y0 + 8.0;
 
 /// The dials' area under the plot, and the meters' range (dB).
@@ -106,9 +116,6 @@ const TYPE_WORDS: [&str; 6] = [
     "the plate, part of each pass climbing by an interval (its own panel of dials)",
 ];
 
-/// The shape menus: every shape, then Remove.
-const DECAY_MENU: [&str; 7] = ["Bell", "Low Shelf", "High Shelf", "Tilt", "Low Cut", "High Cut", "Remove"];
-const TONE_MENU: [&str; 11] = ["Bell", "Low Shelf", "High Shelf", "Low Cut", "High Cut", "Notch", "Band Pass", "Tilt Shelf", "Flat Tilt", "All Pass", "Remove"];
 
 /// The frequency at `x` on the plot.
 fn x_freq(x: f64) -> f64 {
@@ -130,6 +137,17 @@ fn y_decay(y: f64) -> f64 {
 fn tone_y(db: f64) -> f64 {
     let mid = 0.5 * (DECAY_TOP + DECAY_BOTTOM);
     mid - db.clamp(-TONE_DB, TONE_DB) / TONE_DB * 0.5 * (DECAY_BOTTOM - DECAY_TOP)
+}
+
+/// [`tone_y`] and [`decay_y`] for a curve: it leaves the plot (which clips it) instead of turning a
+/// corner at its edge.
+fn tone_curve_y(db: f64) -> f64 {
+    tone_y(0.0) + (tone_y(0.0) - tone_y(1.0)) * -db.clamp(-60.0, 60.0)
+}
+
+fn decay_curve_y(t: f64) -> f64 {
+    let k = (t.clamp(0.001, 1000.0) / DECAY_MIN).ln() / (DECAY_MAX / DECAY_MIN).ln();
+    DECAY_BOTTOM - k * (DECAY_BOTTOM - DECAY_TOP)
 }
 
 fn y_tone(y: f64) -> f64 {
@@ -237,6 +255,16 @@ impl Node {
 enum Drag {
     /// A grip: where it was grabbed and where it sat, and a decay band's multiplier then.
     Node { node: Node, start: Point, at: Point, mult: f32 },
+    /// A band's Q (Alt-drag): the pointer's last height and ln Q.
+    Width { node: Node, y: f64, log_q: f64 },
+}
+
+impl Drag {
+    fn node(self) -> Node {
+        match self {
+            Drag::Node { node, .. } | Drag::Width { node, .. } => node,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -246,15 +274,25 @@ enum Hot {
     TypeMenu,
 }
 
-/// What an open shape menu is for.
+/// What an open menu picks.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum MenuFor {
-    /// A band's shape (or its removal).
-    Band(Node),
-    /// A new band of the picked shape where the plot was right-clicked.
-    New(Layer, Point),
+    /// A band's shape.
+    Shape(Node),
+    /// A cut's slope.
+    Slope(Node),
     /// The reverb's type.
     Type,
+}
+
+/// The band panel as last drawn.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct BandPanel {
+    rect: Rect,
+    shape: Rect,
+    slope: Option<Rect>,
+    close: Rect,
+    remove: Rect,
 }
 
 /// The band a click would make at `at` in `layer` over the settings `over` (None: all in use):
@@ -332,6 +370,18 @@ pub struct VerbView {
     shimmer_dials: bool,
     spectrum: Spectrum,
     layer: Layer,
+    /// The picked band, its panel and the panel's dials (and what these were made for).
+    selected: Option<Node>,
+    panel: Option<BandPanel>,
+    band_knobs: Vec<Knob>,
+    band_knobs_for: Option<(Node, usize, Point)>,
+    /// The panel's left edge: chosen when a band is picked or dropped, so that it holds still.
+    dock: Option<f64>,
+    /// Wheel lines towards the next slope.
+    slope_wheel: f32,
+    /// Each band's own curve (seconds, or dB), for the area it acts on.
+    decay_bands: [Vec<f64>; DECAY_BANDS],
+    tone_bands: [Vec<f64>; TONE_BANDS],
     /// The decay curve and the tone curve as last worked out, and what for.
     curve: Vec<f64>,
     curve_for: Option<(ReverbSettings, f32)>,
@@ -379,6 +429,14 @@ impl VerbView {
             shimmer_dials: false,
             spectrum: Spectrum::new(),
             layer: LAYERS[0].0,
+            selected: None,
+            panel: None,
+            band_knobs: Vec::new(),
+            band_knobs_for: None,
+            dock: None,
+            slope_wheel: 0.0,
+            decay_bands: Default::default(),
+            tone_bands: Default::default(),
             curve: vec![0.0; CURVE_POINTS],
             curve_for: None,
             model: std::cell::RefCell::new(None),
@@ -438,6 +496,21 @@ impl VerbView {
         Rect::new(x, PILL_Y, x + PILL.0, PILL_Y + PILL.1)
     }
 
+    /// The picked band.
+    pub fn selected(&self) -> Option<Node> {
+        self.selected
+    }
+
+    /// The band panel's shape button, slope button (a cut's), close and bin (tests and tools).
+    pub fn band_panel(&self) -> Option<(Rect, Option<Rect>, Rect, Rect)> {
+        self.panel.map(|p| (p.shape, p.slope, p.close, p.remove))
+    }
+
+    /// A dial of the band panel.
+    pub fn band_dial(&self, id: &str) -> Option<Point> {
+        self.band_knobs.iter().find(|k| k.id == id).map(|k| k.center)
+    }
+
     /// The open shape menu's rows (tests and tools).
     pub fn menu_rows(&self) -> Vec<Rect> {
         self.menu.as_ref().map(|(_, m)| m.item_rects()).unwrap_or_default()
@@ -482,10 +555,63 @@ impl VerbView {
     fn nodes(&self, host: &dyn ParamHost) -> Vec<Node> {
         let decay: Vec<Node> = (0..DECAY_BANDS).filter(|&b| Self::on(host, &band_id(b, D_ON.id))).map(Node::Decay).collect();
         let tone: Vec<Node> = (0..TONE_BANDS).filter(|&b| Self::on(host, &tone_id(b, E_ON.id))).map(Node::Tone).collect();
-        match self.layer {
+        let mut nodes: Vec<Node> = match self.layer {
             Layer::Decay => tone.into_iter().chain(decay).collect(),
             Layer::Tone => decay.into_iter().chain(tone).collect(),
+        };
+        if let Some(i) = nodes.iter().position(|&n| Some(n) == self.selected) {
+            let n = nodes.remove(i);
+            nodes.push(n);
         }
+        nodes
+    }
+
+    /// Picks a band (and its EQ), or none.
+    fn select(&mut self, node: Option<Node>) {
+        if let Some(n) = node {
+            self.layer = n.layer();
+        }
+        self.selected = node;
+        self.slope_wheel = 0.0;
+        self.panel = None;
+        self.band_knobs.clear();
+        self.band_knobs_for = None;
+        self.dock = None;
+    }
+
+    /// A band's switch, shape, slope and Q parameters.
+    fn band_ids(node: Node) -> [mite_core::ParamId; 4] {
+        match node {
+            Node::Decay(b) => [D_ON.id, D_TYPE.id, D_SLOPE.id, D_Q.id].map(|id| band_id(b, id)),
+            Node::Tone(b) => [E_ON.id, E_TYPE.id, E_SLOPE.id, E_Q.id].map(|id| tone_id(b, id)),
+        }
+    }
+
+    /// A band's shape as the EQ's type, and its slope.
+    fn band_kind(s: &ReverbSettings, node: Node) -> (BandType, usize) {
+        match node {
+            Node::Decay(b) => (s.bands[b].shape.band_type(), s.bands[b].slope),
+            Node::Tone(b) => (s.eq[b].kind, s.eq[b].slope),
+        }
+    }
+
+    fn q_spec(node: Node) -> ParamSpec {
+        match node {
+            Node::Decay(_) => D_Q,
+            Node::Tone(_) => E_Q,
+        }
+    }
+
+    fn remove_band(&mut self, host: &dyn ParamHost, node: Node) {
+        Self::set(host, &Self::band_ids(node)[0], 0.0);
+        if self.selected == Some(node) {
+            self.select(None);
+        }
+    }
+
+    /// Whether `p` is on the band panel.
+    fn on_panel(&self, p: Point) -> bool {
+        self.panel.is_some_and(|b| b.rect.contains(p))
     }
 
     pub fn decay_y(&self, t: f64) -> f64 {
@@ -572,125 +698,239 @@ impl VerbView {
             for (i, v) in self.curve.iter_mut().enumerate() {
                 *v = m.at(Self::curve_freq(i));
             }
+            for (b, curve) in self.decay_bands.iter_mut().enumerate() {
+                curve.clear();
+                if s.bands[b].on {
+                    let mut alone = s;
+                    alone.bands.iter_mut().enumerate().for_each(|(k, d)| d.on &= k == b);
+                    let m = DecayModel::new(&alone, fs);
+                    curve.extend((0..CURVE_POINTS).map(|i| m.at(Self::curve_freq(i))));
+                }
+            }
             self.curve_for = Some((s, fs as f32));
         }
         if self.tone_for != Some(s.eq) {
-            for (i, v) in self.tone.iter_mut().enumerate() {
-                let f = Self::curve_freq(i);
-                *v = s.eq.iter().filter(|b| b.enabled).map(|b| analog_response_db(b, f)).sum();
+            self.tone.iter_mut().for_each(|v| *v = 0.0);
+            for (band, curve) in s.eq.iter().zip(&mut self.tone_bands) {
+                curve.clear();
+                if band.enabled {
+                    curve.extend((0..CURVE_POINTS).map(|i| analog_response_db(band, Self::curve_freq(i))));
+                    self.tone.iter_mut().zip(curve).for_each(|(t, v)| *t += *v);
+                }
             }
             self.tone_for = Some(s.eq);
+        }
+    }
+
+    /// Mite EQ's grid: every step of each decade, and the edited layer's scale on the right.
+    fn draw_grid(&self, cx: &mut DrawCx<'_>) {
+        let theme = cx.theme;
+        let (mut minor, mut major) = (BezPath::new(), BezPath::new());
+        for dec in [10.0, 100.0, 1000.0, 10_000.0] {
+            for k in 1..=9 {
+                let f = dec * f64::from(k);
+                if (20.5..=20_000.0).contains(&f) {
+                    let x = freq_x(f).round() + 0.5;
+                    let path = if k == 1 { &mut major } else { &mut minor };
+                    path.move_to((x, PLOT.y0));
+                    path.line_to((x, PLOT.y1));
+                }
+            }
+        }
+        let right = PLOT_X0 + PLOT_W;
+        let mut row = |y: f64, main: bool| {
+            let path = if main { &mut major } else { &mut minor };
+            path.move_to((PLOT_X0, y.round() + 0.5));
+            path.line_to((right, y.round() + 0.5));
+        };
+        let scale: Vec<(f64, &str)> = match self.layer {
+            Layer::Tone => {
+                [-21.0, -15.0, -9.0, -3.0, 3.0, 9.0, 15.0, 21.0].into_iter().for_each(|db| row(tone_y(db), false));
+                [(18.0, "+18"), (12.0, "+12"), (6.0, "+6"), (0.0, "0"), (-6.0, "−6"), (-12.0, "−12"), (-18.0, "−18")].map(|(db, t)| (tone_y(db), t)).to_vec()
+            }
+            Layer::Decay => {
+                [0.3, 0.7, 3.0, 7.0].into_iter().for_each(|t| row(decay_y(t), false));
+                [(0.2, "0.2"), (0.5, "0.5"), (1.0, "1 s"), (2.0, "2"), (5.0, "5"), (10.0, "10"), (20.0, "20")].map(|(t, l)| (decay_y(t), l)).to_vec()
+            }
+        };
+        scale.iter().for_each(|&(y, _)| row(y, true));
+        let hair = Stroke::new(1.0);
+        cx.scene.stroke(&hair, Affine::IDENTITY, theme.grid_minor, None, &minor);
+        cx.scene.stroke(&hair, Affine::IDENTITY, theme.grid_major, None, &major);
+        cx.scene.stroke(&hair, Affine::IDENTITY, theme.line, None, &Line::new((right + 0.5, PLOT.y0), (right + 0.5, PLOT.y1)));
+        let label = TextStyle::READOUT.sized(10.0);
+        for (y, t) in scale {
+            cx.text.draw(cx.scene, t, right + 6.0, y - 7.0, label, theme.text_lo, Align::Left);
+        }
+        for (f, t) in [(20.0, "20"), (50.0, "50"), (100.0, "100"), (200.0, "200"), (500.0, "500"), (1000.0, "1k"), (2000.0, "2k"), (5000.0, "5k"), (10_000.0, "10k"), (20_000.0, "20k")] {
+            let (x, align) = match f {
+                20.0 => (PLOT_X0 + 4.0, Align::Left),
+                20_000.0 => (right - 4.0, Align::Right),
+                _ => (freq_x(f), Align::Center),
+            };
+            cx.text.draw(cx.scene, t, x, PLOT.y1 - 17.0, label, theme.text_lo, align);
         }
     }
 
     fn draw_plot(&self, cx: &mut DrawCx<'_>) {
         let theme = cx.theme;
         let host = cx.host;
-        let decay_on = self.layer == Layer::Decay;
-        cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.well, None, &PLOT);
-        // The grid of the edited layer: seconds on the left, or dB on the right.
-        let label = TextStyle { tabular: true, ..TextStyle::BODY.sized(10.0).weighted(600.0) };
-        if decay_on {
-            for (t, s) in [(0.2, "0.2"), (0.5, "0.5"), (1.0, "1 s"), (2.0, "2"), (5.0, "5"), (10.0, "10"), (20.0, "20")] {
-                let y = decay_y(t);
-                cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, if t == 1.0 || t == 10.0 { theme.grid_major } else { theme.grid_minor }, None, &Line::new((PLOT_X0, y), (PLOT.x1, y)));
-                cx.text.draw(cx.scene, s, 6.0, y - 6.0, label, theme.text_lo, Align::Left);
-            }
-        } else {
-            for (db, s) in [(18.0, "+18"), (12.0, "+12"), (6.0, "+6"), (0.0, "0 dB"), (-6.0, "−6"), (-12.0, "−12"), (-18.0, "−18")] {
-                let y = tone_y(db);
-                cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, if db == 0.0 { theme.grid_major } else { theme.grid_minor }, None, &Line::new((PLOT_X0, y), (PLOT.x1, y)));
-                cx.text.draw(cx.scene, s, 6.0, y - 6.0, label, theme.text_lo, Align::Left);
-            }
-        }
-        cx.begin_clip(&PLOT);
-        self.spectrum.draw(cx, PLOT);
-        let xs: Vec<f64> = (0..CURVE_POINTS).map(|i| freq_x(Self::curve_freq(i))).collect();
-        // The tone curve: dim unless edited (and hidden while flat and not edited).
-        let tone_flat = self.tone.iter().all(|v| v.abs() < 0.01);
-        if !(tone_flat && decay_on) {
-            let ink = theme.curve;
-            let pts: Vec<Point> = xs.iter().zip(&self.tone).map(|(&x, &db)| Point::new(x, tone_y(db))).collect();
-            let path = history::smooth_path(&pts);
-            let mut fill = path.clone();
-            fill.line_to((pts[pts.len() - 1].x, tone_y(0.0)));
-            fill.line_to((pts[0].x, tone_y(0.0)));
-            fill.close_path();
-            cx.scene.fill(Fill::NonZero, Affine::IDENTITY, ink.multiply_alpha(if decay_on { 0.04 } else { 0.1 }), None, &fill);
-            if decay_on {
-                cx.scene.stroke(&Stroke::new(1.4), Affine::IDENTITY, ink.multiply_alpha(0.4), None, &path);
-            } else {
-                glow_stroke(cx, &path, 2.0, ink, ink, 3.0);
-            }
-        }
-        // The decay curve, its area faintly filled; dim while the tone is edited.
-        let pts: Vec<Point> = xs.iter().zip(&self.curve).map(|(&x, &t)| Point::new(x, decay_y(t))).collect();
-        let path = history::smooth_path(&pts);
-        let mut fill = path.clone();
-        fill.line_to((pts[pts.len() - 1].x, PLOT.y1));
-        fill.line_to((pts[0].x, PLOT.y1));
-        fill.close_path();
+        let area = Rect::new(PLOT_X0, PLOT.y0, PLOT_X0 + PLOT_W, PLOT.y1);
+        cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.display, None, &PLOT);
+        self.draw_grid(cx);
+        cx.begin_clip(&area);
+        self.spectrum.draw(cx, area);
+        let s = settings(host);
         let frozen = self.frozen(host);
-        let accent = theme.accent;
-        cx.scene.fill(Fill::NonZero, Affine::IDENTITY, accent.multiply_alpha(if frozen || !decay_on { 0.04 } else { 0.09 }), None, &fill);
-        if frozen {
-            // Frozen, the decay is endless: the line at the top; the curve dim (what comes back).
-            cx.scene.stroke(&Stroke::new(1.5).with_dashes(0.0, [6.0, 4.0]), Affine::IDENTITY, accent.multiply_alpha(0.5), None, &path);
-            glow_stroke(cx, &Line::new((PLOT_X0, PLOT.y0 + 6.0), (PLOT.x1, PLOT.y0 + 6.0)), 2.0, accent, accent, 4.0);
-        } else if decay_on {
-            glow_stroke(cx, &path, 2.2, accent, accent, 4.0);
-        } else {
-            cx.scene.stroke(&Stroke::new(1.5), Affine::IDENTITY, accent.multiply_alpha(0.45), None, &path);
+        let points = |v: &[f64], y: fn(f64) -> f64| -> Vec<Point> { v.iter().enumerate().map(|(i, &v)| Point::new(freq_x(Self::curve_freq(i)), y(v))).collect() };
+        // What each band of the edited EQ acts on: the area between its own curve and doing
+        // nothing (0 dB, or the DECAY dial's time), the picked band's stronger.
+        let (bands, y, base): (&[Vec<f64>], fn(f64) -> f64, f64) = match self.layer {
+            Layer::Tone => (&self.tone_bands, tone_curve_y, tone_y(0.0)),
+            Layer::Decay => (&self.decay_bands, decay_curve_y, decay_y(f64::from(s.decay_s))),
+        };
+        let ink = Self::ink(theme, self.layer);
+        for (b, curve) in bands.iter().enumerate().filter(|(_, c)| !c.is_empty()) {
+            let node = match self.layer {
+                Layer::Tone => Node::Tone(b),
+                Layer::Decay => Node::Decay(b),
+            };
+            let mut fill = history::smooth_path(&points(curve, y));
+            fill.line_to((area.x1, base));
+            fill.line_to((area.x0, base));
+            fill.close_path();
+            let alpha = if self.selected == Some(node) { 0.26 } else if self.hot == Some(Hot::Node(node)) { 0.18 } else { 0.1 };
+            cx.scene.fill(Fill::NonZero, Affine::IDENTITY, ink.multiply_alpha(alpha), None, &fill);
+        }
+        // Both curves, the edited one lit and on top.
+        for layer in [Layer::Decay, Layer::Tone].into_iter().filter(|&l| l != self.layer).chain([self.layer]) {
+            let ink = Self::ink(theme, layer);
+            let on = layer == self.layer;
+            let path = history::smooth_path(&match layer {
+                Layer::Tone => points(&self.tone, tone_curve_y),
+                Layer::Decay => points(&self.curve, decay_curve_y),
+            });
+            if layer == Layer::Tone && !on && self.tone.iter().all(|v| v.abs() < 0.01) {
+                // A flat tone EQ says nothing while the decay is edited.
+            } else if layer == Layer::Decay && frozen {
+                // Frozen, the decay is endless: the line at the top; the curve dim (what comes back).
+                cx.scene.stroke(&Stroke::new(1.5).with_dashes(0.0, [6.0, 4.0]), Affine::IDENTITY, ink.multiply_alpha(0.5), None, &path);
+                glow_stroke(cx, &Line::new((area.x0, PLOT.y0 + 6.0), (area.x1, PLOT.y0 + 6.0)), 2.0, ink, ink, 4.0);
+            } else if on {
+                glow_stroke(cx, &path, 2.2, ink, ink, 5.0);
+            } else {
+                cx.scene.stroke(&Stroke::new(1.5), Affine::IDENTITY, ink.multiply_alpha(0.5), None, &path);
+            }
         }
         cx.end_clip();
         self.draw_new_band(cx);
-        // The grips.
-        let s = settings(host);
         for node in self.nodes(host) {
+            let (Node::Decay(b) | Node::Tone(b)) = node;
+            let hot = self.hot == Some(Hot::Node(node)) || self.drag.is_some_and(|d| d.node() == node);
+            let ink = Self::ink(theme, node.layer());
             let p = self.node(host, node);
-            let hot = self.hot == Some(Hot::Node(node)) || matches!(self.drag, Some(Drag::Node { node: n, .. }) if n == node);
-            let lit = node.layer() == self.layer;
-            let ink = if node.layer() == Layer::Tone { theme.curve } else { accent };
-            let ink = if lit { ink } else { ink.multiply_alpha(0.45) };
-            match node {
-                Node::Decay(b) | Node::Tone(b) => {
-                    // A bell's width as a bracket under it (to where it does half its dB).
-                    let (bell, q, freq) = match node {
-                        Node::Decay(_) => (s.bands[b].shape == DecayShape::Bell, f64::from(s.bands[b].q), f64::from(s.bands[b].freq)),
-                        Node::Tone(_) => (s.eq[b].kind == BandType::Bell, s.eq[b].q, s.eq[b].freq),
-                    };
-                    if bell && lit {
-                        let bw = 2.0 / std::f64::consts::LN_2 * (1.0 / (2.0 * q)).asinh();
-                        let (x0, x1) = (freq_x(freq * 2f64.powf(-bw / 2.0)), freq_x(freq * 2f64.powf(bw / 2.0)));
-                        let y = p.y + 16.0;
-                        let mut br = BezPath::new();
-                        br.move_to((x0, y - 4.0));
-                        br.line_to((x0, y));
-                        br.line_to((x1, y));
-                        br.line_to((x1, y - 4.0));
-                        cx.scene.stroke(&Stroke::new(1.2), Affine::IDENTITY, ink.multiply_alpha(if hot { 0.9 } else { 0.45 }), None, &br);
-                    }
-                    let c = Circle::new(p, GRIP_R);
-                    cx.scene.fill(Fill::NonZero, Affine::IDENTITY, if hot { ink } else { theme.display }, None, &c);
-                    if lit {
-                        glow_stroke(cx, &c, 1.6, ink, ink, if hot { 4.0 } else { 2.0 });
-                    } else {
-                        cx.scene.stroke(&Stroke::new(1.3), Affine::IDENTITY, ink, None, &c);
-                    }
-                    let num = TextStyle { tabular: true, ..TextStyle::BODY.sized(9.0).weighted(700.0) };
-                    cx.text.draw(cx.scene, &format!("{}", b + 1), p.x, p.y - 5.5, num, if hot { theme.display } else { ink }, Align::Center);
-                }
+            if node.layer() == self.layer {
+                draw_node(cx, p, b + 1, ink, self.selected == Some(node), hot);
+            } else {
+                // The other EQ's: a quiet ring.
+                cx.scene.stroke(&Stroke::new(1.5), Affine::IDENTITY, ink.multiply_alpha(if hot { 1.0 } else { 0.5 }), None, &Circle::new(p, 5.0));
             }
         }
         self.draw_layer_switch(cx);
         if frozen {
-            let r = RoundedRect::from_rect(Rect::new(PLOT.x1 - 56.0, PLOT.y0 + 14.0, PLOT.x1 - 20.0, PLOT.y0 + 50.0), 10.0);
+            let accent = theme.accent;
+            let r = RoundedRect::from_rect(Rect::new(area.x1 - 50.0, PLOT.y0 + 14.0, area.x1 - 14.0, PLOT.y0 + 50.0), 10.0);
             cx.scene.fill(Fill::NonZero, Affine::IDENTITY, accent.multiply_alpha(0.18), None, &r);
             glow_stroke(cx, &r, 1.5, accent, accent, 9.0);
             mite_ui::widgets::footer::draw_toggle_glyph(cx.scene, ToggleGlyph::Freeze, r.center(), accent);
         }
     }
 
+    /// The picked band's panel, as Mite EQ's: shape (and a cut's slope), dials, close and bin.
+    fn draw_band_panel(&mut self, cx: &mut DrawCx<'_>) {
+        let host = cx.host;
+        let Some(node) = self.selected.filter(|&n| Self::on(host, &Self::band_ids(n)[0])) else {
+            self.panel = None;
+            return;
+        };
+        let (w, h) = BAND_PANEL;
+        let y = PLOT.y1 - h - 8.0;
+        let x = self.dock.unwrap_or_else(|| {
+            let p = self.node(host, node);
+            let keep = Rect::new(p.x - 30.0, p.y - 20.0, p.x + 30.0, p.y + 20.0);
+            let (left, right) = (PLOT_X0 + 14.0, PLOT_X0 + PLOT_W - 14.0 - w);
+            let away = if p.x > PLOT_X0 + 0.5 * PLOT_W { [left, right] } else { [right, left] };
+            let xs = [PLOT_X0 + 0.5 * (PLOT_W - w), away[0], away[1]];
+            xs.into_iter().find(|&x| Rect::new(x, y, x + w, y + h).intersect(keep).area() <= 0.0).unwrap_or(away[0])
+        });
+        self.dock = Some(x);
+        let origin = Point::new(x, y);
+        let rect = Rect::from_origin_size(origin, (w, h));
+        let (kind, slope) = Self::band_kind(&settings(host), node);
+        if self.band_knobs_for != Some((node, kind as usize, origin)) {
+            self.band_knobs = Self::band_dials(node, kind, origin);
+            self.band_knobs_for = Some((node, kind as usize, origin));
+        }
+        let color = Self::ink(cx.theme, node.layer());
+        let pointer = self.pointer;
+        let open = self.menu.as_ref().map(|m| m.0);
+        draw_panel_frame(cx, rect);
+        let title = match node {
+            Node::Tone(b) => format!("Tone {}", b + 1),
+            Node::Decay(b) => format!("Decay {}", b + 1),
+        };
+        draw_panel_title(cx, origin, &title, color);
+        let row = y + 54.0;
+        let lit = |r: Rect, what: MenuFor| open == Some(what) || pointer.is_some_and(|p| r.contains(p));
+        let shape = Rect::new(x + 14.0, row, x + 164.0, row + 32.0);
+        let name = match node {
+            Node::Tone(_) => BandType::NAMES[kind as usize],
+            Node::Decay(_) => DecayShape::NAMES[Self::plain(host, &Self::band_ids(node)[1]).round() as usize],
+        };
+        draw_panel_dropdown(cx, shape, name, color, lit(shape, MenuFor::Shape(node)), |scene, at, ink| draw_type_icon(scene, kind, at, ink));
+        let slope = kind.has_slope().then(|| {
+            let r = Rect::new(x + 172.0, row, x + 296.0, row + 32.0);
+            let i = slope.min(E_SLOPE.choices.len() - 1);
+            draw_panel_dropdown(cx, r, E_SLOPE.choices[i], color, lit(r, MenuFor::Slope(node)), |scene, at, ink| draw_slope_icon(scene, kind, i, E_SLOPE.choices.len(), at, ink));
+            r
+        });
+        let (close, remove) = draw_panel_buttons(cx, origin, w, pointer, color);
+        for k in &mut self.band_knobs {
+            k.color = Some(color);
+            k.draw(cx);
+        }
+        self.panel = Some(BandPanel { rect, shape, slope, close, remove });
+    }
+
+    /// The panel's dials for a band: those its shape has.
+    fn band_dials(node: Node, kind: BandType, origin: Point) -> Vec<Knob> {
+        let mut dials: Vec<(ParamSpec, &'static str, KnobKind, mite_core::ParamId)> = Vec::new();
+        match node {
+            Node::Tone(b) => {
+                dials.push((E_FREQ, "FREQ", KnobKind::Unipolar, tone_id(b, E_FREQ.id)));
+                if kind.has_gain() {
+                    dials.push((E_GAIN, "GAIN", KnobKind::Bipolar, tone_id(b, E_GAIN.id)));
+                }
+                dials.push((E_Q, "Q", KnobKind::Unipolar, tone_id(b, E_Q.id)));
+            }
+            Node::Decay(b) => {
+                dials.push((D_FREQ, "FREQ", KnobKind::Unipolar, band_id(b, D_FREQ.id)));
+                // A decay cut is always flat, and a tilt has no width.
+                if !kind.has_slope() {
+                    dials.push((D_MULT, "DECAY", KnobKind::Unipolar, band_id(b, D_MULT.id)));
+                    if kind != BandType::TiltShelf {
+                        dials.push((D_Q, "Q", KnobKind::Unipolar, band_id(b, D_Q.id)));
+                    }
+                }
+            }
+        }
+        let first = origin.x + BAND_PANEL.0 - 104.0 - (dials.len() - 1) as f64 * BAND_DIAL_STEP;
+        dials
+            .into_iter()
+            .enumerate()
+            .map(|(i, (spec, label, kind, id))| Knob::new(spec, label, kind, Point::new(first + i as f64 * BAND_DIAL_STEP, origin.y + 44.0), BAND_DIAL).with_id(String::from(id)))
+            .collect()
+    }
 
     /// The layer switch: one frame, the picked half lit in its curve's colour.
     fn draw_layer_switch(&self, cx: &mut DrawCx<'_>) {
@@ -715,7 +955,8 @@ impl VerbView {
     /// A layer's colour.
     fn ink(theme: &mite_ui::Theme, layer: Layer) -> Color {
         match layer {
-            Layer::Tone => theme.curve,
+            // The suite's orange (elsewhere gain reduction, which this editor does not draw).
+            Layer::Tone => theme.gain_reduction,
             Layer::Decay => theme.accent,
         }
     }
@@ -723,7 +964,7 @@ impl VerbView {
     /// The pointer on the plot with nothing else under it or going on.
     fn free_pointer(&self, host: &dyn ParamHost) -> Option<Point> {
         let p = self.pointer.filter(|p| PLOT.contains(*p) && (PLOT_X0..=PLOT_X0 + PLOT_W).contains(&p.x))?;
-        (!self.busy() && !self.session.menu_open() && self.hot_at(host, p).is_none()).then_some(p)
+        (!self.busy() && !self.session.menu_open() && !self.on_panel(p) && self.hot_at(host, p).is_none()).then_some(p)
     }
 
     /// Under a free pointer: the band a click would make there, and where that is.
@@ -753,13 +994,13 @@ impl VerbView {
             // A tone band alone, over 0 dB; the decay as it would be, over the decay as it is.
             let (pts, back): (Vec<Point>, Vec<Point>) = match node {
                 Node::Tone(b) => {
-                    let pts: Vec<Point> = xs.enumerate().map(|(i, x)| Point::new(x, tone_y(analog_response_db(&s.eq[b], Self::curve_freq(i))))).collect();
+                    let pts: Vec<Point> = xs.enumerate().map(|(i, x)| Point::new(x, tone_curve_y(analog_response_db(&s.eq[b], Self::curve_freq(i))))).collect();
                     let back = vec![Point::new(pts[0].x, tone_y(0.0)), Point::new(pts[pts.len() - 1].x, tone_y(0.0))];
                     (pts, back)
                 }
                 Node::Decay(_) => {
-                    let now = xs.clone().zip(&self.curve).map(|(x, &t)| Point::new(x, decay_y(t))).collect();
-                    (xs.zip(curve).map(|(x, &t)| Point::new(x, decay_y(t))).collect(), now)
+                    let now = xs.clone().zip(&self.curve).map(|(x, &t)| Point::new(x, decay_curve_y(t))).collect();
+                    (xs.zip(curve).map(|(x, &t)| Point::new(x, decay_curve_y(t))).collect(), now)
                 }
             };
             let curve = history::smooth_path(&pts);
@@ -781,7 +1022,9 @@ impl VerbView {
             Layer::Tone => fmt_db(y_tone(y)),
             Layer::Decay => fmt_s(y_decay(y)),
         };
-        draw_cursor(cx, PLOT, Point::new(p.x, y), &fmt_hz(f), f, PLOT.y1 - 22.0, &value);
+        // At the top, as Mite EQ's (the panel docks at the bottom); under the layer switch beside it.
+        let top = if p.x < PILL_X + 2.0 * PILL.0 + 60.0 { PILL_Y + PILL.1 + 8.0 } else { PLOT.y0 + 2.0 };
+        draw_cursor(cx, Rect::new(PLOT_X0, PLOT.y0, PLOT_X0 + PLOT_W, PLOT.y1), Point::new(p.x, y), &fmt_hz(f), f, top, &value);
     }
 
     /// The dial groups' panels, each named at its top left.
@@ -823,21 +1066,14 @@ impl VerbView {
             list.draw(cx, cx.theme.accent, |_, _, _, _| {});
             return;
         }
-        let tone = matches!(what, MenuFor::Band(Node::Tone(_)) | MenuFor::New(Layer::Tone, _));
-        let color = if tone { cx.theme.curve } else { cx.theme.accent };
-        let remove = list.items.len() - 1;
-        list.draw(cx, color, |scene, i, at, ink| {
-            if i == remove {
-                let mut x = BezPath::new();
-                x.move_to(at + (6.0, 6.0));
-                x.line_to(at + (16.0, 16.0));
-                x.move_to(at + (16.0, 6.0));
-                x.line_to(at + (6.0, 16.0));
-                scene.stroke(&Stroke::new(1.6), Affine::IDENTITY, ink, None, &x);
-            } else {
-                let kind = if tone { BandType::from_index(i) } else { DecayShape::from_index(i).band_type() };
-                draw_type_icon(scene, kind, at + (0.0, 6.0), ink);
-            }
+        let (MenuFor::Shape(node) | MenuFor::Slope(node)) = *what else { return };
+        let color = Self::ink(cx.theme, node.layer());
+        let kind = Self::band_kind(&settings(cx.host), node).0;
+        let slopes = matches!(what, MenuFor::Slope(_));
+        list.draw(cx, color, |scene, i, at, ink| match (slopes, node) {
+            (true, _) => draw_slope_icon(scene, kind, i, E_SLOPE.choices.len(), at + (0.0, 6.0), ink),
+            (_, Node::Tone(_)) => draw_type_icon(scene, BandType::from_index(i), at + (0.0, 6.0), ink),
+            (_, Node::Decay(_)) => draw_type_icon(scene, DecayShape::from_index(i).band_type(), at + (0.0, 6.0), ink),
         });
     }
 
@@ -851,22 +1087,22 @@ impl VerbView {
                 let f = f64::from(band.freq);
                 let t = self.model(&s).at(f);
                 let h = Help::default()
-                    .text(format!("Decay band {} · {} · ", b + 1, DECAY_MENU[band.shape.index()]))
+                    .text(format!("Decay band {} · {} · ", b + 1, DecayShape::NAMES[band.shape.index()]))
                     .slot(fmt_s(t), "30.00 s")
                     .text(" at ")
                     .slot(fmt_hz(f), "16.00 kHz");
                 if band.shape.is_cut() {
                     h.text(" · ")
                         .slot(format!("{} dB/oct", SLOPES_DB[band.slope.min(SLOPES_DB.len() - 1)]), "96 dB/oct")
-                        .text(if dragging { " — Shift is fine." } else { " — the tail past it dies within a few passes. Drag; wheel: slope; right-click: shape or remove; double-click removes it." })
+                        .text(if dragging { " — Shift is fine." } else { " — the tail past it dies within a few passes. Drag to move, wheel for the slope, right-click deletes." })
                 } else {
                     h.text(format!(" · ×{:.2} the decay · Q {:.2}", band.mult, band.q))
-                        .text(if dragging { " — Shift is fine." } else { " — drag; wheel: width; right-click: shape or remove; double-click removes it." })
+                        .text(if dragging { " — Shift is fine." } else { " — drag to move, Shift for fine, Alt-drag or wheel for Q, double-click resets, right-click deletes" })
                 }
             }
             Node::Tone(b) => {
                 let band = s.eq[b];
-                let mut h = Help::default().text(format!("Tone band {} · {} · ", b + 1, TONE_MENU[band.kind as usize])).slot(fmt_hz(band.freq), "20.00 kHz");
+                let mut h = Help::default().text(format!("Tone band {} · {} · ", b + 1, BandType::NAMES[band.kind as usize])).slot(fmt_hz(band.freq), "20.00 kHz");
                 if band.kind.has_gain() {
                     h = h.text(" · ").slot(format!("{:+.1} dB", band.gain_db), "+24.0 dB");
                 }
@@ -875,8 +1111,8 @@ impl VerbView {
                 } else {
                     h = h.text(" · Q ").slot(format!("{:.2}", band.q), "10.00");
                 }
-                let wheel = if band.kind.has_slope() { "slope" } else { "Q" };
-                h.text(if dragging { " — Shift is fine.".to_owned() } else { format!(" — drag; wheel: {wheel}; right-click: shape or remove; double-click removes it.") })
+                let wheel = if band.kind.has_slope() { "wheel for the slope" } else { "Alt-drag or wheel for Q" };
+                h.text(if dragging { " — Shift is fine.".to_owned() } else { format!(" — drag to move, Shift for fine, {wheel}, double-click resets, right-click deletes") })
             }
         }
     }
@@ -887,21 +1123,35 @@ impl VerbView {
             return match (i, what) {
                 (Some(i), MenuFor::Type) => Help::default().text(format!("{} — {}", list.items[i], TYPE_WORDS[i.min(5)])),
                 (None, MenuFor::Type) => Help::default().text("Pick the reverb's type; click elsewhere to close."),
-                (Some(i), _) if i == list.items.len() - 1 => Help::default().text("Remove — the band stops (its settings are kept for when it comes back)"),
-                (Some(i), MenuFor::New(..)) => Help::default().text(format!("{} — a new band of this shape where you clicked", list.items[i])),
-                (Some(i), MenuFor::Band(_)) => Help::default().text(format!("{} — this band takes the shape", list.items[i])),
-                (None, _) => Help::default().text("Pick a shape; click elsewhere to close."),
+                (Some(i), MenuFor::Shape(_)) => Help::default().text(format!("{} — this band takes the shape", list.items[i])),
+                (Some(i), MenuFor::Slope(_)) => Help::default().text(format!("{} — how steeply it cuts", list.items[i])),
+                (None, _) => Help::default().text("Pick one; click elsewhere to close."),
             };
         }
-        match self.drag {
-            Some(Drag::Node { node, .. }) => return self.node_help(host, node, true),
-            None => {}
+        if let Some(d) = self.drag {
+            return self.node_help(host, d.node(), true);
+        }
+        if let (Some(panel), Some(p)) = (self.panel, self.pointer.filter(|&p| self.on_panel(p))) {
+            if let Some(k) = self.band_knobs.iter().find(|k| k.bounds().contains(p)) {
+                return Help::default().text(format!("{} ", k.spec.name)).slot(k.spec.format(Self::plain(host, &k.id)), k.spec.format(k.spec.max)).text(" — drag, wheel, or type a value");
+            }
+            return Help::default().text(if panel.shape.contains(p) {
+                "The band's shape"
+            } else if panel.slope.is_some_and(|r| r.contains(p)) {
+                "How steeply it cuts"
+            } else if panel.close.contains(p) {
+                "Close — the band stays (Esc)"
+            } else if panel.remove.contains(p) {
+                "Delete the band"
+            } else {
+                "The picked band: click another to edit it, or empty space to add one."
+            });
         }
         match self.hot {
             Some(Hot::Node(node)) => return self.node_help(host, node, false),
             Some(Hot::TypeMenu) => return Help::default().text("Type — the space: Room, Hall, Plate, Chamber, Spring or Shimmer. Every dial and both EQs act on each."),
-            Some(Hot::Layer(Layer::Decay)) => return Help::default().text("Decay EQ — how long each frequency rings. Click the plot for a band; right-click to pick its shape."),
-            Some(Hot::Layer(Layer::Tone)) => return Help::default().text("Tone EQ — the reverb's own EQ (cuts, shelves, bells…); the dry signal is untouched. Click the plot for a band; right-click to pick its shape."),
+            Some(Hot::Layer(Layer::Decay)) => return Help::default().text("Decay EQ — how long each frequency rings. Click the plot to add a band."),
+            Some(Hot::Layer(Layer::Tone)) => return Help::default().text("Tone EQ — the reverb's own EQ (cuts, shelves, bells…); the dry signal is untouched. Click the plot to add a band."),
             None => {}
         }
         if let Some(h) = self.footer.help(host) {
@@ -934,10 +1184,13 @@ impl VerbView {
                 Layer::Decay => s.bands.iter().any(|b| !b.on),
             };
             return if room {
-                h.text(format!(" — click to add a {}; right-click to pick its shape", BandType::NAMES[auto_kind(f) as usize]))
+                h.text(format!(" — click to add a {}", BandType::NAMES[auto_kind(f) as usize]))
             } else {
                 h.text(" — all eight bands are in use")
             };
+        }
+        if let Some(node) = self.selected {
+            return self.node_help(host, node, false);
         }
         Help::default().text("Top: the tone EQ (the reverb's sound) and the decay EQ (how long each frequency rings); TONE and DECAY pick which one you edit.")
     }
@@ -945,7 +1198,7 @@ impl VerbView {
     // ---- events -----------------------------------------------------------------------------
 
     fn busy(&self) -> bool {
-        self.drag.is_some() || self.menu.is_some() || self.knobs.iter().any(Knob::is_dragging) || self.footer.busy()
+        self.drag.is_some() || self.menu.is_some() || self.knobs.iter().chain(&self.band_knobs).any(Knob::is_dragging) || self.footer.busy()
     }
 
     fn hot_at(&self, host: &dyn ParamHost, p: Point) -> Option<Hot> {
@@ -1041,19 +1294,31 @@ impl VerbView {
         Some(node)
     }
 
-    /// Takes `node` in hand at `pos`.
-    fn grab(&mut self, host: &dyn ParamHost, node: Node, pos: Point) {
-        self.layer = node.layer();
+    /// Picks `node` and takes it in hand at `pos`; `width`: for its Q.
+    fn grab(&mut self, host: &dyn ParamHost, node: Node, pos: Point, width: bool) {
+        if self.selected != Some(node) {
+            self.select(Some(node));
+        }
+        let s = settings(host);
+        let q = &Self::band_ids(node)[3];
+        if width && !Self::band_kind(&s, node).0.has_slope() {
+            host.begin_gesture(q);
+            self.drag = Some(Drag::Width { node, y: pos.y, log_q: f64::from(Self::plain(host, q)).ln() });
+            return;
+        }
         for id in Self::node_params(node) {
             host.begin_gesture(&id);
         }
-        let mult = if let Node::Decay(b) = node { settings(host).bands[b].mult } else { 1.0 };
+        let mult = if let Node::Decay(b) = node { s.bands[b].mult } else { 1.0 };
         self.drag = Some(Drag::Node { node, start: pos, at: self.node(host, node), mult });
     }
 
-    fn press(&mut self, host: &dyn ParamHost, pos: Point) -> bool {
+    fn press(&mut self, host: &dyn ParamHost, pos: Point, alt: bool) -> bool {
         match self.hot_at(host, pos) {
             Some(Hot::Layer(layer)) => {
+                if self.selected.is_some_and(|n| n.layer() != layer) {
+                    self.select(None);
+                }
                 self.layer = layer;
                 true
             }
@@ -1063,14 +1328,14 @@ impl VerbView {
                 true
             }
             Some(Hot::Node(node)) => {
-                self.grab(host, node, pos);
+                self.grab(host, node, pos, alt);
                 true
             }
             // A click on the empty plot makes the ghost's band, already in hand to drag.
             None if self.free_pointer(host).is_some() => {
                 if let Some(node) = self.add_band(host, self.layer, Self::auto_shape(self.layer, pos), pos) {
                     self.clicked = Some(pos);
-                    self.grab(host, node, pos);
+                    self.grab(host, node, pos, false);
                 }
                 true
             }
@@ -1084,7 +1349,10 @@ impl VerbView {
                 for id in Self::node_params(node) {
                     host.end_gesture(&id);
                 }
+                // It may have been dropped under the panel: dock that afresh.
+                self.dock = None;
             }
+            Some(Drag::Width { node, .. }) => host.end_gesture(&Self::band_ids(node)[3]),
             None => {}
         }
     }
@@ -1120,29 +1388,28 @@ impl VerbView {
         }
     }
 
-    fn open_menu(&mut self, host: &dyn ParamHost, pos: Point) -> bool {
-        let anchor = Rect::from_center_size(pos, (2.0, 2.0));
+    /// A press on the band panel.
+    fn press_panel(&mut self, event: &UiEvent, host: &dyn ParamHost, pos: Point) {
+        let (Some(panel), Some(node)) = (self.panel, self.selected) else { return };
+        let (_, slope) = Self::band_kind(&settings(host), node);
         let area = (DISPLAY_TOP, HELP_TOP);
-        let s = settings(host);
-        match self.hot_at(host, pos) {
-            Some(Hot::Node(node @ Node::Decay(b))) => {
-                self.layer = Layer::Decay;
-                self.menu = Some((MenuFor::Band(node), Dropdown::new(anchor, &DECAY_MENU, s.bands[b].shape.index(), area).with_min_width(170.0)));
-            }
-            Some(Hot::Node(node @ Node::Tone(b))) => {
-                self.layer = Layer::Tone;
-                self.menu = Some((MenuFor::Band(node), Dropdown::new(anchor, &TONE_MENU, s.eq[b].kind as usize, area).with_min_width(170.0)));
-            }
-            None if PLOT.contains(pos) => {
-                let (items, n): (&'static [&'static str], usize) = match self.layer {
-                    Layer::Decay => (&DECAY_MENU, DECAY_MENU.len() - 1),
-                    Layer::Tone => (&TONE_MENU, TONE_MENU.len() - 1),
-                };
-                self.menu = Some((MenuFor::New(self.layer, pos), Dropdown::new(anchor, items, usize::MAX, area).with_shown((0..n).collect()).with_min_width(170.0)));
-            }
-            _ => return false,
+        if panel.shape.contains(pos) {
+            let (items, current): (&'static [&'static str], usize) = match node {
+                Node::Tone(_) => (&BandType::NAMES, Self::plain(host, &Self::band_ids(node)[1]).round() as usize),
+                Node::Decay(_) => (&DecayShape::NAMES, Self::plain(host, &Self::band_ids(node)[1]).round() as usize),
+            };
+            self.menu = Some((MenuFor::Shape(node), Dropdown::new(panel.shape, items, current, area).with_min_width(184.0)));
+        } else if let Some(r) = panel.slope.filter(|r| r.contains(pos)) {
+            self.menu = Some((MenuFor::Slope(node), Dropdown::new(r, E_SLOPE.choices, slope, area).with_min_width(150.0)));
+        } else if panel.remove.contains(pos) {
+            self.remove_band(host, node);
+        } else if panel.close.contains(pos) {
+            self.select(None);
+        } else {
+            self.band_knobs.iter_mut().for_each(|k| {
+                k.event(event, host);
+            });
         }
-        true
     }
 
     fn menu_event(&mut self, event: &UiEvent, host: &dyn ParamHost) -> bool {
@@ -1151,7 +1418,6 @@ impl VerbView {
             self.pointer = Some(pos);
         }
         let what = *what;
-        let remove = list.items.len() - 1;
         match list.event(event) {
             DropdownEvent::Open => {}
             DropdownEvent::Closed => self.menu = None,
@@ -1169,20 +1435,15 @@ impl VerbView {
                             host.end_gesture(SHIMMER.id);
                         }
                     }
-                    MenuFor::New(layer, at) => {
-                        self.add_band(host, layer, i, at);
-                    }
-                    MenuFor::Band(node) => {
-                        let (on, kind) = match node {
-                            Node::Decay(b) => (band_id(b, D_ON.id), band_id(b, D_TYPE.id)),
-                            Node::Tone(b) => (tone_id(b, E_ON.id), tone_id(b, E_TYPE.id)),
-                                        };
-                        if i == remove {
-                            Self::set(host, &on, 0.0);
-                        } else {
-                            host.begin_gesture(&kind);
-                            Self::set(host, &kind, i as f32);
-                            host.end_gesture(&kind);
+                    MenuFor::Shape(node) | MenuFor::Slope(node) => {
+                        let [_, kind, slope, q] = Self::band_ids(node);
+                        let id = if matches!(what, MenuFor::Shape(_)) { kind } else { slope };
+                        host.begin_gesture(&id);
+                        Self::set(host, &id, i as f32);
+                        host.end_gesture(&id);
+                        // A cut is flat at Q 0.71; one carried over from a bell would add a bump.
+                        if matches!(what, MenuFor::Shape(_)) && Self::band_kind(&settings(host), node).0.has_slope() {
+                            Self::set(host, &q, std::f32::consts::FRAC_1_SQRT_2);
                         }
                     }
                 }
@@ -1200,7 +1461,15 @@ impl VerbView {
             self.pointer = Some(pos);
         }
         if let UiEvent::KeyDown { key, mods } = *event {
-            return self.session.key(key, mods, host).unwrap_or(false);
+            return match self.session.key(key, mods, host) {
+                Some(used) => used,
+                None if key == Key::Escape && self.selected.is_some() => {
+                    self.end_drag(host);
+                    self.select(None);
+                    true
+                }
+                None => false,
+            };
         }
         if let Some(answer) = self.session.event(event, host) {
             return answer;
@@ -1208,9 +1477,28 @@ impl VerbView {
         if self.footer.event(event, host) {
             return true;
         }
-        for k in &mut self.knobs {
-            if k.event(event, host) {
+        // The band panel lies over the plot: presses, the wheel and double-clicks on it are its own.
+        match *event {
+            UiEvent::PointerDown { pos, button, .. } if self.on_panel(pos) => {
+                if button == MouseButton::Left {
+                    self.press_panel(event, host, pos);
+                }
                 return true;
+            }
+            UiEvent::Wheel { pos, .. } | UiEvent::DoubleClick { pos, .. } if self.on_panel(pos) => {
+                self.band_knobs.iter_mut().for_each(|k| {
+                    k.event(event, host);
+                });
+                return true;
+            }
+            _ => {}
+        }
+        if self.drag.is_none() {
+            for k in self.band_knobs.iter_mut().chain(&mut self.knobs) {
+                if k.event(event, host) {
+                    self.hot = None;
+                    return true;
+                }
             }
         }
         match *event {
@@ -1224,9 +1512,17 @@ impl VerbView {
                         self.move_node(host, node, to, (at, mult));
                         return true;
                     }
+                    Some(Drag::Width { node, y, log_q }) => {
+                        // As Mite EQ: an octave of width per 120 px, up is narrower.
+                        let spec = Self::q_spec(node);
+                        let log_q = (log_q - (pos.y - y) * k * std::f64::consts::LN_2 / 120.0).clamp(f64::from(spec.min).ln(), f64::from(spec.max).ln());
+                        self.drag = Some(Drag::Width { node, y: pos.y, log_q });
+                        Self::set_raw(host, &Self::band_ids(node)[3], log_q.exp() as f32);
+                        return true;
+                    }
                     None => {}
                 }
-                self.hot = self.hot_at(host, pos);
+                self.hot = if self.on_panel(pos) { None } else { self.hot_at(host, pos) };
                 true
             }
             UiEvent::PointerLeft => {
@@ -1234,14 +1530,21 @@ impl VerbView {
                 self.hot = None;
                 true
             }
-            UiEvent::PointerDown { pos, button: MouseButton::Left, .. } => {
+            UiEvent::PointerDown { pos, button: MouseButton::Left, mods } => {
                 self.pointer = Some(pos);
                 self.clicked = None;
-                self.press(host, pos)
+                self.press(host, pos, mods.alt)
             }
             UiEvent::PointerDown { pos, button: MouseButton::Right, .. } => {
                 self.end_drag(host);
-                self.open_menu(host, pos)
+                match self.hot_at(host, pos) {
+                    Some(Hot::Node(node)) => {
+                        self.remove_band(host, node);
+                        self.hot = None;
+                        true
+                    }
+                    _ => false,
+                }
             }
             UiEvent::PointerUp { button: MouseButton::Left, .. } => {
                 let was = self.drag.is_some();
@@ -1255,38 +1558,34 @@ impl VerbView {
                 if self.clicked.take().is_some_and(|at| at.distance(pos) <= 8.0) {
                     return true;
                 }
-                match hot {
-                    Some(Hot::Node(Node::Decay(b))) => Self::set(host, &band_id(b, D_ON.id), 0.0),
-                    Some(Hot::Node(Node::Tone(b))) => Self::set(host, &tone_id(b, E_ON.id), 0.0),
-                    Some(Hot::Layer(_)) | Some(Hot::TypeMenu) => return false,
-                    None => return false,
+                // As Mite EQ: a band is reset (it does nothing, at Q 0.71).
+                let Some(Hot::Node(node)) = hot else { return false };
+                match node {
+                    Node::Decay(b) => Self::set(host, &band_id(b, D_MULT.id), 1.0),
+                    Node::Tone(b) => Self::set(host, &tone_id(b, E_GAIN.id), 0.0),
                 }
+                Self::set(host, &Self::band_ids(node)[3], std::f32::consts::FRAC_1_SQRT_2);
                 true
             }
             UiEvent::Wheel { pos, lines, mods } => {
-                let fine = mods.fine();
-                match self.hot_at(host, pos) {
-                    Some(Hot::Node(Node::Decay(b))) => {
-                        if DecayShape::from_index(Self::plain(host, &band_id(b, D_TYPE.id)).round() as usize).is_cut() {
-                            let id = band_id(b, D_SLOPE.id);
-                            let n = D_SLOPE.choices.len() as f32 - 1.0;
-                            Self::set(host, &id, (Self::plain(host, &id) + lines.signum()).clamp(0.0, n));
-                        } else {
-                            let id = band_id(b, D_Q.id);
-                            Self::set(host, &id, D_Q.wheel(Self::plain(host, &id), lines, fine));
-                        }
+                // The band under the pointer, or the picked one from anywhere on the plot.
+                let under = match self.hot_at(host, pos) {
+                    Some(Hot::Node(node)) => Some(node),
+                    _ => self.selected.filter(|_| PLOT.contains(pos)),
+                };
+                let Some(node) = under else { return false };
+                let [_, _, slope, q] = Self::band_ids(node);
+                if Self::band_kind(&settings(host), node).0.has_slope() {
+                    self.slope_wheel += lines;
+                    let steps = self.slope_wheel.trunc();
+                    if steps == 0.0 {
+                        return false;
                     }
-                    Some(Hot::Node(Node::Tone(b))) => {
-                        if BandType::from_index(Self::plain(host, &tone_id(b, E_TYPE.id)).round() as usize).has_slope() {
-                            let id = tone_id(b, E_SLOPE.id);
-                            let n = E_SLOPE.choices.len() as f32 - 1.0;
-                            Self::set(host, &id, (Self::plain(host, &id) + lines.signum()).clamp(0.0, n));
-                        } else {
-                            let id = tone_id(b, E_Q.id);
-                            Self::set(host, &id, E_Q.wheel(Self::plain(host, &id), lines, fine));
-                        }
-                    }
-                    _ => return false,
+                    self.slope_wheel -= steps;
+                    let n = E_SLOPE.choices.len() as f32 - 1.0;
+                    Self::set(host, &slope, (Self::plain(host, &slope) + steps).clamp(0.0, n));
+                } else {
+                    Self::set(host, &q, Self::q_spec(node).wheel(Self::plain(host, &q), lines, mods.fine()));
                 }
                 true
             }
@@ -1329,6 +1628,7 @@ impl View for VerbView {
             cx.begin_glow_hole(h);
         }
         self.draw_plot(cx);
+        self.draw_band_panel(cx);
         self.draw_groups(cx);
         for k in &self.knobs {
             k.draw(cx);
@@ -1369,6 +1669,11 @@ impl View for VerbView {
         if relaid {
             (self.knobs, self.groups) = dial_layout(shimmer);
             self.shimmer_dials = shimmer;
+        }
+        // A band gone (undo, a preset, the host) takes its panel with it.
+        if self.selected.is_some_and(|n| !Self::on(host, &Self::band_ids(n)[0])) {
+            self.end_drag(host);
+            self.select(None);
         }
         let busy = self.busy();
         self.session.follow(host, busy);

@@ -20,6 +20,7 @@ use mite_ui::session::{Session, SessionConfig};
 use mite_ui::widgets::footer::draw_dropdown_button;
 use mite_ui::widgets::eq_icons::{draw_slope_icon, draw_type_icon};
 use mite_ui::widgets::{ease_range, Dropdown, DropdownEvent, Footer, FooterDial, FooterToggle, Help, Knob, KnobKind, LevelMeter, RangePicker, Readout, ToggleGlyph, READOUT_FLOOR_DB};
+use mite_ui::widgets::eq_band::{draw_node, draw_panel_buttons, draw_panel_dropdown, draw_panel_frame, draw_panel_title};
 use mite_ui::widgets::eq_hover::{draw_cursor, draw_ghost, note_name};
 use mite_ui::{Align, DrawCx, Key, MouseButton, ParamHost, RecordingHost, TextStyle, UiEvent, View};
 
@@ -684,29 +685,6 @@ fn draw_masking_glyph(scene: &mut mite_ui::vello::Scene, c: Point, color: Color)
     scene.fill(Fill::NonZero, Affine::IDENTITY, color.multiply_alpha(0.6), None, &overlap);
     scene.stroke(&round, Affine::IDENTITY, color, None, &hump(-3.5));
     scene.stroke(&round, Affine::IDENTITY, color, None, &hump(3.5));
-}
-
-/// A bin centred on `c`: removes the band.
-fn draw_bin(scene: &mut mite_ui::vello::Scene, c: Point, color: Color) {
-    let round = Stroke::new(1.4).with_caps(mite_ui::kurbo::Cap::Round).with_join(mite_ui::kurbo::Join::Round);
-    let mut bin = BezPath::new();
-    // Lid and handle.
-    bin.move_to((c.x - 6.5, c.y - 4.0));
-    bin.line_to((c.x + 6.5, c.y - 4.0));
-    bin.move_to((c.x - 2.0, c.y - 4.0));
-    bin.line_to((c.x - 2.0, c.y - 6.0));
-    bin.line_to((c.x + 2.0, c.y - 6.0));
-    bin.line_to((c.x + 2.0, c.y - 4.0));
-    // Body, narrowing to the bottom, with two ribs.
-    bin.move_to((c.x - 5.0, c.y - 2.0));
-    bin.line_to((c.x - 4.0, c.y + 6.5));
-    bin.line_to((c.x + 4.0, c.y + 6.5));
-    bin.line_to((c.x + 5.0, c.y - 2.0));
-    bin.move_to((c.x - 1.5, c.y));
-    bin.line_to((c.x - 1.3, c.y + 4.0));
-    bin.move_to((c.x + 1.5, c.y));
-    bin.line_to((c.x + 1.3, c.y + 4.0));
-    scene.stroke(&round, Affine::IDENTITY, color, None, &bin);
 }
 
 /// A detection source as a 22 × 12 icon at `at`: the band's own bump, a sidechain plug coming
@@ -2533,7 +2511,6 @@ impl EqView {
                 // The soloed band wears a white ring.
                 glow_stroke(cx, &Circle::new(p, 13.0), 1.6, theme.needle, theme.needle, 5.0);
             }
-            let r = if selected { 9.0 } else if hovered { 8.0 } else { 7.0 };
             if s.is_dynamic() {
                 // A track from the node to where the range ends, filled as far as the band has
                 // moved right now: a meter living on the curve.
@@ -2553,19 +2530,7 @@ impl EqView {
                     cx.scene.fill(Fill::NonZero, Affine::IDENTITY, color.multiply_alpha(0.8), None, &Circle::new((p.x, end), 3.0));
                 }
             }
-            if selected {
-                cx.scene.fill(Fill::NonZero, Affine::IDENTITY, color.multiply_alpha(0.2), None, &Circle::new(p, r + 5.0));
-                glow_stroke(cx, &Circle::new(p, r - 1.0), 2.0, theme.needle, color, 6.0);
-                cx.scene.fill(Fill::NonZero, Affine::IDENTITY, color, None, &Circle::new(p, r - 2.0));
-                let num = format!("{}", b + 1);
-                cx.text.draw(cx.scene, &num, p.x, p.y - 6.5, TextStyle::LABEL.sized(9.0).weighted(800.0), Color::from_rgba8(14, 17, 22, 255), Align::Center);
-            } else {
-                if hovered {
-                    cx.scene.fill(Fill::NonZero, Affine::IDENTITY, color.multiply_alpha(0.13), None, &Circle::new(p, r + 6.0));
-                }
-                cx.scene.fill(Fill::NonZero, Affine::IDENTITY, color.multiply_alpha(if hovered { 0.33 } else { 0.2 }), None, &Circle::new(p, r - 1.0));
-                glow_stroke(cx, &Circle::new(p, r - 1.0), 2.0, color, color, 3.0);
-            }
+            draw_node(cx, p, b + 1, color, selected, hovered);
         }
         self.draw_grips(cx, bands);
     }
@@ -2958,36 +2923,19 @@ impl EqView {
             self.build_panel_knobs(cx.host, origin, dyn_top);
             self.knobs_layout = Some((origin, dyn_top));
         }
-        let shape = RoundedRect::from_rect(rect, 14.0);
-        if theme.shadows {
-            cx.scene.draw_blurred_rounded_rect(Affine::translate((0.0, 14.0)), rect, Color::from_rgba8(0, 0, 0, 140), 14.0, 20.0);
-        }
-        glass_panel(cx, shape, theme.blur_panel);
+        draw_panel_frame(cx, rect);
 
         // Left: band title over a row of dropdown buttons.
         let color = Self::band_color(theme, &s);
-        let dot = Point::new(origin.x + 22.0, origin.y + 24.0);
-        glow_stroke(cx, &Circle::new(dot, 4.0), 2.0, color, color, 4.0);
-        cx.scene.fill(Fill::NonZero, Affine::IDENTITY, color, None, &Circle::new(dot, 5.0));
-        let title = format!("Band {}", b + 1);
-        cx.text.draw(cx.scene, &title, origin.x + 34.0, origin.y + 16.0, TextStyle::TITLE.sized(13.0), theme.text_hi, Align::Left);
+        draw_panel_title(cx, origin, &format!("Band {}", b + 1), color);
 
         let row_y = origin.y + 54.0;
         let open = self.menu.as_ref().map(|m| m.kind);
         let pointer = self.pointer;
         let dropdown = |cx: &mut DrawCx<'_>, x: f64, w: f64, text: &str, icon: Icon, active: bool| -> Rect {
             let r = Rect::new(x, row_y, x + w, row_y + 32.0);
-            let border = if active || pointer.is_some_and(|p| r.contains(p)) { color } else { cx.theme.panel_control_border };
-            raised(cx.scene, RoundedRect::from_rect(r, 6.0), cx.theme.panel_control, border, cx.theme.shadows);
-            draw_icon(cx.scene, icon, Point::new(x + 10.0, row_y + 10.0), color);
-            cx.text.draw(cx.scene, text, x + 40.0, row_y + 9.0, TextStyle::BODY.weighted(600.0), cx.theme.text_hi, Align::Left);
-            let mut chevron = BezPath::new();
-            let (cxr, cy) = (r.x1 - 14.0, r.center().y);
-            chevron.move_to((cxr - 4.0, cy - 2.0));
-            chevron.line_to((cxr, cy + 2.0));
-            chevron.line_to((cxr + 4.0, cy - 2.0));
-            let round = Stroke::new(1.5).with_caps(mite_ui::kurbo::Cap::Round).with_join(mite_ui::kurbo::Join::Round);
-            cx.scene.stroke(&round, Affine::IDENTITY, cx.theme.text_mid, None, &chevron);
+            let lit = active || pointer.is_some_and(|p| r.contains(p));
+            draw_panel_dropdown(cx, r, text, color, lit, |scene, at, ink| draw_icon(scene, icon, at, ink));
             r
         };
         let mut x = origin.x + 14.0;
@@ -3092,21 +3040,8 @@ impl EqView {
             (None, None, None, None, None)
         };
 
-        // Right: remove the band, under close.
-        let round = Stroke::new(1.5).with_caps(mite_ui::kurbo::Cap::Round);
-        let close = Rect::new(origin.x + PANEL_W - 44.0, origin.y + 12.0, origin.x + PANEL_W - 14.0, origin.y + 42.0);
-        let remove = Rect::new(close.x0, origin.y + 58.0, close.x1, origin.y + 88.0);
-        let hot = |r: Rect| self.pointer.is_some_and(|p| r.contains(p));
-        let ink = icon_button(cx.scene, theme, remove, theme.panel_control, hot(remove), false, color);
-        draw_bin(cx.scene, remove.center(), ink);
-        let close_ink = icon_button(cx.scene, theme, close, theme.panel_control, hot(close), false, color);
-        let mut cross = BezPath::new();
-        let k = close.center();
-        cross.move_to((k.x - 3.0, k.y - 3.0));
-        cross.line_to((k.x + 3.0, k.y + 3.0));
-        cross.move_to((k.x + 3.0, k.y - 3.0));
-        cross.line_to((k.x - 3.0, k.y + 3.0));
-        cx.scene.stroke(&round, Affine::IDENTITY, close_ink, None, &cross);
+        // Right: close, and the bin under it.
+        let (close, remove) = draw_panel_buttons(cx, origin, PANEL_W, self.pointer, color);
 
         for knob in &mut self.panel_knobs {
             knob.color = Some(color);

@@ -107,7 +107,8 @@ bands on.
 - **The plot** (the hero, top, full width but the meters): frequency across (20 Hz…20 kHz), the
   input spectrum dim and the reverb's lit behind it (their own dB scale), and both EQs: the decay
   EQ (T60(f) in the accent from `decay_at`, decay time up on a log scale 0.1…30 s) and the tone
-  EQ (the bands' summed analog response in the suite's curve colour, ±24 dB about the middle).
+  EQ (the bands' summed analog response in the suite's orange, so that the two never look alike;
+  user 2027-01-01; ±24 dB about the middle). The spectra are grey: colour means an EQ.
   A switch top left, TONE then DECAY (words: the glyphs it had confused, user 2027-01-01; the editor
   opens on TONE), picks which one is edited: it is drawn lit
   with its grid labels (seconds or dB), the other dim; grabbing one of the other's bands picks it.
@@ -117,15 +118,16 @@ bands on.
   exact mean cost 16 ms a drag event and froze the UI (user: "ui freezes when i change decay eq");
   now about 0.5 ms an event and 0.6 ms a draw (`examples/drag_bench`). Frozen: the curve rises off the top (it is
   infinite) and the plot says so with the snowflake pill.
-- **Bands** (eight per EQ, none by default): as in Mite EQ, the band a click would make follows
-  the pointer as a dashed ghost, its shape by where it is (cuts at the ends, shelves, a bell between;
-  `mite_ui::widgets::eq_hover`, shared with Mite EQ), with the frequency, its note and the seconds or
-  dB in pills; a click makes it (decay: the curve passes through the pointer; tone: its gain), in
-  hand to drag; right-click the plot for a band of
-  any shape there; right-click a band for its shape or to remove it; drag it (across: frequency;
-  up and down: the decay through the pointer, or the gain; a tilt's decay doubles per 80 px);
-  wheel for its width (a cut's slope); double-click removes it. A bell shows a bracket under it
-  where it does half its dB.
+- **Bands** (eight per EQ, none by default) look and answer as Mite EQ's (user 2027-01-01: "make ux
+  as same as possible", without dynamics; the drawing is shared: `mite_ui::widgets::eq_band`,
+  `eq_hover`). The band a click would make follows the pointer as a dashed ghost, its shape by where
+  it is, with the frequency, its note and the seconds or dB in pills; a click makes it (decay: the
+  curve passes through the pointer; tone: its gain), picked and in hand. The area each band acts on
+  is shaded: between its own curve and 0 dB, or the DECAY dial's time; the picked band's stronger.
+  The picked band's panel docks at the plot's bottom, clear of the band: shape, a cut's slope, FREQ,
+  GAIN (or DECAY, ×) and Q, close, bin. Drag moves a band (a tilt's decay doubles per 80 px), Shift is
+  fine, Alt-drag or the wheel sets Q (a cut's slope), double-click resets, right-click deletes,
+  Escape closes the panel.
 - **History** (bottom left, 6 s): the input's peaks dim, the reverb lit; the tail is visible
   decaying. The duck threshold as a line with a grip (where the input crosses it, ducking
   starts) and the ducking from the top at the levels' scale.

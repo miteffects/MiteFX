@@ -63,6 +63,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         host.set_plain("d3_freq", 3000.0);
         host.set_plain("d3_mult", 1.6);
         host.set_plain("d3_q", 2.0);
+        for (b, kind, freq, gain, q) in [(1, 3.0, 90.0, 0.0, 0.71), (2, 0.0, 450.0, -6.0, 1.4), (3, 2.0, 6000.0, 7.0, 0.71)] {
+            for (id, v) in [("on", 1.0), ("type", kind), ("freq", freq), ("gain", gain), ("q", q)] {
+                host.set_plain(&format!("e{b}_{id}"), v);
+            }
+        }
     }
     if v("shimmer") {
         host.set_plain(mite_verb::params::REVERB_TYPE.id, 5.0);

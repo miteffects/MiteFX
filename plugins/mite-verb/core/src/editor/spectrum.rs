@@ -1,13 +1,12 @@
-//! The decay plot's spectra: the input as a quiet filled shape, the reverb alone as a lit line
-//! (Multiband's, on the plot's own dB scale behind the decay curve).
+//! The decay plot's spectra: the input as a quiet filled shape, the reverb alone as a
+//! brighter one, both in grey: the colours are the two EQs' (Multiband's, on the plot's own dB scale).
 
 use std::time::Instant;
 
 use mite_dsp::analyzer::{spectrum_point_freq, Analyzer, LogSpectrum, SPECTRUM_POINTS};
-use mite_ui::kurbo::{Affine, Line, Point, Rect, Stroke};
-use mite_ui::paint::glow_stroke;
+use mite_ui::kurbo::{Affine, Point, Rect, Stroke};
 use mite_ui::peniko::Fill;
-use mite_ui::{Align, DrawCx, TextStyle};
+use mite_ui::DrawCx;
 
 use super::{PLOT_W, PLOT_X0};
 use mite_ui::widgets::history::smooth_path;
@@ -83,20 +82,10 @@ impl Spectrum {
         moved
     }
 
-    /// Draws the spectra in `area` (the frequency grid and its labels too).
+    /// Draws the spectra in `area`.
     pub fn draw(&self, cx: &mut DrawCx<'_>, area: Rect) {
         let theme = cx.theme;
         let y = |db: f32| area.y0 + 4.0 + f64::from((TOP_DB - db.clamp(BOTTOM_DB, TOP_DB)) / (TOP_DB - BOTTOM_DB)) * (area.height() - 8.0);
-        for f in [100.0, 1000.0, 10_000.0] {
-            cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, theme.grid_minor, None, &Line::new((freq_x(f), area.y0), (freq_x(f), area.y1)));
-        }
-        for f in [50.0, 200.0, 500.0, 2000.0, 5000.0] {
-            cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, theme.grid_minor.multiply_alpha(0.5), None, &Line::new((freq_x(f), area.y0), (freq_x(f), area.y1)));
-        }
-        let label = TextStyle { tabular: true, ..TextStyle::BODY.sized(10.0).weighted(600.0) };
-        for (f, s) in [(100.0, "100"), (1000.0, "1k"), (10_000.0, "10k")] {
-            cx.text.draw(cx.scene, s, freq_x(f) + 4.0, area.y1 - 15.0, label, theme.text_lo, Align::Left);
-        }
         let [pre, post] = &self.curves;
         if !pre.iter().chain(post).any(|&v| v > BOTTOM_DB) {
             return;
@@ -113,11 +102,17 @@ impl Spectrum {
         fill.line_to((pre_pts[pre_pts.len() - 1].x, area.y1));
         fill.line_to((pre_pts[0].x, area.y1));
         fill.close_path();
-        cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.spectrum_pre.multiply_alpha(0.10), None, &fill);
+        cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.spectrum_pre.multiply_alpha(0.06), None, &fill);
         cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, theme.spectrum_pre.multiply_alpha(0.45), None, &pre_curve);
-        // The reverb: a lit line, quieter than the decay curve over it.
         if post.iter().any(|&v| v > BOTTOM_DB) {
-            glow_stroke(cx, &smooth_path(&at(post)), 1.2, theme.curve.multiply_alpha(0.5), theme.curve.multiply_alpha(0.5), 1.2);
+            let pts = at(post);
+            let curve = smooth_path(&pts);
+            let mut fill = curve.clone();
+            fill.line_to((pts[pts.len() - 1].x, area.y1));
+            fill.line_to((pts[0].x, area.y1));
+            fill.close_path();
+            cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.spectrum_pre.multiply_alpha(0.12), None, &fill);
+            cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, theme.spectrum_pre.multiply_alpha(0.85), None, &curve);
         }
         cx.end_clip();
     }
