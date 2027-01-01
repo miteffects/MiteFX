@@ -213,7 +213,7 @@ fn a_macro_moves_the_real_settings_in_one_undo_step() {
     let by = f64::from(desk.stands(2).expect("there"));
     assert!(by > 2.0);
     assert!((of(&project, "Mite EQ", "Band 4 Gain") - gain - by / 60.0).abs() < 1e-5);
-    assert!((of(&project, "Mite Shape", "Band 1 Attack") - attack - 0.5 * by / 36.0).abs() < 1e-5);
+    assert!((of(&project, "Mite Shape", "Band 1 Attack") - attack - 0.35 * by / 36.0).abs() < 1e-5);
     assert!(project.4 .1.lock().unwrap().is_empty());
     rest(&desk);
     desk.look();

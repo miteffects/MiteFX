@@ -16,7 +16,7 @@ use mite_dsp::loudness::KWeighting;
 use mite_dsp::reverb::{Reverb, ReverbKind, ReverbSettings};
 use mite_dsp::sat::{SatSettings, Saturator};
 use mite_dsp::shape::{ShapeSettings, Shaper};
-use mite_plugin::log_position;
+use mite_plugin::{log_position, log_value};
 use mite_plugin::session::Effect;
 use mite_session::{Chain, Part, Place, Plan, Track};
 
@@ -549,7 +549,7 @@ const RINGS: usize = 4;
 
 /// The microphones as Mite Kit will line them up, where it is sure. (It does the same on its own
 /// once it is there; what is measured here must be measured on that.)
-fn lined_up(tracks: &[Track], sounds: &[Option<Sound>]) -> Vec<Option<Sound>> {
+pub fn lined_up(tracks: &[Track], sounds: &[Option<Sound>]) -> Vec<Option<Sound>> {
     let words = |t: &Track| t.name.to_lowercase().split(|c: char| !c.is_alphanumeric()).map(str::to_owned).collect::<Vec<_>>();
     let says = |t: &Track, list: &[&str]| words(t).iter().any(|w| list.contains(&w.as_str()));
     let over = |t: &Track| t.is.is_some_and(|g| g.part == Part::Overhead);
@@ -637,6 +637,39 @@ pub fn verb_set(space: &Space, out: f32) -> Set {
         set.extend([(n[0], 1.0), (n[1], t.kind_at()), (n[2], at(&verb::E_FREQ, t.hz)), (n[3], at(&verb::E_GAIN, t.db)), (n[4], at(&verb::E_Q, t.q)), (n[5], choice(t.slope, verb::E_SLOPE.choices.len()))]);
     }
     set
+}
+
+/// `x` through a built drum's bus as its settings are now. `now`: an effect's parameter by name,
+/// where it is not what the effect starts with.
+pub fn through_bus(x: &Sound, now: impl Fn(&str, &str) -> Option<f64>) -> Sound {
+    use mite_eq_core::params as eq;
+    use mite_sat_core::params as sat;
+    let of = |spec: &ParamSpec, effect: &str, name: &str| now(effect, name).map_or(spec.default, |v| match spec.scale {
+        ParamScale::Linear => spec.min + (spec.max - spec.min) * v as f32,
+        ParamScale::Log => log_value(spec.min, spec.max, v),
+    });
+    // (Mite Shape's: ±18 dB, and ±24 dB for its output.)
+    let shape = |name, reach: f32| now("Mite Shape", name).map_or(0.0, |v| (2.0 * v as f32 - 1.0) * reach);
+    let mut s = ShapeSettings::default();
+    (s.bands[0].attack_db, s.bands[0].sustain_db) = (shape("Band 1 Attack", 18.0), shape("Band 1 Sustain", 18.0));
+    let tone: Vec<Tone> = EQ_NAMES.iter().filter(|n| now("Mite EQ", n[0]).is_some_and(|v| v > 0.5)).map(|n| {
+        let pick = |k: usize, of: usize| (now("Mite EQ", n[k]).unwrap_or(0.0) * (of - 1) as f64).round() as usize;
+        Tone { kind: BandType::ALL[pick(1, BandType::ALL.len())], hz: of(&eq::FREQ, "Mite EQ", n[2]), db: of(&eq::GAIN, "Mite EQ", n[3]), q: of(&eq::Q, "Mite EQ", n[4]), slope: pick(5, eq::SLOPE.choices.len()) }
+    }).collect();
+    let mut c = CompSettings { style: mite_comp_core::characters::style(CLEAN, Default::default), ..CompSettings::default() };
+    let stage = &mut c.stages[0];
+    (stage.on, stage.knee_db, stage.detector) = (true, 6.0, Detector::Peak);
+    (stage.threshold_db, stage.ratio) = (of(&comp::S_THRESH, "Mite Comp", "Stage 1 Threshold"), of(&comp::S_RATIO, "Mite Comp", "Stage 1 Ratio"));
+    (stage.attack_ms, stage.release_ms) = (of(&comp::S_ATTACK, "Mite Comp", "Stage 1 Attack"), of(&comp::S_RELEASE, "Mite Comp", "Stage 1 Release"));
+    let mut d = SatSettings { auto_gain: false, ..SatSettings::default() };
+    d.bands[0].punch_db = of(&sat::B_PUNCH, "Mite Sat", "Band 1 Punch");
+    (d.bands[0].drive_db, d.bands[0].tone_db) = (of(&sat::B_DRIVE, "Mite Sat", "Band 1 Drive"), of(&sat::B_TONE, "Mite Sat", "Band 1 Tone"));
+    [
+        Played::Shape(s, shape("Output", 24.0)),
+        Played::Eq(tone, of(&eq::OUT_GAIN, "Mite EQ", "Output")),
+        Played::Comp(c, of(&comp::MAKEUP, "Mite Comp", "Makeup")),
+        Played::Sat(d, of(&sat::B_OUT, "Mite Sat", "Band 1 Output")),
+    ].iter().fold(x.clone(), |x, p| p.play(&x))
 }
 
 /// One drum's bus: what its effects are set to, from its own busiest stretch.

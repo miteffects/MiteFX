@@ -1,0 +1,165 @@
+//! Whether the snare's macros get in each other's way, on a real recording (a folder as `measure`'s):
+//!
+//!     cargo run --profile fasttest -p mite_mix --example conflicts -- <folder>
+//!
+//! Every dial both ways: what it does to each part of the sound; then every pair, for how much of
+//! what a dial does is left with the other one turned up or down.
+
+use mite_mix::macros::{self, Base, Levels, COUNT, SNARE};
+use mite_mix::measure::{hits, lined_up, through_bus};
+use mite_plugin::session::Handle;
+use mite_session::Part;
+use mite_mix::measure::{measure, Sound};
+use mite_session::{plan, recognise, Track};
+
+fn wav(path: &std::path::Path) -> Option<Sound> {
+    let b = std::fs::read(path).ok()?;
+    let (mut at, mut rate, mut ch, mut bits, mut data) = (12, 0, 1, 16, &b[..0]);
+    while at + 8 <= b.len() {
+        let n = u32::from_le_bytes(b[at + 4..at + 8].try_into().ok()?) as usize;
+        let body = b.get(at + 8..(at + 8 + n).min(b.len()))?;
+        match &b[at..at + 4] {
+            b"fmt " => (ch, rate, bits) = (usize::from(body[2]), u32::from_le_bytes(body[4..8].try_into().ok()?), body[14]),
+            b"data" => data = body,
+            _ => {}
+        }
+        at += 8 + n + n % 2;
+    }
+    let step = usize::from(bits / 8);
+    let x: Vec<f32> = data.chunks_exact(step * ch).map(|c| match step { 2 => f32::from(i16::from_le_bytes([c[0], c[1]])) / 32768.0, 3 => i32::from_le_bytes([0, c[0], c[1], c[2]]) as f32 / 2_147_483_648.0, _ => f32::from_le_bytes([c[0], c[1], c[2], c[3]]) }).collect();
+    let (rate, two) = (rate as f32, 120.0 * rate as f32);
+    let from = ((x.len() as f32 - two) / 2.0).max(0.0) as usize;
+    let x = x[from..(from + two as usize).min(x.len())].to_vec();
+    Some(Sound { rate, sides: [x.clone(), x] })
+}
+
+
+/// What is listened for.
+const PARTS: [&str; 12] = ["note", "ring", "box", "crack", "snap", "air", "attack", "tail", "crest", "drive", "peak", "loud"];
+
+fn band(x: &Sound, hits: &[usize], lo: f32, hi: f32, ms: (f32, f32)) -> f32 {
+    use mite_dsp::eq::{design, BandSettings, BandType};
+    let cut = |kind, hz: f32| design(&BandSettings { enabled: true, kind, freq: f64::from(hz), slope: 3, ..BandSettings::default() }, f64::from(x.rate));
+    let mut y: Vec<f64> = x.sides[0].iter().map(|v| f64::from(*v)).collect();
+    for s in [cut(BandType::LowCut, lo), cut(BandType::HighCut, hi)] {
+        for c in s.as_slice() {
+            let (mut a, mut b) = (0.0, 0.0);
+            for v in &mut y {
+                let o = c.b0 * *v + a;
+                a = c.b1 * *v - c.a1 * o + b;
+                b = c.b2 * *v - c.a2 * o;
+                *v = o;
+            }
+        }
+    }
+    let at = |ms: f32| (ms * 0.001 * x.rate) as usize;
+    let e: f64 = hits.iter().map(|h| y[(h + at(ms.0)).min(y.len())..(h + at(ms.1)).min(y.len())].iter().map(|v| v * v).sum::<f64>()).sum();
+    (10.0 * (e / hits.len() as f64 / (at(ms.1) - at(ms.0)) as f64).max(1e-12).log10()) as f32
+}
+
+/// The power of one note, from 20 to 320 ms after the hits. (A window, so that the drum's own note
+/// beside it is not heard too.)
+fn tone(x: &Sound, hits: &[usize], hz: f32) -> f32 {
+    let n = (0.3 * x.rate) as usize;
+    let turn = std::f64::consts::TAU;
+    let all: f64 = hits.iter().filter_map(|h| x.sides[0].get(h + (0.02 * x.rate) as usize..)?.get(..n)).map(|x| {
+        let (re, im) = x.iter().enumerate().fold((0.0, 0.0), |(re, im), (i, v)| {
+            let v = f64::from(*v) * (0.5 - 0.5 * (turn * i as f64 / n as f64).cos());
+            let (s, c) = (turn * f64::from(hz) * i as f64 / f64::from(1.0f32.max(n as f32 / 0.3))).sin_cos();
+            (re + v * c, im + v * s)
+        });
+        (re * re + im * im) * 8.0 / (n as f64 * n as f64)
+    }).sum();
+    (all / hits.len() as f64) as f32
+}
+
+fn hear(x: &Sound, hits: &[usize], now: &Levels, rings: &[f32]) -> [f32; 12] {
+    let get = |e: &str, n: &str| now.iter().find(|(h, _)| matches!(h, Handle::Param { effect, name, .. } if *effect == e && *name == n)).map(|h| *h.1);
+    let y = through_bus(x, get);
+    let all = (0.0, 200.0);
+    let (loud, peak) = (y.loudness(), 20.0 * y.sides[0].iter().fold(0.0f32, |m, v| m.max(v.abs())).log10());
+    let b = |lo, hi| band(&y, hits, lo, hi, all) - loud;
+    let ring = rings.iter().map(|r| tone(&y, hits, *r)).sum::<f32>().log10() * 10.0 - loud;
+    let (front, body, tail) = (band(&y, hits, 30.0, 20_000.0, (0.0, 8.0)), band(&y, hits, 30.0, 20_000.0, (15.0, 60.0)), band(&y, hits, 30.0, 20_000.0, (100.0, 250.0)));
+    [b(130.0, 190.0), ring, b(400.0, 600.0), b(1000.0, 1700.0), b(3400.0, 5400.0), b(9000.0, 16_000.0), front - body, tail - body, peak - loud, 0.0, peak, loud]
+}
+
+fn main() {
+    let folder = std::env::args().nth(1).expect("a folder");
+    let mut files: Vec<_> = std::fs::read_dir(&folder).expect("folder").filter_map(|f| Some(f.ok()?.path())).filter(|p| p.extension().is_some_and(|e| e == "wav")).collect();
+    files.sort();
+    let tracks: Vec<Track> = files.iter().map(|f| { let name = f.file_stem().unwrap_or_default().to_string_lossy().into_owned(); Track { is: recognise(&name, &[]), name, folder: None, is_folder: false, has_kit: false, effects: Vec::new(), is_return: false } }).collect();
+    let plan = plan(&tracks);
+    let sounds: Vec<Option<Sound>> = files.iter().map(|f| wav(f)).collect();
+    let set = measure(&tracks, &plan, &sounds);
+    let sounds = lined_up(&tracks, &sounds);
+    let mine: Vec<usize> = (0..tracks.len()).filter(|&i| tracks[i].is.is_some_and(|g| g.part == Part::Snare)).collect();
+    let bottom = |i: usize| tracks[i].is.is_some_and(|g| g.mic == Some(mite_session::Mic::Bottom));
+    // 12 s from its middle; the bottom mic by itself, for Wires.
+    let cut = |x: &Sound| { let n = (12.0 * x.rate) as usize; let a = (x.len() - n) / 2; Sound { rate: x.rate, sides: [x.sides[0][a..a + n].to_vec(), x.sides[1][a..a + n].to_vec()] } };
+    let sum = |b: bool| { let mut all: Option<Sound> = None; for &i in mine.iter().filter(|&&i| bottom(i) == b) { let y = cut(sounds[i].as_ref().expect("sound")); match &mut all { Some(a) => a.add(&y, 1.0), None => all = Some(y) } } all.expect("a mic") };
+    let (top, bot) = (sum(false), sum(true));
+    let mix = |g: f32| { let mut a = top.clone(); a.add(&bot, g); a };
+    let hits = hits(&mix(1.0));
+
+    let snare = plan.new.iter().position(|n| n.name == "SNARE").expect("bus");
+    let bus_tracks = [("SNARE", None, true, false), ("SN Bot", Some(0), false, false), ("DRUM FAT", None, false, true), ("DRUM SHORT", None, false, true), ("DRUM LONG", None, false, true)]
+        .map(|(n, folder, is_folder, is_return)| Track { name: n.into(), folder, is_folder, is_return, is: recognise(n, &[]), has_kit: false, effects: if is_folder { vec!["Mite EQ".into()] } else { Vec::new() } });
+    let bus = macros::snare(&bus_tracks, &["s", "b", "f", "h", "l"]).expect("bus");
+    let mut start: Levels = bus.handles().into_iter().map(|h| (h.clone(), match h { Handle::Param { name, .. } => if name.ends_with(" On") { 0.0 } else { 0.5 }, _ => 1.0 })).collect();
+    for e in set.effects[snare].as_ref().expect("measured") {
+        for (name, v) in &e.set {
+            start.insert(Handle::Param { track: "s".into(), effect: e.name, name }, *v);
+        }
+    }
+    let rings: Vec<f32> = [6, 8, 9, 10].iter().filter_map(|b| start.iter().find(|(h, v)| matches!(h, Handle::Param { name, .. } if *name == format!("Band {b} On")) && **v > 0.5).and_then(|_| start.iter().find(|(h, _)| matches!(h, Handle::Param { name, .. } if *name == format!("Band {b} Frequency"))))).map(|(_, v)| mite_plugin::log_value(10.0, 30_000.0, *v)).collect();
+    let mut base = Base::new();
+    bus.learn(&start, &mut base);
+    let play = |turns: &[(usize, f64)]| {
+        let mut now = start.clone();
+        for (i, by) in turns {
+            let m = bus.moved(*i, &now, 0.0, *by);
+            now.extend(m);
+        }
+        let g = now[&Handle::Fader("b".into())] as f32;
+        let mut out = hear(&mix(g), &hits, &now, &rings);
+        // What the saturation adds: how far from the same without it, level for level.
+        out[9] = { let mut dry = now.clone(); dry.iter_mut().filter(|(h, _)| matches!(h, Handle::Param { effect: "Mite Sat", name, .. } if name.ends_with("Drive"))).for_each(|(_, v)| *v = 0.0); hear(&mix(g), &hits, &dry, &rings)[8] - out[8] };
+        (out, now)
+    };
+    let (zero, _) = play(&[]);
+    println!("{} hits, rings {rings:?}", hits.len());
+    println!("{:>10} {}", "", PARTS.map(|p| format!("{p:>6}")).join(" "));
+    println!("{:>10} {}", "as built", zero.map(|v| format!("{v:>6.1}")).join(" "));
+    let far = |i: usize| (f64::from(SNARE[i].min).max(-12.0) * 0.67, f64::from(SNARE[i].max) * 0.67);
+    let turned: Vec<[[f32; 12]; 2]> = std::thread::scope(|s| {
+        let work: Vec<_> = (0..COUNT).map(|i| { let play = &play; s.spawn(move || [play(&[(i, far(i).0)]).0, play(&[(i, far(i).1)]).0]) }).collect();
+        work.into_iter().map(|w| w.join().expect("play")).collect()
+    });
+    for (i, t) in turned.iter().enumerate() {
+        for (k, t) in t.iter().enumerate() {
+            println!("{:>6} {} {}", SNARE[i].name, if k == 0 { " - " } else { " + " }, (0..12).map(|p| format!("{:>+6.1}", t[p] - zero[p])).collect::<Vec<_>>().join(" "));
+        }
+    }
+    // What each is there for.
+    let own = [0, 3, 4, 5, 1, usize::MAX, 9, usize::MAX, usize::MAX];
+    println!("\nwhat is left of each (row) with another (column) up / down, %");
+    println!("{:>8} {}", "", SNARE.map(|s| format!("{:>11}", s.name)).join(" "));
+    for i in (0..COUNT).filter(|&i| own[i] != usize::MAX) {
+        let p = own[i];
+        let alone = turned[i][1][p] - turned[i][0][p];
+        let row: Vec<String> = std::thread::scope(|s| {
+            let work: Vec<_> = (0..COUNT).map(|k| { let play = &play; s.spawn(move || if k == i { "-".to_owned() } else { let with = |by: f64| { let d = play(&[(k, by), (i, far(i).1)]).0[p] - play(&[(k, by), (i, far(i).0)]).0[p]; (100.0 * d / alone).round() }; format!("{} / {}", with(far(k).1), with(far(k).0)) }) }).collect();
+            work.into_iter().map(|w| w.join().expect("play")).collect()
+        });
+        println!("{:>8} {}", SNARE[i].name, row.iter().map(|r| format!("{r:>11}")).collect::<Vec<_>>().join(" "));
+    }
+    // All the way, together: where the settings end up.
+    for (what, turns) in [("all up", (0..COUNT).map(|i| (i, f64::from(SNARE[i].max))).collect::<Vec<_>>()), ("all down", (0..COUNT).map(|i| (i, f64::from(SNARE[i].min))).collect())] {
+        let (out, now) = play(&turns);
+        println!("\n{what}: {}", (0..12).map(|p| format!("{} {:+.1}", PARTS[p], out[p] - zero[p])).collect::<Vec<_>>().join(", "));
+        let mut all: Vec<String> = now.iter().filter(|(h, v)| start[*h] != **v).filter_map(|(h, v)| if let Handle::Param { effect, name, .. } = h { Some(format!("{effect} {name} {:.3} -> {v:.3}{}", start[h], if *v <= 0.0 || *v >= 1.0 { "  AT ITS END" } else { "" })) } else { None }).collect();
+        all.sort();
+        println!("  {}", all.join("\n  "));
+    }
+}

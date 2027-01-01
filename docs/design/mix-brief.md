@@ -51,17 +51,20 @@ REAPER's undo as well. The others go along from wherever they are.
 
 | | leads | goes along, for each dB |
 |---|---|---|
-| Body ±9 | EQ band 2 (the note) | Shape sustain 0.35 dB, box (band 3) −0.35 dB, low cut lower |
-| Crack ±9 | EQ band 7, loudest third between 1.15 and 1.75 kHz | Comp threshold −0.5 dB, makeup 0.25 dB, box −0.2 dB |
-| Snap ±9 | EQ band 4, a bell between 3.4 and 4.8 kHz | Shape attack 0.5 dB, Comp attack 9 % longer |
+| Body ±9 | EQ band 2 (the note) | Shape sustain 0.25 dB, box (band 3) −0.15 dB, low cut lower, EQ output −0.3 dB |
+| Crack ±9 | EQ band 7, loudest third between 1.15 and 1.75 kHz | Comp threshold −0.4 dB, makeup 0.2 dB, box −0.15 dB, EQ output −0.1 dB |
+| Snap ±9 | EQ band 4, a bell between 3.4 and 4.8 kHz | Shape attack 0.35 dB, Comp attack 9 % longer, EQ output −0.2 dB |
 | Air ±9 | EQ band 5, a shelf from 10 kHz | the shelf begins higher, Sat tone 0.2 dB |
-| Ring ±12 | EQ bands 6, 8, 9, 10, Q 12, one on each ring | all alike; Shape sustain 0.25 dB, Comp release 9 % shorter |
-| Wires −24…+12 | the bottom mic's fader | Shape sustain 0.12 dB, box −0.15 dB |
-| Drive ±18 | Sat's drive | Sat output −0.2 dB, tone −0.1 dB, Comp threshold 0.2 dB |
-| Smash ±12 | the send to DRUM FAT | Comp threshold −0.25 dB, makeup 0.1 dB, Shape attack 0.15 dB |
-| Room ±12 | the send to DRUM SHORT | the send to DRUM LONG 0.7 dB, Shape sustain 0.1 dB, attack 0.15 dB |
+| Ring ±12 | EQ bands 6, 8, 9, 10, Q 12, one on each ring | all alike; Shape sustain 0.1 dB, Comp release 9 % shorter, EQ output −0.1 dB |
+| Wires −24…+12 | the bottom mic's fader | Shape sustain 0.08 dB, box −0.1 dB, EQ output −0.2 dB |
+| Drive ±12 | Sat's drive | Sat punch −0.5 dB (spares the hits), output −0.2 dB over the middle only |
+| Smash ±12 | the send to DRUM FAT | Comp threshold −0.2 dB, makeup 0.1 dB, Shape attack 0.1 dB |
+| Room ±12 | the send to DRUM SHORT | the send to DRUM LONG 0.7 dB, Shape sustain 0.08 dB, attack 0.1 dB |
 
-What leads one macro is in no other (tested): its dial would turn by itself. Nothing on the shared returns is moved: kick and toms go there too.
+Two rules, both tested: what leads one macro is in no other (its dial would turn by itself), and what two macros move goes the same way
+for both (they would undo each other). What a dial adds in level is taken back at the EQ's output, before the compressor and the saturation answer it.
+`examples/conflicts.rs` plays a real snare through the bus and prints what each dial does alone, and what is left of it beside each other one. Nothing
+on the shared returns is moved: kick and toms go there too.
 
 Third set (user, 2027-01-01): "differentiate 4k and 8k, not boost in the same way", "enrich macros so they do multiple things instead of mapping
 1 to 1". Build keeps them apart too: a bell at the stick, and a shelf from 10 kHz with a lower target (on kick and toms at most 2.5 dB: up there their mics hear cymbals).

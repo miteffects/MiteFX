@@ -25,7 +25,7 @@ pub const SNARE: [ParamSpec; COUNT] = [
     spec("air", "Air", -9.0, 9.0),
     spec("rings", "Ring", -12.0, 12.0),
     spec("bottom", "Wires", -24.0, 12.0),
-    spec("drive", "Drive", -18.0, 18.0),
+    spec("drive", "Drive", -12.0, 12.0),
     spec("smash", "Smash", -12.0, 12.0),
     spec("room", "Room", -12.0, 12.0),
 ];
@@ -38,7 +38,7 @@ pub const SAYS: [&str; COUNT] = [
     "8 kHz and up, higher the more there is, and a brighter saturation",
     "the notes this snare rings on, its tail, and how soon the compressor lets go",
     "the bottom mic, its tail, and less of the box it brings",
-    "a harder and darker saturation, which then needs less compressor",
+    "how hard the saturation is driven, at the same level and sparing the hits",
     "more of it in DRUM FAT, squeezed harder, the attack kept",
     "more of it in both reverbs, a longer tail, the attack kept in front",
 ];
@@ -49,6 +49,8 @@ pub const SAYS: [&str; COUNT] = [
 pub struct Move {
     pub at: Handle,
     per_db: f64,
+    /// The same under the middle.
+    below: f64,
 }
 
 /// The bus whose macros these are.
@@ -79,31 +81,36 @@ fn on_eq(id: &str, name: &'static str) -> Handle {
 pub fn snare(tracks: &[Track], ids: &[&str]) -> Option<Bus> {
     let track = tracks.iter().position(|t| t.is_folder && t.is.is_some_and(|g| g.part == Part::Snare) && t.effects.iter().any(|e| e.contains("Mite EQ")))?;
     let id = (*ids.get(track)?).to_owned();
-    let param = |effect, name, per_db| Move { at: Handle::Param { track: id.clone(), effect, name }, per_db };
+    let param = |effect, name, per_db| Move { at: Handle::Param { track: id.clone(), effect, name }, per_db, below: per_db };
     let gain = |band: usize, much: f64| param("Mite EQ", NAMES[band][3], much / f64::from(eq::GAIN.max - eq::GAIN.min));
     // (Mite Shape's ranges are ±18 dB.)
     let shape = |name, much: f64| param("Mite Shape", name, much / 36.0);
-    let send = |to: Chain| beside(tracks, to).and_then(|t| ids.get(t)).map(|to| Move { at: Handle::Send(id.clone(), (*to).to_owned()), per_db: 1.0 });
-    let bottom = (0..tracks.len()).filter(|&i| tracks[i].folder == Some(track) && tracks[i].is.is_some_and(|g| g.mic == Some(Mic::Bottom))).filter_map(|i| ids.get(i)).map(|i| Move { at: Handle::Fader((*i).to_owned()), per_db: 1.0 });
+    let send = |to: Chain| beside(tracks, to).and_then(|t| ids.get(t)).map(|to| Move { at: Handle::Send(id.clone(), (*to).to_owned()), per_db: 1.0, below: 1.0 });
+    let bottom = (0..tracks.len()).filter(|&i| tracks[i].folder == Some(track) && tracks[i].is.is_some_and(|g| g.mic == Some(Mic::Bottom))).filter_map(|i| ids.get(i)).map(|i| Move { at: Handle::Fader((*i).to_owned()), per_db: 1.0, below: 1.0 });
     let comp = |spec: &ParamSpec, name, much: f64| param("Mite Comp", name, much / f64::from(spec.max - spec.min));
     let sat = |spec: &ParamSpec, name, much: f64| param("Mite Sat", name, much / f64::from(spec.max - spec.min));
     let threshold = |much| comp(&comp::S_THRESH, "Stage 1 Threshold", much);
     let makeup = |much| comp(&comp::MAKEUP, "Makeup", much);
     let (attack, sustain) = (|much| shape("Band 1 Attack", much), |much| shape("Band 1 Sustain", much));
+    // What a dial adds in level is taken back before the compressor and the saturation: they would
+    // answer it, and the dial would change what Drive and Crack are for.
+    let level = |much| param("Mite EQ", eq::OUT_GAIN.name, much / f64::from(eq::OUT_GAIN.max - eq::OUT_GAIN.min));
     // Each does several things that belong together. What leads one is never moved by another: its
-    // dial would turn by itself. (Times and frequencies go by their place on their own dial: 0.01 is
-    // about 9 %.)
+    // dial would turn by itself. And what two of them move goes the same way for both, or they
+    // would undo each other. (Times and frequencies go by their place on their own dial: 0.01 is
+    // about 9 %.) Measured with `examples/conflicts.rs`.
     let moves = [
-        vec![gain(NOTE, 1.0), sustain(0.35), gain(BOX, -0.35), param("Mite EQ", NAMES[0][2], -0.005)],
-        vec![gain(CRACK, 1.0), threshold(-0.5), makeup(0.25), gain(BOX, -0.2)],
-        vec![gain(SNAP, 1.0), attack(0.5), param("Mite Comp", "Stage 1 Attack", 0.01)],
+        vec![gain(NOTE, 1.0), sustain(0.25), gain(BOX, -0.15), param("Mite EQ", NAMES[0][2], -0.005), level(-0.3)],
+        vec![gain(CRACK, 1.0), threshold(-0.4), makeup(0.2), gain(BOX, -0.15), level(-0.1)],
+        vec![gain(SNAP, 1.0), attack(0.35), param("Mite Comp", "Stage 1 Attack", 0.01), level(-0.2)],
         vec![gain(TOP, 1.0), param("Mite EQ", NAMES[TOP][2], 0.003), sat(&sat::B_TONE, "Band 1 Tone", 0.2)],
-        RINGS.map(|b| gain(b, 1.0)).into_iter().chain([sustain(0.25), param("Mite Comp", "Stage 1 Release", -0.01)]).collect(),
-        bottom.chain([sustain(0.12), gain(BOX, -0.15)]).collect(),
-        // (Driven harder it gets louder, on a real snare by about this much.)
-        vec![sat(&sat::B_DRIVE, "Band 1 Drive", 1.0), sat(&sat::B_OUT, "Band 1 Output", -0.2), sat(&sat::B_TONE, "Band 1 Tone", -0.1), threshold(0.2)],
-        send(Chain::Fat).into_iter().chain([threshold(-0.25), makeup(0.1), attack(0.15)]).collect(),
-        send(Chain::Short).into_iter().chain(send(Chain::Long).map(|m| Move { per_db: 0.7, ..m })).chain([sustain(0.1), attack(0.15)]).collect(),
+        RINGS.map(|b| gain(b, 1.0)).into_iter().chain([sustain(0.1), param("Mite Comp", "Stage 1 Release", -0.01), level(-0.1)]).collect(),
+        bottom.chain([sustain(0.08), gain(BOX, -0.1), level(-0.2)]).collect(),
+        // (Driven harder it gets louder, driven less it does not get quieter. The hits are spared,
+        // or it would take what Snap gives.)
+        vec![sat(&sat::B_DRIVE, "Band 1 Drive", 1.0), Move { below: 0.0, ..sat(&sat::B_OUT, "Band 1 Output", -0.2) }, sat(&sat::B_PUNCH, "Band 1 Punch", -0.5)],
+        send(Chain::Fat).into_iter().chain([threshold(-0.2), makeup(0.1), attack(0.1)]).collect(),
+        send(Chain::Short).into_iter().chain(send(Chain::Long).map(|m| Move { per_db: 0.7, below: 0.7, ..m })).chain([sustain(0.08), attack(0.1)]).collect(),
     ];
     Some(Bus { track, id, moves })
 }
@@ -177,8 +184,8 @@ impl Bus {
         Some((self.lead(i, now)? - base.get(SNARE[i].id)?) / self.moves[i].first()?.per_db)
     }
 
-    /// Macro `i` from where it stood at `start` to `by` dB further.
-    pub fn moved(&self, i: usize, start: &Levels, by: f64) -> Vec<(Handle, f64)> {
+    /// Macro `i` from where it stood at `start`, `at` on its dial, to `by` dB further.
+    pub fn moved(&self, i: usize, start: &Levels, at: f64, by: f64) -> Vec<(Handle, f64)> {
         // (None of them goes on where the first one cannot.)
         let by = match self.moves[i].first() {
             Some(m) if matches!(m.at, Handle::Param { .. }) => start.get(&m.at).map_or(by, |v| ((v + by * m.per_db).clamp(0.0, 1.0) - v) / m.per_db),
@@ -189,7 +196,8 @@ impl Bus {
         self.moves[i].iter().filter(|m| !off(m)).filter_map(|m| {
             let from = even(&m.at, *start.get(&m.at)?);
             // (What was over the top before stays where it was.)
-            let to = from + by * m.per_db;
+            let way = |x: f64| x * if x < 0.0 { m.below } else { m.per_db };
+            let to = from + way(at + by) - way(at);
             let to = if matches!(m.at, Handle::Param { .. }) { to } else { to.min(TOP_DB.max(from)) };
             Some((m.at.clone(), if by == 0.0 { *start.get(&m.at)? } else { real(&m.at, to) }))
         }).collect()
@@ -226,27 +234,38 @@ mod tests {
                 assert!(m.iter().all(|m| m.at != other[0].at), "{} turns {}", SNARE[i].name, SNARE[k].name);
             }
         }
+        // Nor does one undo another: what two of them move goes the same way for both, and with all
+        // of them at their ends nothing goes further than it can.
+        let all: Vec<&Move> = bus.moves.iter().flatten().collect();
+        for m in &all {
+            assert!(all.iter().filter(|o| o.at == m.at).all(|o| o.per_db * m.per_db > 0.0), "{:?}", m.at);
+            assert!(m.below == 0.0 || m.below * m.per_db > 0.0);
+        }
+        // Drive, over the middle and back in two turns: as it was.
+        let up: Levels = bus.moved(6, &now, -4.0, 9.0).into_iter().collect();
+        let back = bus.moved(6, &up, 5.0, -9.0);
+        assert!(back.len() == 3 && back.iter().all(|(h, v)| (now[h] - v).abs() < 1e-9));
         // Wires is the bottom mic first of all.
-        let wires = bus.moved(5, &now, -6.0);
+        let wires = bus.moved(5, &now, 0.0, -6.0);
         assert!(wires[0].0 == Handle::Fader("b".into()) && (20.0 * (wires[0].1 / 0.5).log10() + 6.0).abs() < 1e-9);
         // By hand: the macro says so, and goes on from there; what goes along does.
         now.insert(on_eq("s", NAMES[SNAP][3]), 0.55);
         assert!((bus.stands(2, &now, &base).expect("there") - 3.0).abs() < 1e-6);
-        let snap = bus.moved(2, &now, -3.0);
-        assert!((snap[0].1 - 0.5).abs() < 1e-9 && (snap[1].1 - 0.5 + 1.5 / 36.0).abs() < 1e-9);
-        assert!(bus.moved(2, &now, 0.0).iter().all(|(h, v)| now[h] == *v));
+        let snap = bus.moved(2, &now, 0.0, -3.0);
+        assert!((snap[0].1 - 0.5).abs() < 1e-9 && (snap[1].1 - 0.5 + 1.05 / 36.0).abs() < 1e-9);
+        assert!(bus.moved(2, &now, 0.0, 0.0).iter().all(|(h, v)| now[h] == *v));
         // At the end of the first one, the others stop too.
         now.insert(on_eq("s", NAMES[SNAP][3]), 0.05);
-        assert!((bus.moved(2, &now, -9.0)[1].1 - (0.5 - 1.5 / 36.0)).abs() < 1e-9);
+        assert!((bus.moved(2, &now, 0.0, -9.0)[1].1 - (0.5 - 1.05 / 36.0)).abs() < 1e-9);
         // A band that is off moves nothing.
         now.insert(on_eq("s", NAMES[CRACK][0]), 0.0);
         assert_eq!(bus.stands(1, &now, &base), None);
         // A closed send opens, and none goes past what it can be.
         let fat = Handle::Send("s".into(), "f".into());
         now.insert(fat.clone(), 0.0);
-        assert!(bus.moved(7, &now, 12.0)[0].1 < 1e-3);
+        assert!(bus.moved(7, &now, 0.0, 12.0)[0].1 < 1e-3);
         now.insert(fat, 3.0);
-        assert!((bus.moved(7, &now, 12.0)[0].1 - 10f64.powf(0.6)).abs() < 1e-9);
+        assert!((bus.moved(7, &now, 0.0, 12.0)[0].1 - 10f64.powf(0.6)).abs() < 1e-9);
     }
 
     /// A name that is not there would be passed over in silence.

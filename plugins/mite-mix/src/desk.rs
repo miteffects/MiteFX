@@ -469,8 +469,9 @@ impl Desk {
             let Some(bus) = &t.bus else { return };
             // Right on the middle is what was built, also from past the dial's end.
             let base = lock(&self.inner).built.get(&bus.id).cloned().unwrap_or_default();
-            let by = if t.to == 0.0 { bus.stands(t.which, &t.start, &base).map_or(0.0, |v| -v) } else { f64::from(t.to) - f64::from(t.from) };
-            t.held = bus.moved(t.which, &t.start, by);
+            let at = bus.stands(t.which, &t.start, &base).unwrap_or(f64::from(t.from));
+            let by = if t.to == 0.0 { -at } else { f64::from(t.to) - f64::from(t.from) };
+            t.held = bus.moved(t.which, &t.start, at, by);
             // (A hand that only rests on it makes no step.)
             if by != 0.0 && !std::mem::replace(&mut t.open, true) {
                 project.begin_step();
