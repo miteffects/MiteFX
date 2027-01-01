@@ -53,6 +53,9 @@ fn workflow_list(file: &str, key: &str) -> String {
     line.unwrap_or_else(|| panic!("{file} has no {key}")).to_owned()
 }
 
+/// Built, but not published yet.
+const HELD_BACK: [&str; 3] = ["mite_leveler", "mite_organ", "mite_kit"];
+
 /// Mite Leveler once ran in no validator: nothing says so when a list is forgotten.
 #[test]
 fn ci_validates_every_plugin() {
@@ -71,8 +74,6 @@ fn ci_validates_every_plugin() {
 
 #[test]
 fn a_release_leaves_out_only_what_is_held_back() {
-    // Built, but not published yet.
-    const HELD_BACK: [&str; 3] = ["mite_leveler", "mite_organ", "mite_kit"];
     let packages = workflow_list("release.yml", "PACKAGES");
     let packages: Vec<&str> = packages.split(" -p ").map(|p| p.trim_start_matches("-p ").trim()).collect();
     let bad: Vec<String> = bundled().into_iter().map(|(p, _)| p).filter(|p| packages.contains(&p.as_str()) == HELD_BACK.contains(&p.as_str())).map(|p| format!("{p}: release.yml and HELD_BACK disagree")).collect();
@@ -206,6 +207,44 @@ fn no_thread_outlives_its_plugin() {
         }
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// One version for the suite: 0.1.0 once stood for weeks of different builds.
+#[test]
+fn every_crate_has_the_suites_version() {
+    let mut manifests: Vec<PathBuf> = plugin_dirs().into_iter().flat_map(|d| [d.join("Cargo.toml"), d.join("core/Cargo.toml")]).filter(|p| p.exists()).collect();
+    manifests.extend(std::fs::read_dir(root().join("crates")).expect("crates").map(|e| e.expect("an entry").path().join("Cargo.toml")).filter(|p| p.exists()));
+    let mut bad: Vec<String> = manifests.iter().filter(|p| !read(p).lines().any(|l| l == "version.workspace = true")).map(|p| format!("{} has a version of its own", p.display())).collect();
+    for dir in plugin_dirs() {
+        if !read(dir.join("src/lib.rs")).contains("const VERSION: &'static str = env!(\"CARGO_PKG_VERSION\");") {
+            bad.push(format!("{} tells hosts another version", dir.display()));
+        }
+    }
+    none(&bad);
+}
+
+/// The changelog's top section is the version being worked on, or the release just made, and it
+/// speaks only of plugins people can download.
+#[test]
+fn the_changelog_matches_the_version() {
+    let manifest = read("Cargo.toml");
+    let version = manifest.split("[workspace.package]").nth(1).and_then(|s| s.lines().find_map(|l| l.strip_prefix("version = \"")?.strip_suffix('"'))).expect("the workspace's version");
+    let changelog = read("CHANGELOG.md");
+    let top = changelog.lines().find_map(|l| l.strip_prefix("## ")).expect("a version");
+    let mut bad = Vec::new();
+    match version.strip_suffix("-dev") {
+        Some(next) if top != format!("{next} (unreleased)") => bad.push(format!("Cargo.toml is at {version}, the changelog at {top}")),
+        None if !top.starts_with(&format!("{version} (2")) => bad.push(format!("{version} has no dated section on top: cargo xtask version {version}")),
+        _ => {}
+    }
+    for (package, name) in bundled() {
+        if HELD_BACK.contains(&package.as_str()) && changelog.contains(&name) {
+            bad.push(format!("the changelog speaks of {name}, which is held back"));
+        }
+    }
+    let names: Vec<String> = bundled().into_iter().map(|(_, name)| name).collect();
+    bad.extend(changelog.lines().filter_map(|l| l.strip_prefix("### ")).filter(|h| h.starts_with("Mite ") && !names.iter().any(|n| n == h)).map(|h| format!("the changelog's \"{h}\" is no plugin")));
+    none(&bad);
 }
 
 /// The website shows what the downloads hold: the same plugins, counted right, every picture there.

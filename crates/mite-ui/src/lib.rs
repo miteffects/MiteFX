@@ -21,6 +21,7 @@ pub mod testing;
 pub mod text;
 pub mod tokens;
 pub mod typing;
+pub mod version;
 pub mod view;
 pub mod widgets;
 pub mod window;
@@ -29,6 +30,7 @@ pub use effects::Effects;
 pub use host::{write_if_changed, MemoryParamHost, ParamHost, RecordingHost, TouchHost};
 pub use text::{Align, TextStyle, Typesetter};
 pub use tokens::{Theme, ThemeKind};
+pub use version::{set_version, version};
 pub use view::{DrawCx, Key, Modifiers, MouseButton, UiEvent, View};
 pub use window::{native_window, open_parented, pack_size, run_standalone, run_standalone_with_theme, HostResize, ResizeRequest, WindowOptions, MAX_ZOOM, MIN_ZOOM};
 

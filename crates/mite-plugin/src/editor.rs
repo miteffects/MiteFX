@@ -56,6 +56,7 @@ where
     V: View,
     F: Fn() -> V + Send + Sync + 'static,
 {
+    mite_ui::set_version(crate::version::version_label());
     crate::state::note_ranges(title, params.as_ref());
     let probe = make_view();
     let design = probe.logical_size();

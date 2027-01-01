@@ -26,6 +26,10 @@ pub struct Image {
 
 /// Renders one frame of `view` at `scale` × its logical size.
 pub fn render_view(view: &mut dyn View, host: &dyn ParamHost, theme: &Theme, scale: f64) -> Result<Image, String> {
+    // To look at the version under the name; pictures normally have none, so they do not age.
+    if let Ok(version) = std::env::var("MITEFX_VERSION") {
+        crate::set_version(version);
+    }
     let (lw, lh) = view.logical_size();
     let zoom = view.zoom();
     let scale = scale * zoom;

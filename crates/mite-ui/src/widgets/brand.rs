@@ -29,9 +29,16 @@ pub fn draw_mark(cx: &mut DrawCx<'_>, x: f64, y: f64, size: f64) {
 }
 
 /// "Mite" in ExtraBold followed by the plugin name in Medium, as in the header mockups.
-/// Returns the total width.
+/// The version, where the wrapper set one, stands small and quiet below. Returns the title's width.
 pub fn draw_title(cx: &mut DrawCx<'_>, x: f64, y: f64, plugin: &str) -> f64 {
     let theme = cx.theme;
+    let y = match crate::version() {
+        Some(version) => {
+            cx.text.draw(cx.scene, version, x, y + 14.0, TextStyle { size: 9.0, ..TextStyle::TITLE.weighted(500.0) }, theme.text_lo, Align::Left);
+            y - 5.0
+        }
+        None => y,
+    };
     let w = cx.text.draw(cx.scene, "Mite", x, y, TextStyle::TITLE.weighted(800.0), theme.text_hi, Align::Left);
     let rest = format!(" {plugin}");
     let w2 = cx.text.draw(cx.scene, &rest, x + f64::from(w), y, TextStyle::TITLE.weighted(500.0), theme.text_mid, Align::Left);

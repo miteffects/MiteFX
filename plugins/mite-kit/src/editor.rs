@@ -45,7 +45,7 @@ const ROLE_X: f64 = 142.0;
 const LANE_MAX: f64 = 64.0;
 const LANE_MIN: f64 = 34.0;
 const ALIGN: Rect = Rect::new(WIDTH - 126.0, 9.0, WIDTH - 16.0, 39.0);
-const PAGES: [Rect; 2] = [Rect::new(118.0, 9.0, 190.0, 39.0), Rect::new(196.0, 9.0, 268.0, 39.0)];
+const PAGES: [Rect; 2] = [Rect::new(144.0, 9.0, 216.0, 39.0), Rect::new(222.0, 9.0, 294.0, 39.0)];
 const COMPARE: Rect = Rect::new(WIDTH - 262.0, 9.0, WIDTH - 136.0, 39.0);
 
 const ON_OFF: ParamSpec = ParamSpec { id: BYPASS.id, name: BYPASS.name, unit: "", min: 0.0, max: 1.0, default: 0.0, scale: ParamScale::Linear, smoothing_ms: 0.0, decimals: 0, wheel_step: 0.25, wheel_step_fine: 0.05, display: ParamDisplay::Number };

@@ -119,7 +119,7 @@ fn a_click_turns_a_hit_over_a_dial_turns_and_undo_takes_them_back() {
     let rig = Rig::read(24.0);
     let mut v = AlignView::new(rig.members[0].clone());
     // The Drums page.
-    click(&mut v, Point::new(220.0, 24.0));
+    click(&mut v, Point::new(258.0, 24.0));
     let was = tom(&rig).mic();
     let first = (0..was.cut.hits.len()).find(|k| was.cut.kept(&was.cut.hits[*k])).expect("a hit");
     let mark = v.drums.mark_point(TOM_LANE, first);
@@ -201,7 +201,7 @@ fn the_picture_keeps_the_songs_time_at_any_rate() {
 fn a_kick_is_cut_as_one_drum_with_some_bleed_left() {
     let mut rig = Rig::read(24.0);
     let mut v = AlignView::new(rig.members[0].clone());
-    click(&mut v, Point::new(220.0, 24.0));
+    click(&mut v, Point::new(258.0, 24.0));
     let controls = v.drums.control_points(0);
     assert_eq!((controls.len(), v.drums.control_points(TOM_LANE).len()), (4, 5), "DIPS is for toms");
     click(&mut v, controls[0]);

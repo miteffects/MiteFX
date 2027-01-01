@@ -13,7 +13,7 @@ Free, open-source audio plugins: 18 of them, VST3 and CLAP, for Windows, macOS a
 | Mite Tape | Mite DeEss | | |
 | | Mite DeNoise | | |
 
-This is an early release (0.1).
+This is an early release. What changed in each version: [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Build
 
@@ -33,21 +33,31 @@ plugins: [`docs/compare/`](docs/compare/).
 
 ## Releases
 
+All plugins share one version, in `Cargo.toml`. Between releases it ends in `-dev`, and the plugins'
+windows then name the commit too (`0.2.0-dev a47d86c`; a `+` means changes that were not committed).
+0.x.0 brings features or changes how existing projects sound, 0.x.y only fixes.
+
 A push to `main` is tested on Linux only and publishes nothing. The rest is started by hand, on the
-platforms you choose (GitHub: Actions → pick the workflow → Run workflow; or with `gh`):
+platforms you choose (GitHub: Actions → pick the workflow → Run workflow; or with `gh`). A release:
+
+```bash
+cargo xtask version 0.2.0        # sets the version and dates the changelog; commit and push that
+gh workflow run release.yml -f windows=true -f macos=false -f linux=true                # build and publish
+gh workflow run release.yml --ref v0.2.0 -f windows=false -f macos=true -f linux=false   # then macOS, from the same commit
+cargo xtask version 0.3.0-dev    # opens the next version; commit and push that
+```
+
+A published file is never replaced: a fix is a new version. The website serves a release once it has
+every platform's files. Without publishing:
 
 ```bash
 gh workflow run ci.yml -f windows=true -f macos=false -f linux=false                    # tests and validators
-gh workflow run release.yml -f windows=true -f macos=false -f linux=true                # build and publish
-gh workflow run release.yml -f windows=false -f macos=true -f linux=false                # then macOS on its own
 gh workflow run release.yml -f windows=true -f macos=false -f linux=false -f publish=false   # build only
 ```
 
-A release packs installers (Windows Setup.exe, macOS .pkg, Linux install.sh and .deb; `packaging/`)
-and replaces the downloads of the current version's GitHub Release (`v` + the workspace version in
-`Cargo.toml`); a platform left out keeps the file it has. Bump the version for a new release: it
-becomes the one the website serves once it has every platform's files. The website in `site/` is deployed with GitHub
-Pages (`.github/workflows/pages.yml`).
+A release packs installers (Windows Setup.exe, macOS .pkg, Linux install.sh and .deb; `packaging/`);
+its notes are `packaging/RELEASE_NOTES.md` and the version's section of the changelog. The website in
+`site/` is deployed with GitHub Pages (`.github/workflows/pages.yml`).
 
 ## License
 

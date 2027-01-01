@@ -151,6 +151,16 @@ plugins/* → mite-plugin → mite-ui → mite-core → mite-dsp
 
 ---
 
+### Versions (2027-01-01)
+
+One version for the suite (`[workspace.package]`), not one per plugin: they ship in one installer and
+share most of their code. 0.x.0 brings features or changes how existing projects sound, 0.x.y only
+fixes, 1.0.0 promises that updates leave existing mixes alone. Between releases it ends in `-dev`.
+`cargo xtask version` sets it, `CHANGELOG.md` says what changed by plugin, and a published version is
+never replaced (`release.yml`; 0.1.0 had stood for five weeks of different builds). The window shows it
+under the plugin's name (`draw_title`), with the commit between releases. A plugin's state version
+(§5) is separate: it counts the format of saved settings.
+
 ## 4. Reuse from Nova (`~/Nova`)
 
 Nova's engine is C++20. We **port algorithms and philosophy, not code**. Every port gets

@@ -22,8 +22,8 @@ fn make() -> (AlignView, mite_ui::MemoryParamHost) {
     let me = rig.members[0].clone();
     std::mem::forget(rig);
     let (mut v, host, mods) = (AlignView::new(me), memory_host(), Modifiers::default());
-    v.event(&UiEvent::PointerDown { pos: (220.0, 24.0).into(), button: MouseButton::Left, mods }, &host);
-    v.event(&UiEvent::PointerUp { pos: (220.0, 24.0).into(), button: MouseButton::Left, mods }, &host);
+    v.event(&UiEvent::PointerDown { pos: (258.0, 24.0).into(), button: MouseButton::Left, mods }, &host);
+    v.event(&UiEvent::PointerUp { pos: (258.0, 24.0).into(), button: MouseButton::Left, mods }, &host);
     (v, host)
 }
 

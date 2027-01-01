@@ -97,7 +97,7 @@ fn an_empty_track_does_not_hide_its_drum() {
     rig.wait();
     assert!(rig.members[1].mic().cut.ready(), "{:?}", rig.kit.progress());
     let mut v = AlignView::new(rig.members[4].clone());
-    click(&mut v, Point::new(220.0, 24.0));
+    click(&mut v, Point::new(258.0, 24.0));
     let switch = v.drums.control_points(0)[0];
     click(&mut v, switch);
     assert!(rig.members[1].mic().cut.acts());

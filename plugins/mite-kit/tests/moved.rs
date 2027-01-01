@@ -225,10 +225,10 @@ fn a_hit_left_out_by_hand_stays_so_moved_aligned_and_saved() {
         v.event(&UiEvent::PointerDown { pos, button: MouseButton::Left, mods }, &host);
         v.event(&UiEvent::PointerUp { pos, button: MouseButton::Left, mods }, &host);
     };
-    click(&mut v, (220.0, 24.0).into());
+    click(&mut v, (258.0, 24.0).into());
     s.edit(&ALL, split(12.0, 1.37));
     v.tick(&memory_host());
-    click(&mut v, (220.0, 24.0).into());
+    click(&mut v, (258.0, 24.0).into());
     // The mark is where the hit is now, and a click there turns it over.
     let k = v.drums.hit_times(TOM_LANE).iter().position(|t| (t - 16.72).abs() < 0.012).expect("the moved hit");
     let p = v.drums.mark_point(TOM_LANE, k);

@@ -19,6 +19,7 @@ cargo xtask bundle mite_gain --release          # CLAP + VST3 into target/bundle
 cargo xtask bundle mite_gain                    # debug build: allocations in process() abort
 cargo xtask install mite_gain                   # release bundle, then copy to ~/.clap, ~/.vst3 (or OS equivalent)
 cargo xtask validate mite_gain                  # clap-validator + pluginval, if on PATH
+cargo xtask version                             # the suite's one version; `… version 0.2.0` / `0.3.0-dev` sets it (README, Releases)
 cargo run -p mite_gain --example preview        # editor in a standalone window, fake meter
 cargo run -p mite_gain --example snapshot -- out.png 2   # editor → PNG (GPU, no window)
 ```
@@ -43,6 +44,7 @@ A new plugin reuses these instead of copying from the EQ: see BLUEPRINT.md §3, 
 - The audio thread never allocates, locks, does I/O, logs or panics. `assert_no_alloc` guards `process()` and `reset()` in debug and CI builds.
 - Buffers are sized only in `prepare()`. Expensive work (FIR design, IR or model load) runs on a worker thread and arrives via `handover` with a crossfade.
 - `mite-dsp` and `mite-core` never import nih-plug, baseview or wgpu. Only `mite-plugin` touches the framework.
+- One version for all plugins. A change users notice gets a line in `CHANGELOG.md`'s top section in the same change (`**Sound:**` if existing projects sound different). Published files are never replaced.
 - Parameter IDs are frozen once released. State is versioned and migrated, with golden tests for every version.
 - Reported latency equals measured group delay (tested). Latency changes are signalled to the host.
 - A thread is joined by its owner or started with `mite_core::background::spawn` (a loose one crashes a Windows host on unload).

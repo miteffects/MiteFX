@@ -2,12 +2,13 @@ name: Release
 
 # Builds the downloads, only when asked for, on the platforms chosen: Actions → Release → Run
 # workflow, or `gh workflow run release.yml -f windows=true -f macos=false -f linux=true`.
-# macOS is a release of its own, started after the Windows and Linux one (`-f windows=false
-# -f linux=false -f macos=true`): GitHub often has no Mac, and waiting for one held up the others.
-# A platform left out keeps the download it has. With `publish` off the files are only attached to
-# the run. The files go to the current version's release (v + workspace version in Cargo.toml; the
-# tag moves to this commit); bump the workspace version to start a new release. The website links
-# to releases/latest/download/.
+# The files go to the release of the version in Cargo.toml (`cargo xtask version`), and a published
+# file is never replaced: a version is one commit for good. So a `-dev` version is only built, and a
+# platform added later is built from the release's own commit. macOS always comes second like that
+# (GitHub often has no Mac, and waiting for one held up the others):
+# `gh workflow run release.yml --ref v0.2.0 -f windows=false -f linux=false -f macos=true`.
+# With `publish` off the files are only attached to the run. The website links to
+# releases/latest/download/.
 
 on:
   workflow_dispatch:
@@ -25,12 +26,14 @@ on:
         type: boolean
         default: true
       publish:
-        description: Replace the public downloads (off = only build)
+        description: Publish the downloads (off = only build)
         type: boolean
         default: true
 
 permissions:
   contents: write
+  # Starts the website's deploy.
+  actions: write
 
 concurrency:
   group: release
@@ -46,7 +49,22 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       include: ${{ steps.pick.outputs.include }}
+      version: ${{ steps.version.outputs.version }}
     steps:
+      - uses: actions/checkout@v4
+      # Before anything is built: may this commit be published under its version?
+      - id: version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          VERSION="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)"
+          echo "version=$VERSION" | tee -a "$GITHUB_OUTPUT"
+          [ "$PUBLISH" = true ] || exit 0
+          case "$VERSION" in *-dev) echo "::error::$VERSION is between releases: run cargo xtask version ${VERSION%-dev} first, or build with publish off"; exit 1 ;; esac
+          packaging/release-notes.sh "$VERSION" > /dev/null
+          at="$(git ls-remote origin "refs/tags/v$VERSION" | cut -f1)"
+          [ -z "$at" ] || [ "$at" = "$GITHUB_SHA" ] || { echo "::error::v$VERSION is published from $at. Set a new version, or add a platform to it with --ref v$VERSION"; exit 1; }
       - id: pick
         env:
           WINDOWS: ${{ inputs.windows }}
@@ -180,10 +198,10 @@ jobs:
 
   publish:
     name: Publish the release
-    needs: build
+    needs: [platforms, build]
     # Publish what built: a platform GitHub had no machine for (macOS runners queue for long)
-    # keeps its previous download.
-    if: ${{ !cancelled() && inputs.publish }}
+    # can be added later.
+    if: ${{ !cancelled() && needs.platforms.result == 'success' && inputs.publish }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -191,37 +209,25 @@ jobs:
         with:
           pattern: release-*
           merge-multiple: true
-      - name: Create or replace the release
+      - name: Create the release, or add what it lacks
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.platforms.outputs.version }}
         run: |
           ls -la MiteFX-* || { echo "nothing built"; exit 1; }
-          TAG="v$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)"
+          TAG="v$VERSION"
           echo "release $TAG at $GITHUB_SHA"
-          # The tag follows main (a push made with GITHUB_TOKEN starts no workflow).
-          git tag -f "$TAG" "$GITHUB_SHA"
-          git push -f origin "refs/tags/$TAG"
           if gh release view "$TAG" > /dev/null 2>&1; then
-            # Formats no longer built (the zips, the .tar.gz) leave the release.
-            for old in MiteFX-Windows.zip MiteFX-macOS.zip MiteFX-Linux.tar.gz; do gh release delete-asset "$TAG" "$old" -y 2>/dev/null || true; done
-            # Uploaded under another name, then swapped in: `--clobber` deletes the old file before
-            # it uploads, and a download meanwhile was a 404.
+            # Checked again: the builds took a while.
+            [ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" -q .sha)" = "$GITHUB_SHA" ] || { echo "::error::$TAG is another commit"; exit 1; }
+            have="$(gh release view "$TAG" --json assets -q '.assets[].name')"
             for f in MiteFX-*; do
-              mv "$f" "new-$f"
-              gh release upload "$TAG" "new-$f" --clobber
+              if grep -qxF "$f" <<< "$have"; then echo "::warning::$f is already published and stays as it is"
+              else gh release upload "$TAG" "$f"; fi
             done
-            assets="repos/$GITHUB_REPOSITORY/releases/assets"
-            for n in new-MiteFX-*; do
-              f="${n#new-}"
-              id() { gh release view "$TAG" --json assets -q ".assets[]|select(.name==\"$1\")|.apiUrl" | sed 's|.*/||'; }
-              new="$(id "$n")"; old="$(id "$f")"
-              [ -n "$new" ] || { echo "$n did not upload"; exit 1; }
-              [ -z "$old" ] || gh api -X DELETE "$assets/$old"
-              gh api -X PATCH "$assets/$new" -f name="$f" > /dev/null
-            done
-            gh release edit "$TAG" --notes-file packaging/RELEASE_NOTES.md
           else
-            gh release create "$TAG" MiteFX-* --title "MiteFX $TAG" --target "$GITHUB_SHA" --latest=false --notes-file packaging/RELEASE_NOTES.md
+            packaging/release-notes.sh "$VERSION" > "$RUNNER_TEMP/notes.md"
+            gh release create "$TAG" MiteFX-* --title "MiteFX $VERSION" --target "$GITHUB_SHA" --latest=false --notes-file "$RUNNER_TEMP/notes.md"
           fi
           # The website serves the latest release: this one, once it has every file the site links to.
           have="$(gh release view "$TAG" --json assets -q '.assets[].name')"
@@ -229,7 +235,10 @@ jobs:
           for f in $(grep -o 'releases/latest/download/[^"]*' site/index.html | sed 's|.*/||' | sort -u); do
             grep -qxF "$f" <<< "$have" || missing="$missing $f"
           done
-          if [ -z "$missing" ]; then gh release edit "$TAG" --latest
+          if [ -z "$missing" ]; then
+            gh release edit "$TAG" --latest
+            # The website names the version it serves.
+            gh workflow run pages.yml --ref main
           else echo "::warning::$TAG is not the latest release yet, it lacks:$missing"; fi
       - name: Every download of the website is there
         run: |

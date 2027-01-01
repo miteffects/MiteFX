@@ -14,7 +14,10 @@ pub static INFO: FactoryInfo = FactoryInfo {
     plugin_name: c"Mite Pitch",
     manufacturer: c"MiteFX",
     url: c"https://github.com/ansabic/MiteFX",
-    version: c"0.1.0",
+    version: match std::ffi::CStr::from_bytes_with_nul(concat!(env!("CARGO_PKG_VERSION"), "\0").as_bytes()) {
+        Ok(v) => v,
+        Err(_) => c"",
+    },
     factory_id: c"io.github.ansabic.mitefx.pitch.ara",
     archive_id: c"io.github.ansabic.mitefx.pitch.archive.1",
     untouched_preserves: true,

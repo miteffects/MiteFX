@@ -5,6 +5,7 @@
 //! CLAP/VST3 plugin, so swapping the framework later only touches this crate and the thin plugin
 //! shells in `plugins/*`.
 
+mod version;
 mod editor;
 pub mod auto_gain_checks;
 pub mod gates;
@@ -15,5 +16,6 @@ pub mod rest;
 pub mod state;
 pub mod testing;
 
+pub use version::version_label;
 pub use editor::{create_editor, create_editor_with, SharedParamHost};
 pub use params::{bool_param, choice_param, float_param, float_param_named};

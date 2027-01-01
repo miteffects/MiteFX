@@ -5,12 +5,15 @@
 //!     cargo xtask validate <package>           clap-validator + pluginval on the bundles
 //!     cargo xtask compare <eq|comp>            measure against FabFilter in Reaper (docs/compare)
 //!
+//!     cargo xtask version [0.2.0|0.3.0-dev]  the suite's version: print it, or set it (also in the changelog)
+//!
 //! Everything else is forwarded to nih_plug_xtask.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 mod compare;
+mod version;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -18,6 +21,8 @@ fn main() -> ExitCode {
         Some("install") => with_package(&args, install),
         Some("validate") => with_package(&args, validate),
         Some("compare") => compare::run(&args),
+        Some("version") => version::run(&args),
+        Some("bundle" | "bundle-universal") => bundle(args),
         _ => nih_plug_xtask::main_with_args("cargo xtask", args).map_err(|e| e.to_string()),
     };
     match result {
@@ -27,6 +32,13 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// nih_plug_xtask's bundles, with the suite's version in them.
+fn bundle(args: Vec<String>) -> Result<(), String> {
+    version::announce_build();
+    nih_plug_xtask::main_with_args("cargo xtask", args).map_err(|e| e.to_string())?;
+    version::stamp_bundles()
 }
 
 fn with_package(args: &[String], f: fn(&str) -> Result<(), String>) -> Result<(), String> {
@@ -64,7 +76,7 @@ fn bundles(package: &str) -> Result<(PathBuf, PathBuf), String> {
 fn install(package: &str) -> Result<(), String> {
     // Always from a fresh release bundle: copying whatever was bundled last installs stale code.
     let args = vec!["bundle".to_owned(), package.to_owned(), "--release".to_owned()];
-    nih_plug_xtask::main_with_args("cargo xtask", args).map_err(|e| e.to_string())?;
+    bundle(args)?;
     let (clap, vst3) = bundles(package)?;
     let (clap_dir, vst3_dir) = plugin_dirs()?;
     for (src, dir) in [(&clap, &clap_dir), (&vst3, &vst3_dir)] {
