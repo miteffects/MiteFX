@@ -118,7 +118,6 @@ pub(crate) struct SessionApi {
     send_info: unsafe extern "C" fn(Ptr, c_int, c_int, *const c_char, Ptr) -> Ptr,
     send_value: unsafe extern "C" fn(Ptr, c_int, c_int, *const c_char) -> f64,
     delete_fx: unsafe extern "C" fn(Ptr, c_int) -> bool,
-    undo_point: unsafe extern "C" fn(Ptr, *const c_char, c_int, c_int),
     set_send: unsafe extern "C" fn(Ptr, c_int, c_int, *const c_char, f64) -> bool,
     insert: unsafe extern "C" fn(c_int, bool),
     select_only: unsafe extern "C" fn(Ptr),
@@ -164,7 +163,6 @@ impl SessionApi {
             send_info: f!(c"GetSetTrackSendInfo"),
             send_value: f!(c"GetTrackSendInfo_Value"),
             delete_fx: f!(c"TrackFX_Delete"),
-            undo_point: f!(c"Undo_OnStateChangeEx2"),
             set_send: f!(c"SetTrackSendInfo_Value"),
             insert: f!(c"InsertTrackAtIndex"),
             select_only: f!(c"SetOnlyTrackSelected"),
@@ -478,7 +476,8 @@ impl TrackItems {
         }
     }
 
-    /// Moves settings. No undo step: that is [`Self::undo_point`], once the hand has let go.
+    /// Moves settings, inside an undo step ([`Self::begin_step`]): outside one REAPER makes its own of
+    /// every effect that is touched.
     pub fn write_settings(&self, to: &[(Handle, f64)]) {
         let Some((api, project)) = self.session_api() else { return };
         let of: Vec<Handle> = to.iter().map(|t| t.0.clone()).collect();
@@ -495,11 +494,18 @@ impl TrackItems {
         }
     }
 
-    /// What has changed since the last undo step becomes one of this name.
-    pub fn undo_point(&self, name: &str) {
-        if let (Some((api, project)), Ok(name)) = (self.session_api(), CString::new(name)) {
+    /// Opens an undo step. It has to be closed soon: what the user does meanwhile becomes part of it.
+    pub fn begin_step(&self) {
+        if let Some((api, project)) = self.session_api() {
             // SAFETY: on the main thread, a project that exists.
-            unsafe { (api.undo_point)(project, name.as_ptr(), -1, -1) };
+            unsafe { (api.begin)(project) };
+        }
+    }
+
+    pub fn end_step(&self, name: &str) {
+        if let (Some((api, project)), Ok(name)) = (self.session_api(), CString::new(name)) {
+            // SAFETY: as in `begin_step`.
+            unsafe { (api.end)(project, name.as_ptr(), -1) };
         }
     }
 

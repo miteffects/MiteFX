@@ -47,8 +47,9 @@ pub trait Project: Send + Sync {
     /// What each setting is now; `None`: there is no such one.
     fn read_settings(&self, of: &[Handle]) -> Vec<Option<f64>>;
     fn write_settings(&self, to: &[(Handle, f64)]);
-    /// What was moved becomes one undo step.
-    fn undo_point(&self, name: &str);
+    /// What is moved between the two is one undo step.
+    fn begin_step(&self);
+    fn end_step(&self, name: &str);
 }
 
 impl Project for TrackItems {
@@ -82,8 +83,11 @@ impl Project for TrackItems {
     fn write_settings(&self, to: &[(Handle, f64)]) {
         TrackItems::write_settings(self, to);
     }
-    fn undo_point(&self, name: &str) {
-        TrackItems::undo_point(self, name);
+    fn begin_step(&self) {
+        TrackItems::begin_step(self);
+    }
+    fn end_step(&self, name: &str) {
+        TrackItems::end_step(self, name);
     }
 }
 
@@ -118,6 +122,8 @@ struct Turning {
     start: Levels,
     /// Where its settings were sent.
     held: Vec<(Handle, f64)>,
+    /// Its undo step is open.
+    open: bool,
     let_go: Option<Instant>,
 }
 
@@ -264,10 +270,8 @@ fn levels(bus: &Bus, project: &dyn Project) -> Levels {
 }
 
 fn finish(t: &mut Turning, project: &dyn Project) {
-    if t.held.iter().any(|(h, v)| t.start.get(h) != Some(v)) {
-        // (The last place it was turned to may not have been sent.)
-        project.write_settings(&t.held);
-        project.undo_point(&format!("Mite Mix: Snare {}", macros::SNARE[t.which].name));
+    if std::mem::take(&mut t.open) {
+        project.end_step(&format!("Mite Mix: Snare {}", macros::SNARE[t.which].name));
     }
 }
 
@@ -291,10 +295,15 @@ impl Desk {
     /// What the host gives, from its first call to its last (main thread).
     pub fn set_host(&self, host: Option<(Arc<dyn Project>, OnMain)>) {
         let was = std::mem::replace(&mut *lock(&self.host), host);
-        if let (Some((project, _)), true) = (was, lock(&self.open).take().is_some()) {
-            project.close();
+        let turning = lock(&self.turning).take();
+        if let Some((project, _)) = was {
+            if let Some(mut t) = turning {
+                finish(&mut t, project.as_ref());
+            }
+            if lock(&self.open).take().is_some() {
+                project.close();
+            }
         }
-        *lock(&self.turning) = None;
         self.stop();
         self.changed();
     }
@@ -408,7 +417,7 @@ impl Desk {
                     t.let_go = None;
                     None
                 }
-                _ => t.replace(Turning { which: i, from, to: from, bus: None, start: Levels::new(), held: Vec::new(), let_go: None }),
+                _ => t.replace(Turning { which: i, from, to: from, bus: None, start: Levels::new(), held: Vec::new(), open: false, let_go: None }),
             }
         };
         if let Some(mut last) = last {
@@ -462,7 +471,13 @@ impl Desk {
             let base = lock(&self.inner).built.get(&bus.id).cloned().unwrap_or_default();
             let by = if t.to == 0.0 { bus.stands(t.which, &t.start, &base).map_or(0.0, |v| -v) } else { f64::from(t.to) - f64::from(t.from) };
             t.held = bus.moved(t.which, &t.start, by);
-            project.write_settings(&t.held);
+            // (A hand that only rests on it makes no step.)
+            if by != 0.0 && !std::mem::replace(&mut t.open, true) {
+                project.begin_step();
+            }
+            if t.open {
+                project.write_settings(&t.held);
+            }
         }
         self.look_at_macros(project);
     }
@@ -471,7 +486,7 @@ impl Desk {
     fn settle(&self, project: &dyn Project, now: bool) {
         let mut turning = lock(&self.turning);
         let Some(t) = turning.as_mut() else { return };
-        let Some(rests) = t.let_go.map(|l| l.elapsed()).filter(|r| now || *r >= REST) else { return };
+        let Some(rests) = t.let_go.map(|l| l.elapsed()).filter(|r| *r >= REST).or(now.then_some(GIVE_UP)) else { return };
         let of: Vec<Handle> = t.held.iter().map(|h| h.0.clone()).collect();
         let arrived = project.read_settings(&of).iter().zip(&t.held).all(|(is, (_, v))| is.is_none_or(|is| (is - v).abs() < 1e-3));
         if now || arrived || rests >= GIVE_UP {
@@ -684,8 +699,8 @@ impl Desk {
 
     fn carry_out(self: &Arc<Self>, work: Work) -> bool {
         let asked = self.on_main(move |desk, project| {
-            desk.heard.store(0, Ordering::Release);
             if lock(&desk.open).is_some() {
+                desk.say_heard(0);
                 return;
             }
             desk.settle(project, true);
@@ -729,6 +744,8 @@ impl Desk {
                 desk.look_now(project);
             }
             lock(&desk.inner).note = note;
+            // (Last: a button again once all of it is there.)
+            desk.heard.store(0, Ordering::Release);
             desk.changed();
         });
         let desk = Arc::downgrade(self);

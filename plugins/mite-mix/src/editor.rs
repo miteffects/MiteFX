@@ -369,6 +369,7 @@ impl MixView {
         let steps = CURVE.width() as usize / 2;
         let (mut curve, mut under) = (BezPath::new(), BezPath::new());
         under.move_to((CURVE.x0, CURVE.center().y));
+        let mut inside = false;
         for k in 0..=steps {
             let x = CURVE.x0 + CURVE.width() * k as f64 / steps as f64;
             let db: f64 = board.bands.iter().filter(|b| b.enabled).map(|b| analog_response_db(b, hz_at(x))).sum();
@@ -376,7 +377,10 @@ impl MixView {
             under.line_to(p);
             // (Where it leaves the picture the line ends.)
             if db.abs() < RANGE_DB - 0.3 {
-                if curve.is_empty() { curve.move_to(p) } else { curve.line_to(p) }
+                if inside { curve.line_to(p) } else { curve.move_to(p) }
+                inside = true;
+            } else {
+                inside = false;
             }
         }
         under.line_to((CURVE.x1, CURVE.center().y));

@@ -59,7 +59,7 @@ REAPER's undo as well. The others go along from wherever they are.
 | Room ±12 | the send to DRUM SHORT | the send to DRUM LONG, 1 dB |
 
 Ring has a band of its own: Build finds the note 60 to 360 ms after the hits and takes off what stands over 10 dB (6 at most);
-with less the band waits at 0 dB. A turn is one undo step, 0.4 s after the hand let go (turns of the wheel are one). The
+with less the band waits at 0 dB. A turn is one undo step (held open while it is turned, or REAPER makes one of every effect touched), closed 0.4 s after the hand let go (turns of the wheel are one). The
 window draws the EQ as it is; its points are the macros' bands and can be dragged. What Build set is kept with the project
 (state 2). Bleed waits: it needs a gate, and a badly set one eats ghost notes.
 

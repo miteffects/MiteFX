@@ -230,6 +230,20 @@ fn a_macro_moves_the_real_settings_in_one_undo_step() {
     assert_eq!(project.4 .1.lock().unwrap().len(), 2);
 }
 
+/// The window or the plugin goes while a macro is in the hand: the undo step does not stay open.
+#[test]
+fn a_macro_in_the_hand_is_let_go_when_the_window_goes() {
+    for plugin in [false, true] {
+        let (mut v, desk, project) = mixed();
+        let (host, mods, pos) = (MemoryParamHost::new(), Modifiers::default(), MixView::dial_point(0));
+        v.event(&UiEvent::PointerDown { pos, button: MouseButton::Left, mods }, &host);
+        v.event(&UiEvent::PointerMove { pos: pos - (0.0, 20.0), mods }, &host);
+        assert!(project.4 .2.load(std::sync::atomic::Ordering::Acquire));
+        if plugin { desk.set_host(None) } else { drop(v) }
+        assert_eq!(*project.4 .1.lock().unwrap(), ["Mite Mix: Snare Body"]);
+    }
+}
+
 /// The hand goes from one dial to the next faster than an undo step is made.
 #[test]
 fn two_macros_in_a_row_are_two_steps() {

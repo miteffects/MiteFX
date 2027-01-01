@@ -41,7 +41,7 @@ pub struct Fake(pub Mutex<(i32, Vec<SessionTrack>)>, pub Mutex<Vec<Change>>, pub
 
 /// What the effects, faders and sends are set to, and the undo steps made of them.
 #[derive(Default)]
-pub struct Settings(pub Mutex<HashMap<Handle, f64>>, pub Mutex<Vec<String>>);
+pub struct Settings(pub Mutex<HashMap<Handle, f64>>, pub Mutex<Vec<String>>, pub std::sync::atomic::AtomicBool);
 
 impl Settings {
     fn put(&self, track: &str, effects: &[Effect]) {
@@ -111,9 +111,14 @@ impl Project for Fake {
         of.iter().map(|h| all.get(h).copied()).collect()
     }
     fn write_settings(&self, to: &[(Handle, f64)]) {
+        assert!(self.4 .2.load(std::sync::atomic::Ordering::Acquire), "REAPER would make undo steps of its own");
         self.4 .0.lock().unwrap().extend(to.iter().cloned());
     }
-    fn undo_point(&self, name: &str) {
+    fn begin_step(&self) {
+        assert!(!self.4 .2.swap(true, std::sync::atomic::Ordering::AcqRel), "one is open");
+    }
+    fn end_step(&self, name: &str) {
+        assert!(self.4 .2.swap(false, std::sync::atomic::Ordering::AcqRel), "none is open");
         self.4 .1.lock().unwrap().push(name.to_owned());
     }
     fn arrived(&self, _: &Open) -> bool {
