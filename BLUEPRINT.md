@@ -84,6 +84,7 @@ MiteFX/
 │   │                         undo model, A/B/C/D snapshots, preset format
 │   ├── mite-ui/            ← design tokens, Vello scene kit, widget library, shaders/,
 │   │                         interaction model, AccessKit bridge, fonts/
+│   ├── mite-mix/           ← MiteMix without a host: what each track is, what the session needs
 │   ├── mite-plugin/        ← THE ONLY crate that imports nih-plug. Adapts MiteProcessor
 │   │                         + MiteEditor to CLAP/VST3. clap-wrapper glue for AU.
 │   └── mite-test/          ← offline render harness, null/THD/aliasing measurements, golden IO
@@ -518,6 +519,12 @@ tone, the switch done in the gap before the note reaches the double so each atta
 (tested); the detune is a slow change of the reading that settles like a bent string; chorus, tone
 and up to three doubles; the source and each double placed in a stereo field (pucks), a mono
 correlation strip, TIMING and PITCH lanes showing every note's lag and cents. 2026-11-05 (user: "sounds actually ok … less distorted", "auto gain"): the readings by a 32-tap windowed sinc (the sliding detune no longer roughens the treble: 10 kHz junk −34 → −64 dB), equal-gain switch fades as long as there is room, auto gain from the settings (on by default; the doubles trimmed as a group so takes 2 and 3 add width, not level), mono bass (under 150 Hz the output is the source's lows on both sides, in phase: the user's "correlation issues" were the doubles' lows cancelling 5–6 dB at moments). 0.5–1.2 % of a core.
+
+### 14e. MiteMix (begun 2027-01-01)
+
+The initial setup of a mix in REAPER: recognises the tracks, builds the folders, sends and chains, then
+works the real tracks from one window. It is never in the sound. Design and state: `docs/design/mix-brief.md`.
+The session view dropped in November 2026 is not this; the user asked for this one.
 
 ### 14d. Mite Console (tried and dropped, 2026-11-05)
 

@@ -1,0 +1,8 @@
+[package]
+name = "mite-mix"
+description = "MiteMix: what each track of a session is, and the folders, sends and chains it needs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]

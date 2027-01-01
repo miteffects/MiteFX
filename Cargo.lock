@@ -1531,6 +1531,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "mite-mix"
+version = "0.3.0-dev"
+
+[[package]]
 name = "mite-nam"
 version = "0.3.0-dev"
 dependencies = [
