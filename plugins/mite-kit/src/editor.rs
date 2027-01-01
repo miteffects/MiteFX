@@ -543,7 +543,8 @@ impl View for AlignView {
         self.footer.draw_controls(cx);
         let rate = self.me.rate.load();
         let help = self.footer.help(cx.host).unwrap_or_else(|| self.help());
-        help.draw(cx, Rect::new(14.0, BOTTOM + 8.0, WIDTH - 180.0, HEIGHT - 8.0));
+        let right = self.footer.toggle_rect(LIVE.id).map_or(WIDTH - 220.0, |r| r.x0 - 12.0);
+        help.draw(cx, Rect::new(14.0, BOTTOM + 8.0, right, HEIGHT - 8.0));
         self.footer.draw_latency(cx, WIDTH - 110.0, if live(cx.host) { 0.0 } else { latency(rate) as f64 / f64::from(rate) * 1e3 });
         if let Some((_, d)) = &self.menu {
             d.draw(cx, theme.accent, |_, _, _, _| {});
