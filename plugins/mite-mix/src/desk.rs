@@ -124,7 +124,7 @@ fn picture(seen: Vec<SessionTrack>, said: &BTreeMap<String, String>) -> Picture 
                 Some(name) => Part::ALL.into_iter().find(|p| p.name() == name).map(|part| Guess { part, mic: guess.and_then(|g| g.mic), sure: true }),
                 None => guess,
             };
-            Track { name: t.name.clone(), folder: t.folder, is_folder: t.is_folder, is_return: t.receives > 0 && t.items == 0 && !t.is_folder, is }
+            Track { name: t.name.clone(), folder: t.folder, is_folder: t.is_folder, is_return: t.receives > 0 && t.items == 0 && !t.is_folder, is, has_kit: t.kit }
         })
         .collect();
     let plan = plan(&tracks);
@@ -171,6 +171,15 @@ fn print_of(x: &[f32]) -> Option<u64> {
     x.iter().any(|v| *v != 0.0).then(|| x.iter().fold(0xcbf2_9ce4_8422_2325, |h: u64, v| (h ^ u64::from(v.to_bits())).wrapping_mul(0x0100_0000_01b3)))
 }
 
+/// Mite Kit for the microphones, without latency. The last one put in starts ALIGN for all.
+fn kit_on(p: &Picture) -> Vec<(usize, Effect)> {
+    let close = |i: usize| p.tracks[i].is.is_some_and(|g| g.part != Part::Overhead);
+    let mut on: Vec<usize> = p.plan.kit.clone();
+    on.sort_by_key(|&i| (close(i), i));
+    let last = on.last().copied();
+    on.into_iter().map(|i| (i, Effect { name: "Mite Kit", on: true, set: [("Zero Latency", 1.0)].into_iter().chain((last == Some(i)).then_some(("Align", 1.0))).collect() })).collect()
+}
+
 /// The plan as REAPER carries it out.
 pub fn change(p: &Picture, measured: &[Option<Vec<Effect>>]) -> Change {
     let at = |place: Place| match place {
@@ -180,6 +189,7 @@ pub fn change(p: &Picture, measured: &[Option<Vec<Effect>>]) -> Change {
     Change {
         seen: p.seen.clone(),
         add: p.plan.new.iter().enumerate().map(|(i, n)| Add { name: n.name.to_owned(), effects: measured.get(i).cloned().flatten().unwrap_or_else(|| effects(n.chain)) }).collect(),
+        first: kit_on(p),
         order: p.order.iter().map(|(t, depth)| (at(*t), *depth)).collect(),
         sends: p.plan.sends.iter().map(|s| (at(s.from), at(s.to), 10f64.powf(f64::from(s.db) / 20.0))).collect(),
     }
@@ -359,7 +369,7 @@ impl Desk {
     /// Makes `shown` of the project: what the user saw when they pressed, or nothing. First it
     /// listens to it, on a thread of its own.
     pub fn build(self: &Arc<Self>, shown: Arc<Picture>) {
-        if shown.plan.new.is_empty() || !self.has_host() || self.heard.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        if shown.plan.is_empty() || !self.has_host() || self.heard.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_err() {
             return;
         }
         self.stop.store(false, Ordering::Release);
@@ -406,13 +416,22 @@ impl Desk {
                     let missing = open.missing.join(", ");
                     *lock(&desk.open) = Some(open);
                     let unset: Vec<&str> = shown.plan.new.iter().zip(measured.iter().map(Option::as_ref).chain(std::iter::repeat(None))).filter(|(_, m)| m.is_none()).map(|(n, _)| n.name).collect();
+                    let mut says = Vec::new();
+                    if n > 0 {
+                        says.push(format!("{n} tracks added{}", if unset.is_empty() && missing.is_empty() { " and set" } else { "" }));
+                    }
+                    if !missing.is_empty() {
+                        says.push(format!("not installed: {missing}"));
+                    } else if !unset.is_empty() {
+                        says.push(format!("not set: {}", unset.join(", ")));
+                    }
                     if !words.is_empty() {
-                        format!("{n} tracks added · {words}")
-                    } else if missing.is_empty() && unset.is_empty() {
-                        format!("{n} tracks added and set · undo in REAPER takes them back")
-                    } else if missing.is_empty() {
-                        format!("{n} tracks added · not set: {}", unset.join(", "))
-                    } else { format!("{n} tracks added · not installed: {missing}") }
+                        says.push(words);
+                    }
+                    if !shown.plan.kit.is_empty() {
+                        says.push(format!("Mite Kit lines up {} mics", shown.plan.kit.len()));
+                    }
+                    says.join(" · ")
                 }
                 Err(why) => why.to_owned(),
             };

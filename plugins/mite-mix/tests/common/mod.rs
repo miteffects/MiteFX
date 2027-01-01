@@ -25,6 +25,7 @@ impl Project for Fake {
             return Err("The project has changed since");
         }
         let mut all = c.seen.clone();
+        c.first.iter().for_each(|(i, _)| all[*i].kit = true);
         all.extend(c.add.iter().enumerate().map(|(i, a)| SessionTrack { id: format!("new {i}"), name: a.name.clone(), ..SessionTrack::default() }));
         for (_, to, _) in &c.sends {
             all[*to].receives += 1;

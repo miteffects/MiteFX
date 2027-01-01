@@ -33,9 +33,9 @@ then works the real tracks from one window. Drums first, then the other parts of
 
 ```
 DRUMS          Comp > EQ > Sat
-  KICK         Shape > Comp > Sat             in, out, sub
-  SNARE        Shape > Comp > Sat             top, bottom, side
-  TOMS         Shape > Comp > Sat        
+  KICK         Shape > EQ > Comp > Sat        in, out, sub
+  SNARE        Shape > EQ > Comp > Sat        top, bottom, side
+  TOMS         Shape > EQ > Comp > Sat
   hat, rooms, percussion
 OH             Comp > EQ                      beside the drums: what crushes them leaves the cymbals alone
 DRUM FAT       EQ > Comp                      parallel, sends from KICK, SNARE and TOMS
@@ -65,9 +65,15 @@ the bus; Smash and Room are the two sends.
     as it was, but the overheads are held under −4 dBFS: on a real kit the snare in them went 3 dB over. DRUM FAT lies 9 dB under the drums, DRUM SHORT 14, DRUM LONG 18. A 6 dB softer recording gets 6 dB lower
     thresholds (tested).
   - **Nothing is added switched off** (user, 2027-01-01: "every instrument fx chain is muted … verb has 0 eq"):
-    DRUMS gets +1.5 dB at 100 Hz and −2 at 400, OH −3 at 350 and +1.5 above 9 kHz (no low cut: it would
-    turn the phase against the close mics), both reverbs a low cut, a dip at the box and a high cut.
+    Both reverbs have a low cut, a dip at the box and a high cut.
     All detectors are Peak.
+  - **A fair amount of EQ** (user, 2027-01-01: "you are using minimal amount of eq which i dont think is a good practice for
+    drums"): kick, snare, toms and OH each have an EQ of 4 or 5 bands before the compressor, from the spectrum of
+    their own hits: the note up, the middle down (4 to 9 dB), click or crack and top up (to 9 dB). Cuts go
+    where it is loudest; amounts go toward a target for that drum, never under a least. DRUMS and FAT have four fixed bands.
+  - **Mite Kit first on every mic** (user, 2027-01-01), at zero latency; Build starts its ALIGN. What is measured here is
+    measured on the mics lined up the same way (`align::solve`): apart, snare top and bottom take 14 dB from each
+    other at 160 Hz, and an EQ would answer that.
   - **A recording that is there twice** (2027-01-01): a take had the kick's input on an overhead track too,
     so a whole kick went through the cymbals' chain. Build compares what it reads; a track that repeats
     another drum's recording is set to leave alone, and the window names it.

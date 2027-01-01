@@ -22,6 +22,8 @@ pub struct SessionTrack {
     pub gain: (f64, f64),
     /// Effects that change what it plays. (One that only lines up, cuts, tunes or shows does not.)
     pub changed: bool,
+    /// Mite Kit is on it.
+    pub kit: bool,
 }
 
 impl SessionTrack {
@@ -58,6 +60,8 @@ pub struct Change {
     /// The tracks there when this was worked out, in order: if they are others now, nothing is done.
     pub seen: Vec<SessionTrack>,
     pub add: Vec<Add>,
+    /// Effects that come first on tracks there already.
+    pub first: Vec<(usize, Effect)>,
     /// Every track once, top to bottom, with how deep in folders it is.
     pub order: Vec<(usize, usize)>,
     /// From, to, and how loud (gain).
@@ -176,13 +180,21 @@ impl SessionApi {
         // SAFETY: as the caller promises; the buffer is as long as said.
         unsafe {
             (self.value)(track, c"I_FXEN".as_ptr()) != 0.0
-                && (0..(self.fx_count)(track)).any(|fx| {
-                    let mut buf = [0u8; 256];
-                    (self.fx_name)(track, fx, buf.as_mut_ptr().cast(), 255);
-                    let name = String::from_utf8_lossy(&buf[..buf.iter().position(|b| *b == 0).unwrap_or(0)]).into_owned();
-                    (self.fx_enabled)(track, fx) && !PLAIN.iter().any(|p| name.contains(p))
-                })
+                && self.effects(track).any(|(name, on)| on && !PLAIN.iter().any(|p| name.contains(p)))
         }
+    }
+
+    /// The track's effects: each one's name, and whether it is switched on.
+    ///
+    /// # Safety
+    /// Main thread; `track` exists for as long as they are asked for.
+    unsafe fn effects(&self, track: Ptr) -> impl Iterator<Item = (String, bool)> + '_ {
+        // SAFETY: as the caller promises; the buffer is as long as said.
+        (0..unsafe { (self.fx_count)(track) }).map(move |fx| unsafe {
+            let mut buf = [0u8; 256];
+            (self.fx_name)(track, fx, buf.as_mut_ptr().cast(), 255);
+            (String::from_utf8_lossy(&buf[..buf.iter().position(|b| *b == 0).unwrap_or(0)]).into_owned(), (self.fx_enabled)(track, fx))
+        })
     }
 
     /// # Safety
@@ -198,7 +210,7 @@ impl SessionApi {
                 }
                 let step = (self.value)(t, c"I_FOLDERDEPTH".as_ptr()) as i32;
                 let count = |n: c_int| usize::try_from(n).unwrap_or(0);
-                out.push(SessionTrack { id: self.get_text(t, c"GUID"), name: self.get_text(t, c"P_NAME"), folder: around.last().copied(), is_folder: step > 0, items: count((self.items)(t)), receives: count((self.sends)(t, -1)), gain: self.gain(t), changed: self.changed(t) });
+                out.push(SessionTrack { id: self.get_text(t, c"GUID"), name: self.get_text(t, c"P_NAME"), folder: around.last().copied(), is_folder: step > 0, items: count((self.items)(t)), receives: count((self.sends)(t, -1)), gain: self.gain(t), changed: self.changed(t), kit: self.effects(t).any(|e| e.0.contains("Mite Kit")) });
                 pointers.push(t);
                 if step > 0 {
                     around.push(out.len() - 1);
@@ -213,10 +225,10 @@ impl SessionApi {
 
     /// # Safety
     /// Main thread; `track` exists.
-    unsafe fn put(&self, track: Ptr, e: &Effect, open: &mut Open) {
+    unsafe fn put(&self, track: Ptr, e: &Effect, place: c_int, open: &mut Open) {
         // SAFETY: as the caller promises; the effect is checked.
         unsafe {
-            let Some(fx) = ["VST3:", "CLAP:"].iter().filter_map(|kind| CString::new(format!("{kind}{}", e.name)).ok()).map(|n| (self.add_fx)(track, n.as_ptr(), false, -1)).find(|fx| *fx >= 0) else {
+            let Some(fx) = ["VST3:", "CLAP:"].iter().filter_map(|kind| CString::new(format!("{kind}{}", e.name)).ok()).map(|n| (self.add_fx)(track, n.as_ptr(), false, place)).find(|fx| *fx >= 0) else {
                 if !open.missing.contains(&e.name) {
                     open.missing.push(e.name);
                 }
@@ -237,6 +249,10 @@ impl SessionApi {
         }
     }
 }
+
+/// Where `TrackFX_AddByName` puts an effect that is to be there once more.
+const LAST: c_int = -1;
+const FIRST: c_int = -1000;
 
 /// How far each track steps into or out of folders, REAPER's way, from how deep they are.
 fn steps(depths: &[usize]) -> Vec<i32> {
@@ -300,7 +316,12 @@ impl TrackItems {
                     (api.text)(t, c"P_NAME".as_ptr(), name.as_ptr().cast_mut(), true);
                 }
                 for e in &a.effects {
-                    api.put(t, e, &mut open);
+                    api.put(t, e, LAST, &mut open);
+                }
+            }
+            for (t, e) in &change.first {
+                if let Some(t) = tracks.get(*t).filter(|_| *t < old) {
+                    api.put(*t, e, FIRST, &mut open);
                 }
             }
             // Flat while they move: a folder would take its tracks along.

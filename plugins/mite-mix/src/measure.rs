@@ -9,6 +9,7 @@ use std::array::from_fn;
 
 use mite_comp_core::params as comp;
 use mite_core::{ParamScale, ParamSpec};
+use mite_dsp::align::Role;
 use mite_dsp::dynamics::{CompSettings, Compressor, Detector};
 use mite_dsp::eq::{BandSettings, BandType, DEFAULT_SLOPE};
 use mite_dsp::loudness::KWeighting;
@@ -150,11 +151,12 @@ fn choice(i: usize, of: usize) -> f64 {
 }
 
 /// An engine as it was set, and the gain after it, dB.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Played {
     Shape(ShapeSettings, f32),
     Comp(CompSettings, f32),
     Sat(SatSettings, f32),
+    Eq(Vec<Tone>, f32),
 }
 
 impl Played {
@@ -171,6 +173,13 @@ impl Played {
                 let mut e = Compressor::new(x.rate);
                 e.prepare(x.rate, s);
                 let y = x.through(|c| { e.process(c, None, s); });
+                (y, e.latency(), *out)
+            }
+            Played::Eq(tone, out) => {
+                let mut s = [BandSettings::default(); mite_eq_core::params::BANDS];
+                s.iter_mut().zip(tone).for_each(|(s, t)| *s = t.band());
+                let mut e = mite_eq_core::dsp::EqEngine::new(x.rate, &s, 0.0);
+                let y = x.through(|c| { e.process(c, &s, 0.0, None, None); });
                 (y, e.latency(), *out)
             }
             Played::Sat(s, out) => {
@@ -272,16 +281,10 @@ impl Through {
 
     /// An EQ, louder than it came by `level_db`.
     fn eq(&mut self, tone: &[Tone], level_db: f32) {
-        let mut s = [BandSettings::default(); mite_eq_core::params::BANDS];
-        for (s, t) in s.iter_mut().zip(tone) {
-            *s = t.band();
-        }
-        let mut e = mite_eq_core::dsp::EqEngine::new(self.sound.rate, &s, 0.0);
-        let y = self.sound.through(|c| { e.process(c, &s, 0.0, None, None); });
-        debug_assert_eq!(e.latency(), 0);
+        let y = Played::Eq(tone.to_vec(), 0.0).play(&self.sound);
         let out = round(self.sound.loudness() + level_db - y.loudness()).clamp(-24.0, 24.0);
         self.effects.push(Effect { name: "Mite EQ", on: true, set: eq_set(tone, out) });
-        self.sound = y.louder(out);
+        self.go(Played::Eq(tone.to_vec(), out));
     }
 
     /// A reverb, as loud as `level` (dB, [`Sound::loudness`]).
@@ -386,14 +389,148 @@ impl Tone {
     }
 }
 
-/// A little weight, and less of the box.
-const DRUMS_TONE: [Tone; 2] = [bell(100.0, 1.5, 0.8), bell(400.0, -2.0, 1.0)];
-/// The cymbals come forward when the shells' boom steps back. (Bells: a low cut would turn the
-/// phase against the close microphones.)
-const OH_TONE: [Tone; 2] = [bell(350.0, -3.0, 0.7), Tone { kind: BandType::HighShelf, hz: 9000.0, db: 1.5, q: std::f32::consts::FRAC_1_SQRT_2, slope: DEFAULT_SLOPE }];
+const fn shelf(kind: BandType, hz: f32, db: f32) -> Tone {
+    Tone { kind, hz, db, q: std::f32::consts::FRAC_1_SQRT_2, slope: DEFAULT_SLOPE }
+}
+
+/// The drums together: weight, less of what all of them have in the middle, edge and air.
+const DRUMS_TONE: [Tone; 4] = [bell(85.0, 2.0, 0.8), bell(420.0, -3.0, 0.9), bell(4500.0, 2.0, 0.7), shelf(BandType::HighShelf, 10_000.0, 2.5)];
+
+/// What a drum's hits sound like: how loud each third of an octave is, dB.
+struct Spectrum(Vec<(f32, f32)>);
+
+/// So much of a hit is looked at, ms.
+const HIT_MS: f32 = 300.0;
+
+impl Spectrum {
+    fn of(x: &Sound, hits: &[usize]) -> Self {
+        let n = x.ms(HIT_MS).next_power_of_two();
+        let fft = realfft::RealFftPlanner::<f32>::new().plan_fft_forward(n);
+        let mut power = vec![0.0f64; n / 2 + 1];
+        let (mut input, mut output) = (fft.make_input_vec(), fft.make_output_vec());
+        for (h, side) in hits.iter().flat_map(|h| x.sides.iter().map(move |s| (h.saturating_sub(x.ms(5.0)), s))) {
+            for (k, v) in input.iter_mut().enumerate() {
+                // (It ends softly.)
+                let t = k as f32 / n as f32;
+                let w = if t < 0.5 { 1.0 } else { (std::f32::consts::PI * (t - 0.5)).cos().powi(2) };
+                *v = side.get(h + k).copied().unwrap_or(0.0) * w;
+            }
+            if fft.process(&mut input, &mut output).is_ok() {
+                power.iter_mut().zip(&output).for_each(|(p, o)| *p += f64::from(o.norm_sqr()));
+            }
+        }
+        let bin = |hz: f32| ((hz / x.rate * n as f32).round() as usize).min(n / 2);
+        let third = |hz: f32| power[bin(hz * 2f32.powf(-1.0 / 6.0))..=bin(hz * 2f32.powf(1.0 / 6.0))].iter().sum::<f64>();
+        Self((0..56).map(|k| 25.0 * 2f32.powf(k as f32 / 6.0)).filter(|hz| *hz < 0.45 * x.rate).map(|hz| (hz, (10.0 * third(hz).max(1e-20).log10()) as f32)).collect())
+    }
+
+    fn within(&self, from: f32, to: f32) -> impl Iterator<Item = &(f32, f32)> {
+        self.0.iter().filter(move |b| (from..=to).contains(&b.0))
+    }
+
+    /// Where it is loudest between two frequencies, and how loud.
+    fn top(&self, from: f32, to: f32) -> (f32, f32) {
+        self.within(from, to).copied().fold((from, f32::MIN), |m, b| if b.1 > m.1 { b } else { m })
+    }
+
+    /// How loud it is there on the whole, dB a third of an octave.
+    fn mean(&self, from: f32, to: f32) -> f32 {
+        let (n, sum) = self.within(from, to).fold((0, 0.0), |(n, s), b| (n + 1, s + 10f32.powf(b.1 / 10.0)));
+        10.0 * (sum / n.max(1) as f32).max(1e-12).log10()
+    }
+
+    /// What brings a stretch to `want` dB under the drum's own note, as far as `least` and `most`
+    /// let it.
+    fn toward(&self, note: f32, (from, to): (f32, f32), want: f32, (least, most): (f32, f32)) -> f32 {
+        round((note + want - self.mean(from, to)).clamp(least, most))
+    }
+}
+
+/// A drum's EQ, from what its hits lack and have too much of. Every drum gets all of it: the
+/// least is what a close microphone needs in any case (it hears too much of the middle and too
+/// little of the top).
+fn tone(part: Part, s: &Spectrum) -> Vec<Tone> {
+    let hz = |v: f32| if v < 1000.0 { v.round() } else { (v / 10.0).round() * 10.0 };
+    match part {
+        Part::Kick => {
+            let (note, top) = s.top(40.0, 100.0);
+            let (box_hz, _) = s.top(220.0, 600.0);
+            vec![
+                cut(BandType::LowCut, 28.0, GENTLE),
+                bell(hz(note), 3.0, 1.1),
+                bell(hz(box_hz), s.toward(top, (220.0, 600.0), -27.0, (-9.0, -4.0)), 1.0),
+                bell(4000.0, s.toward(top, (2800.0, 5600.0), -21.0, (3.0, 9.0)), 0.9),
+                shelf(BandType::HighShelf, 8000.0, s.toward(top, (7000.0, 11_000.0), -36.0, (1.0, 6.0))),
+            ]
+        }
+        Part::Snare => {
+            let (note, top) = s.top(140.0, 260.0);
+            let (box_hz, _) = s.top(340.0, 850.0);
+            vec![
+                cut(BandType::LowCut, (0.55 * note).clamp(70.0, 120.0).round(), DEFAULT_SLOPE),
+                bell(hz(note), 2.5, 1.2),
+                bell(hz(box_hz), s.toward(top, (340.0, 850.0), -12.0, (-8.0, -3.0)), 1.3),
+                bell(4500.0, s.toward(top, (3200.0, 6300.0), -12.0, (2.5, 7.0)), 0.8),
+                shelf(BandType::HighShelf, 8500.0, s.toward(top, (7500.0, 12_000.0), -15.0, (2.5, 8.0))),
+            ]
+        }
+        Part::Overhead => {
+            let top = s.mean(300.0, 1000.0);
+            let (mud_hz, _) = s.top(250.0, 700.0);
+            vec![
+                shelf(BandType::LowShelf, 160.0, s.toward(top, (80.0, 200.0), -9.0, (-9.0, -4.0))),
+                bell(hz(mud_hz), -4.5, 0.8),
+                bell(5000.0, s.toward(top, (3500.0, 6500.0), -6.0, (1.5, 5.0)), 0.8),
+                shelf(BandType::HighShelf, 9500.0, s.toward(top, (8000.0, 14_000.0), -8.0, (2.0, 6.0))),
+            ]
+        }
+        // (Toms of several sizes in one: a wide lift over all their notes.)
+        _ => {
+            let (_, top) = s.top(65.0, 220.0);
+            let (mud_hz, _) = s.top(280.0, 800.0);
+            vec![
+                cut(BandType::LowCut, 50.0, GENTLE),
+                bell(110.0, 3.0, 0.7),
+                bell(hz(mud_hz), s.toward(top, (280.0, 800.0), -14.0, (-9.0, -4.0)), 0.8),
+                bell(4200.0, s.toward(top, (2800.0, 6000.0), -11.0, (3.0, 8.0)), 0.8),
+                shelf(BandType::HighShelf, 9000.0, s.toward(top, (7500.0, 11_000.0), -19.0, (0.5, 5.0))),
+            ]
+        }
+    }
+}
+
+/// The microphones as Mite Kit will line them up, where it is sure. (It does the same on its own
+/// once it is there; what is measured here must be measured on that.)
+fn lined_up(tracks: &[Track], sounds: &[Option<Sound>]) -> Vec<Option<Sound>> {
+    let words = |t: &Track| t.name.to_lowercase().split(|c: char| !c.is_alphanumeric()).map(str::to_owned).collect::<Vec<_>>();
+    let says = |t: &Track, list: &[&str]| words(t).iter().any(|w| list.contains(&w.as_str()));
+    let over = |t: &Track| t.is.is_some_and(|g| g.part == Part::Overhead);
+    let centre = |t: &Track| over(t) && says(t, &["ohc", "ohm", "c", "m", "mid", "mono", "center", "centre", "middle"]);
+    let alone = tracks.iter().zip(sounds).any(|(t, x)| centre(t) && x.is_some());
+    let role = |(i, t): (usize, &Track)| match t.is.map(|g| g.part) {
+        Some(Part::Kick) => Role::Close(0),
+        Some(Part::Snare) => Role::Close(1),
+        Some(Part::Tom) => Role::Close(2 + i),
+        Some(Part::Overhead) if centre(t) || !alone && !says(t, &["side", "sides"]) => Role::Reference,
+        _ => Role::Stay,
+    };
+    let Some(rate) = sounds.iter().flatten().map(|x| x.rate).next() else { return sounds.to_vec() };
+    let known: Vec<(&[f32], Role)> = tracks.iter().enumerate().zip(sounds).map(|(t, x)| x.as_ref().filter(|x| !x.is_empty()).map_or((&[][..], Role::Stay), |x| (&x.sides[0][..], role(t)))).collect();
+    let places = mite_dsp::align::solve(&known, f64::from(rate));
+    sounds.iter().zip(places).map(|(x, p)| {
+        let x = x.as_ref()?;
+        let late = ((p.shift * f64::from(rate)).round().max(0.0) as usize).min(x.len());
+        if !p.sure || (late, p.inverted) == (0, false) {
+            return Some(x.clone());
+        }
+        let side = if p.inverted { -1.0 } else { 1.0 };
+        Some(Sound { rate, sides: from_fn(|s| std::iter::repeat_n(0.0, late).chain(x.sides[s][..x.len() - late].iter().map(|v| v * side)).collect()) })
+    }).collect()
+}
+
 /// What a crushed copy is better without: the lowest octave, which would hold the compressor down,
 /// and the box.
-pub const FAT_TONE: [Tone; 2] = [cut(BandType::LowCut, 90.0, DEFAULT_SLOPE), bell(500.0, -4.0, 1.0)];
+pub const FAT_TONE: [Tone; 4] = [cut(BandType::LowCut, 90.0, DEFAULT_SLOPE), bell(500.0, -5.0, 0.9), bell(1500.0, -2.5, 1.0), shelf(BandType::HighShelf, 6000.0, 3.0)];
 
 /// A reverb beside the drums.
 pub struct Space {
@@ -417,9 +554,13 @@ type Set = Vec<(&'static str, f64)>;
 /// EQ's parameters for `tone`, and its output, dB.
 pub fn eq_set(tone: &[Tone], out: f32) -> Set {
     use mite_eq_core::params as eq;
-    const NAMES: [[&str; 6]; 2] = [
+    const NAMES: [[&str; 6]; 6] = [
         ["Band 1 On", "Band 1 Type", "Band 1 Frequency", "Band 1 Gain", "Band 1 Q", "Band 1 Slope"],
         ["Band 2 On", "Band 2 Type", "Band 2 Frequency", "Band 2 Gain", "Band 2 Q", "Band 2 Slope"],
+        ["Band 3 On", "Band 3 Type", "Band 3 Frequency", "Band 3 Gain", "Band 3 Q", "Band 3 Slope"],
+        ["Band 4 On", "Band 4 Type", "Band 4 Frequency", "Band 4 Gain", "Band 4 Q", "Band 4 Slope"],
+        ["Band 5 On", "Band 5 Type", "Band 5 Frequency", "Band 5 Gain", "Band 5 Q", "Band 5 Slope"],
+        ["Band 6 On", "Band 6 Type", "Band 6 Frequency", "Band 6 Gain", "Band 6 Q", "Band 6 Slope"],
     ];
     let mut set = vec![("Output", at(&eq::OUT_GAIN, out))];
     for (n, t) in NAMES.iter().zip(tone) {
@@ -458,6 +599,8 @@ fn drum(x: &Sound, part: Part) -> Option<Through> {
     let gap = median(here.windows(2).map(|w| (w[1] - w[0]) as f32 * 1e3 / x.rate).collect());
     let mut t = Through::new(x.part(from, len));
     t.shape(&here, &want);
+    let tone = tone(part, &Spectrum::of(&t.sound, &here));
+    t.eq(&tone, 0.0);
     t.compress(&here, &Squeeze { character: CLEAN, ratio: 4.0, attack_ms: want.attack_ms, release_ms: (0.35 * gap).clamp(50.0, 150.0).round(), cut_db: want.cut_db, level_db: 0.0 });
     t.saturate(&here, want.shave);
     Some(t)
@@ -466,6 +609,8 @@ fn drum(x: &Sound, part: Part) -> Option<Through> {
 /// The effects of each new track of `plan`, or `None` where the recording does not say.
 /// `sounds`: what the old tracks play, as their faders have them; one that is not known is `None`.
 pub fn measure(tracks: &[Track], plan: &Plan, sounds: &[Option<Sound>]) -> Vec<Option<Vec<Effect>>> {
+    let lined_up = lined_up(tracks, sounds);
+    let sounds = &lined_up[..];
     let sum = |holds: &[usize]| -> Option<Sound> {
         let parts = holds.iter().map(|&i| sounds.get(i)?.as_ref()).collect::<Option<Vec<_>>>()?;
         let first = parts.first()?;
@@ -491,9 +636,12 @@ pub fn measure(tracks: &[Track], plan: &Plan, sounds: &[Option<Sound>]) -> Vec<O
             let (mut t, here) = stretch_of(x)?;
             // (Fast: the snare is louder up there than the cymbals, and has its own track for its snap.)
             t.compress(&here, &Squeeze { character: CLEAN, ratio: 8.0, attack_ms: 0.3, release_ms: 60.0, cut_db: 6.0, level_db: 0.0 });
+            let tone = tone(Part::Overhead, &Spectrum::of(&t.sound, &here));
             // The loudest hit of all that was listened to, not of the stretch alone.
-            let top = t.played.iter().fold(x.clone(), |x, p| p.play(&x)).peak(0, usize::MAX / 2);
-            t.eq(&OH_TONE, (OH_TOP_DB - top).min(0.0));
+            let level = Played::Eq(tone.clone(), 0.0);
+            let match_db = t.sound.loudness() - level.play(&t.sound).loudness();
+            let top = level.play(&t.played.iter().fold(x.clone(), |x, p| p.play(&x))).peak(0, usize::MAX / 2) + match_db;
+            t.eq(&tone, (OH_TOP_DB - top).min(0.0));
             Some(t.effects)
         });
     }

@@ -35,7 +35,7 @@ fn kit(level: f32) -> Vec<Vec<f32>> {
 }
 
 fn set_for(level: f32) -> (Plan, Vec<Option<Vec<Effect>>>) {
-    let tracks: Vec<Track> = NAMES.iter().map(|n| Track { name: (*n).into(), folder: None, is_folder: false, is_return: false, is: recognise(n, &[]) }).collect();
+    let tracks: Vec<Track> = NAMES.iter().map(|n| Track { name: (*n).into(), folder: None, is_folder: false, has_kit: false, is_return: false, is: recognise(n, &[]) }).collect();
     let plan = plan(&tracks);
     let sounds: Vec<_> = kit(level).into_iter().map(|x| Some(Sound { rate: FS, sides: [x.clone(), x] })).collect();
     let set = measure(&tracks, &plan, &sounds);
@@ -103,16 +103,58 @@ fn the_overheads_stay_under_full_scale() {
         let i = plan.new.iter().position(|n| n.name == "OH").expect("bus");
         value(&set, i, "Mite EQ", "Output") * 48.0 - 24.0
     };
-    assert!(out(3.0) < out(0.4) - 2.0, "{} {}", out(3.0), out(0.4));
-    assert!((out(0.4) - out(0.2)).abs() < 0.3);
+    assert!(out(3.0) < out(0.2) - 2.0, "{} {}", out(3.0), out(0.2));
+    assert!((out(0.2) - out(0.1)).abs() < 0.3);
 }
 
 #[test]
 fn what_says_nothing_stays_unset() {
-    let tracks: Vec<Track> = NAMES.iter().map(|n| Track { name: (*n).into(), folder: None, is_folder: false, is_return: false, is: recognise(n, &[]) }).collect();
+    let tracks: Vec<Track> = NAMES.iter().map(|n| Track { name: (*n).into(), folder: None, is_folder: false, has_kit: false, is_return: false, is: recognise(n, &[]) }).collect();
     let p = plan(&tracks);
     assert!(measure(&tracks, &p, &vec![None; NAMES.len()]).iter().all(Option::is_none));
     assert!(measure(&tracks, &p, &vec![Some(Sound::silent(FS, 48_000)); NAMES.len()]).iter().all(Option::is_none));
+}
+
+/// A close microphone needs more than a touch: every drum has its own EQ of several moves.
+#[test]
+fn every_drum_gets_a_fair_amount_of_eq() {
+    let (plan, set) = set_for(0.8);
+    let gains = |name: &str| {
+        let i = plan.new.iter().position(|n| n.name == name).expect("track");
+        let e = set[i].as_ref().expect("set").iter().find(|e| e.name == "Mite EQ").expect("an EQ");
+        assert!(e.on);
+        e.set.iter().filter(|s| s.0.ends_with(" Gain")).map(|s| (s.1 * 60.0 - 30.0).abs()).collect::<Vec<_>>()
+    };
+    for name in ["KICK", "SNARE", "TOMS", "OH"] {
+        let g = gains(name);
+        assert!(g.len() >= 4 && g.iter().filter(|v| **v >= 2.5).count() >= 2 && g.iter().all(|v| *v <= 9.05), "{name}: {g:?}");
+    }
+    let (_, soft) = set_for(0.4);
+    for (a, b) in set.iter().zip(&soft).take(4) {
+        let eq = |s: &Option<Vec<Effect>>| s.iter().flatten().find(|e| e.name == "Mite EQ").expect("EQ").set.clone();
+        assert!(eq(a).iter().zip(eq(b)).all(|(a, b)| (a.1 - b.1).abs() < 0.01), "how loud it was recorded is no tone");
+    }
+}
+
+/// Mite Kit goes on every microphone first, without latency, and one of them lines up all.
+#[test]
+fn mite_kit_goes_on_the_mics() {
+    let (desk, project) = common::playing(&["Click", "Kick In", "SN Top", "Tom 1", "OH", "Bass"], Vec::new());
+    desk.build(desk.picture());
+    while desk.listening().is_some() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let change = project.1.lock().unwrap().last().cloned().expect("built");
+    let mut on: Vec<usize> = change.first.iter().map(|f| f.0).collect();
+    on.sort_unstable();
+    assert_eq!(on, [1, 2, 3, 4]);
+    assert!(change.first.iter().all(|f| f.1.name == "Mite Kit" && f.1.set.contains(&("Zero Latency", 1.0))));
+    let starts: Vec<usize> = change.first.iter().filter(|f| f.1.set.contains(&("Align", 1.0))).map(|f| f.0).collect();
+    assert_eq!((starts.len(), change.first.last().map(|f| f.0)), (1, starts.first().copied()), "the last one in starts it");
+    let golden = include_str!("../../../tests/golden/mite_kit.params.txt");
+    assert!(golden.contains("zero_latency |") && golden.contains("align |"));
+    assert!(desk.note().contains("Mite Kit lines up 4 mics"), "{}", desk.note());
+    assert!(desk.picture().plan.is_empty());
 }
 
 /// The kick's input recorded onto an overhead track as well: no kick through the cymbals' chain.

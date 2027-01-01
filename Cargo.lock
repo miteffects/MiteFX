@@ -1869,6 +1869,7 @@ dependencies = [
  "mite_verb_core",
  "nih_plug",
  "png",
+ "realfft",
  "serde_json",
 ]
 

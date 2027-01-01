@@ -19,6 +19,7 @@ mite-session.workspace = true
 mite-ui.workspace = true
 nih_plug.workspace = true
 serde_json.workspace = true
+realfft = "3.5"
 # The engines its settings are tried on.
 mite_comp_core = { path = "../mite-comp/core" }
 mite_eq_core = { path = "../mite-eq/core" }

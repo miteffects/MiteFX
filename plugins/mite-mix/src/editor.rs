@@ -173,7 +173,13 @@ impl MixView {
                 cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, theme.line, None, &Line::new((l, y), (l + 7.0, y)));
             }
             match *place {
-                Place::Old(i) => fitted(cx, &p.tracks[i].name, x, y, WIDTH - 20.0 - x, theme.text_mid, 500.0),
+                Place::Old(i) => {
+                    let kit = if p.plan.kit.contains(&i) { 64.0 } else { 0.0 };
+                    fitted(cx, &p.tracks[i].name, x, y, WIDTH - 20.0 - x - kit, theme.text_mid, 500.0);
+                    if kit > 0.0 {
+                        cx.text.draw(cx.scene, "+ Mite Kit", WIDTH - 24.0, y - LINE, TextStyle::BODY.weighted(500.0), theme.gain_up, Align::Right);
+                    }
+                }
                 Place::New(i) => {
                     let n = &p.plan.new[i];
                     let dot = RoundedRect::from_rect(Rect::from_center_size((x + 3.0, y), (6.0, 6.0)), 3.0);
@@ -232,7 +238,7 @@ impl View for MixView {
         self.draw_bar(cx, 0, MIDDLE - 9.0);
         self.draw_bar(cx, 1, WIDTH - 9.0);
 
-        let new = self.shown.plan.new.len();
+        let new = self.shown.plan.new.len() + self.shown.plan.kit.len();
         let (note, unsure) = (self.desk.note(), self.unsure());
         let (says, ink) = match () {
             () if !self.desk.has_host() => ("Mite Mix works in REAPER only".to_owned(), theme.warn),

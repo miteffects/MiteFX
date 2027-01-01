@@ -15,6 +15,8 @@ pub struct Track {
     pub is_return: bool,
     /// What it is, once confirmed (`None`: leave it alone).
     pub is: Option<Guess>,
+    /// Mite Kit is on it.
+    pub has_kit: bool,
 }
 
 /// A track that will be there: an old one, or a new one (its place in [`Plan::new`]).
@@ -43,7 +45,7 @@ pub enum Chain {
 impl Chain {
     pub fn effects(self) -> &'static [&'static str] {
         match self {
-            Chain::Drum => &["Mite Shape", "Mite Comp", "Mite Sat"],
+            Chain::Drum => &["Mite Shape", "Mite EQ", "Mite Comp", "Mite Sat"],
             Chain::Drums => &["Mite Comp", "Mite EQ", "Mite Sat"],
             Chain::Overheads => &["Mite Comp", "Mite EQ"],
             Chain::Fat => &["Mite EQ", "Mite Comp"],
@@ -73,9 +75,15 @@ pub struct Send {
 pub struct Plan {
     pub new: Vec<NewTrack>,
     pub sends: Vec<Send>,
+    /// Old tracks that get Mite Kit before anything else: a kit's microphones, to be lined up.
+    pub kit: Vec<usize>,
 }
 
 impl Plan {
+    pub fn is_empty(&self) -> bool {
+        self.new.is_empty() && self.kit.is_empty()
+    }
+
     fn add(&mut self, name: &'static str, chain: Chain, folder: Option<Place>, holds: Vec<usize>) -> Place {
         self.new.push(NewTrack { name, chain, folder, holds });
         Place::New(self.new.len() - 1)
@@ -97,6 +105,11 @@ pub fn plan(tracks: &[Track]) -> Plan {
     let wanted: Vec<_> = buses.iter().map(|&(p, name)| (p, name, old_bus(&|t| part(t) == Some(p)), loose(p))).collect();
     if wanted.iter().all(|(_, _, old, loose)| old.is_none() && loose.is_empty()) {
         return plan;
+    }
+    // (There is nothing to line up with but the overheads.)
+    let mics: Vec<(usize, Part)> = (0..tracks.len()).filter(|&i| !tracks[i].is_folder).filter_map(|i| Some((i, part(&tracks[i])?))).filter(|m| matches!(m.1, Part::Kick | Part::Snare | Part::Tom | Part::Overhead)).collect();
+    if [true, false].iter().all(|o| mics.iter().any(|m| (m.1 == Part::Overhead) == *o)) {
+        plan.kit = mics.iter().map(|m| m.0).filter(|&i| !tracks[i].has_kit).collect();
     }
     let drums = match old_bus(&is_drums) {
         Some(i) => Place::Old(i),
@@ -203,7 +216,7 @@ mod tests {
         names
             .iter()
             .enumerate()
-            .map(|(i, (name, folder))| Track { name: (*name).to_owned(), folder: *folder, is_folder: names.iter().any(|n| n.1 == Some(i)), is_return: name.starts_with('>'), is: recognise(name, &folder.map(|f| names[f].0).into_iter().collect::<Vec<_>>()) })
+            .map(|(i, (name, folder))| Track { name: (*name).to_owned(), folder: *folder, is_folder: names.iter().any(|n| n.1 == Some(i)), is_return: name.starts_with('>'), is: recognise(name, &folder.map(|f| names[f].0).into_iter().collect::<Vec<_>>()), has_kit: false })
             .collect()
     }
 
@@ -220,6 +233,7 @@ mod tests {
         assert_eq!((named(&p, "KICK").folder, named(&p, "OH").folder), (Some(Place::New(0)), None), "the cymbals stay out of what is crushed");
         assert_eq!(named(&p, "DRUMS").holds, [8]);
         assert_eq!(p.sends.len(), 8);
+        assert_eq!(p.kit, [0, 1, 2, 3, 4, 5, 6, 7], "every mic but the hat");
         assert!(p.new.iter().all(|t| !t.holds.contains(&9) && !t.holds.contains(&10)), "what is no drum stays where it is");
     }
 
