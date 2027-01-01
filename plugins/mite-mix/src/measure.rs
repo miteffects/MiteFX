@@ -779,6 +779,41 @@ fn drum(x: &Sound, part: Part) -> Option<Through> {
     Some(t)
 }
 
+/// All of `x` through `chain`: in pieces side by side, each from 3 s before it begins, by when
+/// nothing in the chain remembers what was before.
+fn all_through(chain: &[Played], x: &Sound) -> Sound {
+    const PIECES: usize = 3;
+    // (Whole chunks: each piece is cut up as the whole would be.)
+    let lead = x.ms(3000.0) / CHUNK * CHUNK;
+    let len = (x.len().div_ceil(PIECES) / CHUNK + 1) * CHUNK;
+    let pieces: Vec<Sound> = std::thread::scope(|s| {
+        let work: Vec<_> = (0..PIECES).map(|k| (k * len, (k * len).min(lead))).filter(|(at, _)| *at < x.len()).map(|(at, lead)| s.spawn(move || {
+            let y = chain.iter().fold(x.part(at - lead, lead + len), |x, p| p.play(&x));
+            y.part(lead, len)
+        })).collect();
+        work.into_iter().filter_map(|w| w.join().ok()).collect()
+    });
+    Sound { rate: x.rate, sides: from_fn(|c| pieces.iter().flat_map(|p| p.sides[c].iter().copied()).collect()) }
+}
+
+/// The overheads' chain, what it is measured by, and all of `x` through it.
+fn overheads(x: &Sound) -> Option<(Through, Sound)> {
+    let (mut t, here) = stretch_of(x)?;
+    // (Neither sharper nor longer than it came: that is for the dials.)
+    t.go("Mite Shape", "Auto Gain", vec![("Band 1 Attack", 0.5), ("Band 1 Sustain", 0.5)], Played::Shape(ShapeSettings::default(), 0.0));
+    let tone = tone(Part::Overhead, &Spectrum::of(&t.sound, &here));
+    t.eq(&tone, 0.0);
+    // (The snare is louder up there than the cymbals, and has its own track for its snap.)
+    t.compress(&here, &Squeeze { character: CLEAN, ratio: 3.0, attack_ms: SLOW_MS, release_ms: 120.0, cut_db: 3.0, level_db: 0.0 });
+    t.saturate(&here, IN_CHAIN, 1.0, (0.0, 0.0));
+    // The loudest hit of all that was listened to, not of the stretch alone. (Held at the
+    // very end: before the compressor it would change what that does.)
+    let all = all_through(&t.played, x);
+    let down = round((OH_TOP_DB - all.peak(0, usize::MAX / 2)).min(0.0));
+    t.quieter(down);
+    Some((t, all.louder(down)))
+}
+
 /// What was worked out.
 #[derive(Debug, Clone, Default)]
 pub struct Measured {
@@ -808,10 +843,12 @@ pub fn measure(tracks: &[Track], plan: &Plan, sounds: &[Option<Sound>]) -> Measu
     let part_of = |i: usize| plan.new[i].holds.first().and_then(|&h| tracks[h].is).map_or(Part::Tom, |g| g.part);
     let raw: Vec<Option<Sound>> = plan.new.iter().map(|n| sum(&n.holds)).collect();
 
-    // The drums, each by itself, side by side.
-    let drums: Vec<Option<Through>> = std::thread::scope(|s| {
+    // The drums and the overheads, each by itself, side by side.
+    let over_at = plan.new.iter().position(|n| n.chain == Chain::Overheads);
+    let (drums, over): (Vec<Option<Through>>, _) = std::thread::scope(|s| {
+        let over = over_at.and_then(|i| raw[i].as_ref()).map(|x| s.spawn(move || overheads(x)));
         let work: Vec<_> = plan.new.iter().zip(&raw).enumerate().map(|(i, (n, x))| (n.chain == Chain::Drum).then(|| s.spawn(move || drum(x.as_ref()?, part_of(i))))).collect();
-        work.into_iter().map(|w| w.and_then(|w| w.join().ok().flatten())).collect()
+        (work.into_iter().map(|w| w.and_then(|w| w.join().ok().flatten())).collect(), over.and_then(|o| o.join().ok().flatten()))
     });
     let mut out: Vec<Option<Vec<Effect>>> = drums.iter().map(|d| d.as_ref().map(|t| t.effects.clone())).collect();
 
@@ -821,24 +858,10 @@ pub fn measure(tracks: &[Track], plan: &Plan, sounds: &[Option<Sound>]) -> Measu
     let buses: Vec<usize> = (0..plan.new.len()).filter(|&i| plan.new[i].chain == Chain::Drum).collect();
     let known = !buses.is_empty() && buses.iter().all(|&i| raw[i].is_some()) && plan.sends.iter().all(|s| matches!(s.from, Place::New(_)));
     let mut done: Vec<(usize, Through)> = Vec::new();
-    if let Some(overheads) = (0..plan.new.len()).find(|&i| plan.new[i].chain == Chain::Overheads) {
-        out[overheads] = raw[overheads].as_ref().and_then(|x| {
-            let (mut t, here) = stretch_of(x)?;
-            // (Neither sharper nor longer than it came: that is for the dials.)
-            t.go("Mite Shape", "Auto Gain", vec![("Band 1 Attack", 0.5), ("Band 1 Sustain", 0.5)], Played::Shape(ShapeSettings::default(), 0.0));
-            let tone = tone(Part::Overhead, &Spectrum::of(&t.sound, &here));
-            t.eq(&tone, 0.0);
-            // (The snare is louder up there than the cymbals, and has its own track for its snap.)
-            t.compress(&here, &Squeeze { character: CLEAN, ratio: 3.0, attack_ms: SLOW_MS, release_ms: 120.0, cut_db: 3.0, level_db: 0.0 });
-            t.saturate(&here, IN_CHAIN, 1.0, (0.0, 0.0));
-            // The loudest hit of all that was listened to, not of the stretch alone. (Held at the
-            // very end: before the compressor it would change what that does.)
-            let top = t.played.iter().fold(x.clone(), |x, p| p.play(&x)).peak(0, usize::MAX / 2);
-            t.quieter(round((OH_TOP_DB - top).min(0.0)));
-            let effects = t.effects.clone();
-            done.push((overheads, t));
-            Some(effects)
-        });
+    let mut over_all = None;
+    if let (Some(i), Some((t, all))) = (over_at, over) {
+        out[i] = Some(t.effects);
+        over_all = Some(all);
     }
     if !known {
         return Measured { effects: out, down_db: 0.0, mono };
@@ -912,7 +935,7 @@ pub fn measure(tracks: &[Track], plan: &Plan, sounds: &[Option<Sound>]) -> Measu
     }
     // All of it from end to end, for its loudest hit. (The reverbs are far under it.)
     let buses: Vec<(usize, Sound)> = std::thread::scope(|s| {
-        let work: Vec<_> = buses.iter().map(|&i| { let (x, t) = (&raw[i], &drums[i]); s.spawn(move || Some((i, t.iter().flat_map(|t| &t.played).fold(x.clone()?, |x, p| p.play(&x))))) }).collect();
+        let work: Vec<_> = buses.iter().map(|&i| { let (x, t) = (&raw[i], &drums[i]); s.spawn(move || Some((i, all_through(t.as_ref().map_or(&[], |t| &t.played), x.as_ref()?)))) }).collect();
         work.into_iter().filter_map(|w| w.join().ok().flatten()).collect()
     });
     let top = std::thread::scope(|s| {
@@ -924,10 +947,11 @@ pub fn measure(tracks: &[Track], plan: &Plan, sounds: &[Option<Sound>]) -> Measu
                 Chain::Fat => plan.sends.iter().filter(|s| s.to == Place::New(*i)).for_each(|s| if let Some(b) = buses.iter().find(|b| Place::New(b.0) == s.from) { x.add(&b.1, mite_dsp::db_to_gain(s.db as f32)) }),
                 _ => raw[*i].iter().for_each(|y| x.add(y, 1.0)),
             }
-            t.played.iter().fold(x, |x, p| p.play(&x))
+            all_through(&t.played, &x)
         })).collect();
         let mut all = Sound::silent(first.rate, longest);
         work.into_iter().filter_map(|w| w.join().ok()).for_each(|x| all.add(&x, 1.0));
+        over_all.iter().for_each(|x| all.add(x, 1.0));
         all.peak(0, longest)
     });
     Measured { effects: out, mono, down_db: round((KIT_TOP_DB - top).clamp(-18.0, 0.0)) }
