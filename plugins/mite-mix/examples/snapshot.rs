@@ -2,7 +2,7 @@
 //!
 //!     cargo run -p mite_mix --example snapshot -- out.png [scale] [dark|light|hc|cb]
 //!
-//! `MITE_MIX_SNAP=built` shows it after Build, `MITE_MIX_SNAP=menu` with a part being chosen.
+//! `MITE_MIX_SNAP=built` shows it after Build, `=tree` its tracks then, `=menu` a part being chosen.
 
 #[path = "../tests/common/mod.rs"]
 mod common;
@@ -22,14 +22,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => ThemeKind::Dark,
     };
     let host = MemoryParamHost::new();
-    let mut view = MixView::new(common::desk(&common::BARE).0);
+    let desk = common::playing(&common::BARE, common::kit()).0;
+    let mut view = MixView::new(desk.clone());
     let press = match std::env::var("MITE_MIX_SNAP").as_deref() {
-        Ok("built") => Some(MixView::build_point()),
+        Ok("built" | "tree") => Some(MixView::build_point()),
         Ok("menu") => Some(view.part_point(5)),
         _ => None,
     };
     if let Some(pos) = press {
         view.event(&UiEvent::PointerDown { pos, button: MouseButton::Left, mods: Modifiers::default() }, &host);
+    }
+    if std::env::var("MITE_MIX_SNAP").is_ok_and(|s| s != "menu") {
+        while desk.listening().is_some() {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        // (The undo step closes, and the macros say where they are.)
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        desk.look();
+        view.tick(&host);
+        let drag = |view: &mut MixView, at: mite_ui::kurbo::Point, by: f64| {
+            view.event(&UiEvent::PointerDown { pos: at, button: MouseButton::Left, mods: Modifiers::default() }, &host);
+            view.event(&UiEvent::PointerMove { pos: at - (0.0, by), mods: Modifiers::default() }, &host);
+            view.event(&UiEvent::PointerUp { pos: at - (0.0, by), button: MouseButton::Left, mods: Modifiers::default() }, &host);
+        };
+        drag(&mut view, MixView::dial_point(1), 40.0);
+        drag(&mut view, MixView::dial_point(4), -30.0);
+        if std::env::var("MITE_MIX_SNAP").as_deref() == Ok("tree") {
+            view.event(&UiEvent::PointerDown { pos: MixView::back_point(), button: MouseButton::Left, mods: Modifiers::default() }, &host);
+        }
     }
     view.tick(&host);
     let image = render_view(&mut view, &host, &Theme::load(theme, ACCENT), scale)?;

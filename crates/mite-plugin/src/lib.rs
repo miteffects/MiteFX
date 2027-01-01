@@ -21,4 +21,4 @@ pub mod testing;
 
 pub use version::version_label;
 pub use editor::{create_editor, create_editor_with, SharedParamHost};
-pub use params::{bool_param, choice_param, float_param, float_param_named, log_position};
+pub use params::{bool_param, choice_param, float_param, float_param_named, log_position, log_value};

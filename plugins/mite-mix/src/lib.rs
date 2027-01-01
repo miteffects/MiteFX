@@ -6,11 +6,13 @@ use std::ffi::c_void;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
+use mite_plugin::main_loop;
 use mite_plugin::reaper::TrackItems;
 use nih_plug::prelude::*;
 
 pub mod desk;
 pub mod editor;
+pub mod macros;
 pub mod measure;
 pub mod params;
 
@@ -44,7 +46,7 @@ impl Plugin for MiteMix {
     }
 
     fn filter_state(state: &mut PluginState) {
-        mite_plugin::state::migrate(state, params::STATE_VERSION, &[]);
+        mite_plugin::state::migrate(state, params::STATE_VERSION, &[|_| {}]);
         mite_plugin::state::keep_in_range("Mite Mix", state);
     }
 
@@ -66,7 +68,10 @@ impl Plugin for MiteMix {
 fn meet(context: *const c_void, items: Option<TrackItems>, main: MainThread<MiteMix>) {
     if let (Some(items), false) = (items, context.is_null()) {
         // SAFETY: `Arc::as_ptr` of the desk the live instance keeps.
-        unsafe { &*context.cast::<Desk>() }.set_host(Some((Arc::new(items), main)));
+        let desk = unsafe { &*context.cast::<Desk>() };
+        // (A window closed while it builds must not leave the undo step open.)
+        items.join_main_loop(context as usize);
+        desk.set_host(Some((Arc::new(items), Arc::new(move |job| if let Err(job) = main_loop::post(job) { main(job) }))));
     }
 }
 
@@ -74,6 +79,7 @@ fn part(context: *const c_void) {
     if !context.is_null() {
         // SAFETY: as in `meet`.
         unsafe { &*context.cast::<Desk>() }.set_host(None);
+        main_loop::leave(context as usize);
     }
 }
 

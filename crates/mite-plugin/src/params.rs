@@ -52,6 +52,11 @@ pub fn log_position(min: f32, max: f32, v: f32) -> f64 {
     f64::from(((v - min) / (max - min)).powf(skew(min, max)))
 }
 
+/// The other way: what a log parameter is where the host has it at `at`.
+pub fn log_value(min: f32, max: f32, at: f64) -> f32 {
+    min + (max - min) * (at as f32).clamp(0.0, 1.0).powf(1.0 / skew(min, max))
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -60,5 +65,6 @@ mod tests {
         use nih_plug::prelude::Param;
         let p = super::float_param(&RATIO);
         assert!((f64::from(p.preview_normalized(8.0)) - super::log_position(1.0, 100.0, 8.0)).abs() < 1e-5);
+        assert!((super::log_value(1.0, 100.0, super::log_position(1.0, 100.0, 8.0)) - 8.0).abs() < 1e-3);
     }
 }

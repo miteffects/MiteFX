@@ -1,19 +1,22 @@
 //! Mite Mix's window: on the left the project's tracks and what each is taken for, on the right the
-//! project as Build would leave it, what is new lit.
+//! project as Build would leave it, what is new lit, or the macros of a drum that is built.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use mite_session::{Part, Place};
-use mite_ui::kurbo::{Affine, Line, Point, Rect, RoundedRect, Stroke};
-use mite_ui::paint::{glow_fill, raised};
+use mite_dsp::eq::analog_response_db;
+use mite_ui::kurbo::{Affine, BezPath, Circle, Line, Point, Rect, RoundedRect, Stroke};
+use mite_ui::paint::{glow_fill, glow_stroke, raised};
 use mite_ui::peniko::{Color, Fill};
 use mite_ui::widgets::brand::{draw_mark, draw_title};
 use mite_ui::widgets::dropdown::{Dropdown, DropdownEvent};
+use mite_ui::widgets::knob::{Knob, KnobKind};
 use mite_ui::widgets::Help;
 use mite_ui::{Align, DrawCx, Key, MouseButton, ParamHost, TextStyle, UiEvent, View};
 
 use crate::desk::{Desk, Picture};
+use crate::macros::{Board, BAND, COUNT, SAYS, SNARE};
 
 pub const ACCENT: &str = "utility";
 pub const WIDTH: f64 = 860.0;
@@ -26,6 +29,15 @@ const TOP: f64 = HEADER + 34.0;
 const BOTTOM: f64 = HEIGHT - HELP - FOOT;
 const MIDDLE: f64 = 400.0;
 const BUILD: Rect = Rect::new(WIDTH - 156.0, BOTTOM + 11.0, WIDTH - 20.0, BOTTOM + 45.0);
+const REBUILD: Rect = Rect::new(BUILD.x0 - 148.0, BUILD.y0, BUILD.x0 - 12.0, BUILD.y1);
+/// A drum's page: the way back, its EQ and its dials.
+const BACK: Rect = Rect::new(MIDDLE + 12.0, HEADER + 6.0, MIDDLE + 110.0, HEADER + 30.0);
+const CURVE: Rect = Rect::new(MIDDLE + 24.0, TOP + 2.0, WIDTH - 24.0, TOP + 162.0);
+const DIAL: f64 = 66.0;
+/// The curve's range: ±this, dB, and 20 Hz…20 kHz.
+const RANGE_DB: f64 = 18.0;
+const LOW_HZ: f64 = 20.0;
+const DECADES: f64 = 3.0;
 /// Text is placed by the top of its line: this far above the middle of its row.
 const LINE: f64 = 7.5;
 /// How often the project is asked whether it has changed.
@@ -40,6 +52,50 @@ enum Over {
     Track,
     After(usize),
     Build,
+    Rebuild,
+    /// A track that has macros, on either side.
+    Open,
+    Back,
+    Dial(usize),
+    /// A macro's band on the curve.
+    Node(usize),
+}
+
+/// The macros as the dials see them: a parameter each, in dB from what was built.
+struct Macros<'a>(&'a Arc<Desk>);
+
+impl Macros<'_> {
+    fn of(id: &str) -> usize {
+        SNARE.iter().position(|s| s.id == id).unwrap_or(0)
+    }
+}
+
+impl ParamHost for Macros<'_> {
+    fn normalized(&self, id: &str) -> f32 {
+        let i = Self::of(id);
+        let s = SNARE[i];
+        s.normalize(self.0.stands(i).unwrap_or(0.0).clamp(s.min, s.max))
+    }
+    fn plain(&self, id: &str, normalized: f32) -> f32 {
+        // (The middle is exactly what was built.)
+        let v = SNARE[Self::of(id)].denormalize(normalized);
+        if v.abs() < 1e-3 { 0.0 } else { v }
+    }
+    fn normalize(&self, id: &str, plain: f32) -> f32 {
+        SNARE[Self::of(id)].normalize(plain)
+    }
+    fn default_normalized(&self, _: &str) -> f32 {
+        0.5
+    }
+    fn begin_gesture(&self, id: &str) {
+        self.0.take(Self::of(id), self.plain(id, self.normalized(id)));
+    }
+    fn set_normalized(&self, id: &str, normalized: f32) {
+        self.0.turn(Self::of(id), self.plain(id, normalized));
+    }
+    fn end_gesture(&self, id: &str) {
+        self.0.let_go(Self::of(id));
+    }
 }
 
 pub struct MixView {
@@ -54,6 +110,39 @@ pub struct MixView {
     first: [usize; 2],
     over: Option<Over>,
     menu: Option<(usize, Dropdown)>,
+    board: Option<Arc<Board>>,
+    /// Whether the macros are open; `None`: as soon as there is nothing to build.
+    open: Option<bool>,
+    dials: [Knob; COUNT],
+    /// The band in the hand: its macro, where the hand was, and where the macro is.
+    node: Option<(usize, f64, f32)>,
+    /// It was Rebuild that was pressed last.
+    rebuilds: bool,
+}
+
+impl Drop for MixView {
+    fn drop(&mut self) {
+        self.desk.window_gone();
+    }
+}
+
+fn dial(i: usize) -> Knob {
+    let at = Point::new(MIDDLE + 92.0 + 138.0 * (i % 3) as f64, CURVE.y1 + 62.0 + 110.0 * (i / 3) as f64);
+    let mut k = Knob::new(SNARE[i], SNARE[i].name, KnobKind::Bipolar, at, DIAL);
+    k.label = ["BODY", "CRACK", "WIRES", "RING", "SMASH", "ROOM"][i];
+    k
+}
+
+fn hz_at(x: f64) -> f64 {
+    LOW_HZ * 10f64.powf(DECADES * (x - CURVE.x0) / CURVE.width())
+}
+
+fn x_of(hz: f64) -> f64 {
+    CURVE.x0 + CURVE.width() * (hz / LOW_HZ).log10() / DECADES
+}
+
+fn y_of(db: f64) -> f64 {
+    (CURVE.center().y - db / RANGE_DB * CURVE.height() / 2.0).clamp(CURVE.y0 + 2.0, CURVE.y1 - 2.0)
 }
 
 /// Lines that fit.
@@ -63,7 +152,7 @@ fn room() -> usize {
 
 impl MixView {
     pub fn new(desk: Arc<Desk>) -> Self {
-        Self { taken: desk.changes(), shown: desk.picture(), desk, drawn: None, looked: None, first: [0; 2], over: None, menu: None }
+        Self { taken: desk.changes(), shown: desk.picture(), desk, drawn: None, looked: None, first: [0; 2], over: None, menu: None, board: None, open: None, dials: std::array::from_fn(dial), node: None, rebuilds: false }
     }
 
     /// A track is a source when it holds no others and is fed by none: those have a part.
@@ -85,6 +174,36 @@ impl MixView {
         BUILD.center()
     }
 
+    pub fn rebuild_point() -> Point {
+        REBUILD.center()
+    }
+
+    /// Where macro `i`'s dial is.
+    pub fn dial_point(i: usize) -> Point {
+        dial(i).center
+    }
+
+    /// Where the way back from the macros is.
+    pub fn back_point() -> Point {
+        BACK.center()
+    }
+
+    /// Where macro `i`'s band is on the curve.
+    pub fn node_point(&self, i: usize) -> Option<Point> {
+        let b = self.board.as_ref().filter(|b| b.stands[i].is_some())?.bands.get(BAND[i]?)?;
+        Some(Point::new(x_of(b.freq), y_of(b.gain_db)))
+    }
+
+    /// Whether the macros are what the right side shows.
+    pub fn shows_macros(&self) -> bool {
+        self.board.is_some() && self.open.unwrap_or(self.shown.plan.is_empty())
+    }
+
+    /// Whether track `i` of the list has macros.
+    fn has_macros(&self, i: usize) -> bool {
+        self.board.as_ref().is_some_and(|b| b.track == i)
+    }
+
     fn lines(&self, side: usize) -> usize {
         [self.shown.tracks.len(), self.shown.order.len()][side]
     }
@@ -98,6 +217,16 @@ impl MixView {
         if BUILD.contains(p) {
             return Some(Over::Build);
         }
+        if REBUILD.contains(p) && self.desk.can_rebuild() {
+            return Some(Over::Rebuild);
+        }
+        if p.x > MIDDLE && self.shows_macros() {
+            if BACK.contains(p) {
+                return Some(Over::Back);
+            }
+            let near = (0..COUNT).filter_map(|i| Some((i, self.node_point(i)?.distance(p)))).filter(|n| n.1 < 11.0).min_by(|a, b| a.1.total_cmp(&b.1));
+            return near.map(|n| Over::Node(n.0)).or_else(|| (0..COUNT).find(|&i| self.dials[i].bounds().contains(p)).map(Over::Dial));
+        }
         if !(TOP..BOTTOM).contains(&p.y) || !(0.0..WIDTH).contains(&p.x) {
             return None;
         }
@@ -109,7 +238,9 @@ impl MixView {
         }
         Some(match side {
             0 if self.source(i) && self.part_rect(i).contains(p) => Over::Part(i),
+            0 if self.has_macros(i) => Over::Open,
             0 => Over::Track,
+            _ if matches!(self.shown.order[i].0, Place::Old(t) if self.has_macros(t)) => Over::Open,
             _ => Over::After(i),
         })
     }
@@ -127,6 +258,12 @@ impl MixView {
                 Some((Place::New(n), _)) => self.shown.plan.new[*n].chain.effects().join("  ›  "),
                 _ => "Yours, with everything on it".into(),
             },
+            Some(Over::Open) => "Its macros".into(),
+            Some(Over::Back) => "All tracks".into(),
+            Some(Over::Dial(i) | Over::Node(i)) if self.board.as_ref().is_none_or(|b| b.stands[i].is_none()) => format!("{}: {} — not on these tracks yet, Rebuild puts it there", SNARE[i].name, SAYS[i]),
+            Some(Over::Dial(i) | Over::Node(i)) => format!("{}: {} — double click: as built", SNARE[i].name, SAYS[i]),
+            Some(Over::Rebuild) if self.desk.listening().is_none() => "Listens again and sets Mite Mix's own effects anew — faders, sends and your effects stay, undo brings the old ones back".into(),
+            Some(Over::Rebuild) => "Listening to your tracks — click to stop, nothing has changed yet".into(),
             Some(Over::Build) if self.desk.listening().is_some() => "Listening to your tracks — click to stop, nothing has changed yet".into(),
             Some(Over::Build) => "Listens, then adds what is lit, in one undo step — nothing of yours is changed".into(),
             None => "Mite Mix — sets up the mix, never touches the sound".into(),
@@ -141,6 +278,9 @@ impl MixView {
             let x = 20.0 + 14.0 * depth.min(6) as f64;
             let source = self.source(i);
             fitted(cx, &t.name, x, y, self.part_rect(i).x0 - x - 10.0, if source { theme.text_hi } else { theme.text_mid }, if t.is_folder { 700.0 } else { 500.0 });
+            if self.has_macros(i) {
+                self.draw_more(cx, MIDDLE - 28.0, y);
+            }
             if !source {
                 continue;
             }
@@ -174,6 +314,9 @@ impl MixView {
             }
             match *place {
                 Place::Old(i) => {
+                    if self.has_macros(i) {
+                        self.draw_more(cx, WIDTH - 30.0, y);
+                    }
                     let kit = if p.plan.kit.contains(&i) { 64.0 } else { 0.0 };
                     fitted(cx, &p.tracks[i].name, x, y, WIDTH - 20.0 - x - kit, theme.text_mid, 500.0);
                     if kit > 0.0 {
@@ -192,6 +335,121 @@ impl MixView {
                 }
             }
         }
+    }
+
+    /// Marks a track whose macros can be opened.
+    fn draw_more(&self, cx: &mut DrawCx<'_>, x: f64, y: f64) {
+        let mut p = BezPath::new();
+        p.move_to((x - 2.5, y - 4.0));
+        p.line_to((x + 2.0, y));
+        p.line_to((x - 2.5, y + 4.0));
+        let ink = if self.over == Some(Over::Open) || self.shows_macros() { cx.theme.text_hi } else { cx.theme.gain_up };
+        cx.scene.stroke(&Stroke::new(1.8).with_caps(mite_ui::kurbo::Cap::Round).with_join(mite_ui::kurbo::Join::Round), Affine::IDENTITY, ink, None, &p);
+    }
+
+    fn draw_macros(&self, cx: &mut DrawCx<'_>, board: &Board) {
+        let theme = cx.theme;
+        let mut back = BezPath::new();
+        let y = HEADER + 19.0;
+        back.move_to((MIDDLE + 29.0, y - 4.0));
+        back.line_to((MIDDLE + 24.5, y));
+        back.line_to((MIDDLE + 29.0, y + 4.0));
+        let ink = if self.over == Some(Over::Back) { theme.text_hi } else { theme.text_mid };
+        cx.scene.stroke(&Stroke::new(1.8).with_caps(mite_ui::kurbo::Cap::Round).with_join(mite_ui::kurbo::Join::Round), Affine::IDENTITY, ink, None, &back);
+        cx.text.draw(cx.scene, "SNARE", MIDDLE + 38.0, HEADER + 12.0, TextStyle::LABEL, ink, Align::Left);
+
+        let frame = RoundedRect::from_rect(CURVE, 8.0);
+        cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.window, None, &frame);
+        for hz in [100.0, 1000.0, 10_000.0] {
+            let x = x_of(hz);
+            cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, theme.line, None, &Line::new((x, CURVE.y0), (x, CURVE.y1)));
+            cx.text.draw(cx.scene, if hz < 1000.0 { "100" } else if hz < 10_000.0 { "1k" } else { "10k" }, x + 4.0, CURVE.y1 - 15.0, TextStyle::LABEL, theme.text_lo, Align::Left);
+        }
+        cx.scene.stroke(&Stroke::new(1.0), Affine::IDENTITY, theme.line, None, &Line::new((CURVE.x0, CURVE.center().y), (CURVE.x1, CURVE.center().y)));
+        let steps = CURVE.width() as usize / 2;
+        let (mut curve, mut under) = (BezPath::new(), BezPath::new());
+        under.move_to((CURVE.x0, CURVE.center().y));
+        for k in 0..=steps {
+            let x = CURVE.x0 + CURVE.width() * k as f64 / steps as f64;
+            let db: f64 = board.bands.iter().filter(|b| b.enabled).map(|b| analog_response_db(b, hz_at(x))).sum();
+            let p = (x, y_of(db));
+            under.line_to(p);
+            // (Where it leaves the picture the line ends.)
+            if db.abs() < RANGE_DB - 0.3 {
+                if curve.is_empty() { curve.move_to(p) } else { curve.line_to(p) }
+            }
+        }
+        under.line_to((CURVE.x1, CURVE.center().y));
+        under.close_path();
+        cx.scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &frame);
+        cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.accent.multiply_alpha(0.14), None, &under);
+        cx.scene.pop_layer();
+        glow_stroke(cx, &curve, 2.0, theme.accent, theme.accent, 2.5);
+
+        let lit = |i: usize| matches!(self.over, Some(Over::Dial(k) | Over::Node(k)) if k == i) || self.node.is_some_and(|n| n.0 == i) || self.dials[i].is_dragging();
+        for i in 0..COUNT {
+            if let Some(p) = self.node_point(i) {
+                let (r, ink) = if lit(i) { (6.5, theme.text_hi) } else { (4.5, theme.accent) };
+                cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.window, None, &Circle::new(p, r + 2.0));
+                cx.scene.fill(Fill::NonZero, Affine::IDENTITY, ink, None, &Circle::new(p, r));
+            }
+        }
+        let macros = Macros(&self.desk);
+        for (i, k) in self.dials.iter().enumerate() {
+            let there = board.stands[i].is_some();
+            if !there {
+                cx.scene.push_layer(Fill::NonZero, mite_ui::peniko::BlendMode::default(), 0.3, Affine::IDENTITY, &k.bounds().inflate(12.0, 12.0));
+            }
+            k.draw(&mut DrawCx { scene: cx.scene, theme: cx.theme, text: cx.text, host: &macros, size: cx.size, fx: cx.fx });
+            if !there {
+                cx.scene.pop_layer();
+            }
+        }
+    }
+
+    /// A hand on the curve or on a dial.
+    fn macro_event(&mut self, event: &UiEvent) -> bool {
+        let desk = self.desk.clone();
+        let host = Macros(&desk);
+        match (*event, self.node) {
+            (UiEvent::PointerMove { pos, mods }, Some((i, y, v))) => {
+                let per_px = 2.0 * RANGE_DB / CURVE.height() * if mods.fine() { 0.1 } else { 1.0 };
+                let to = (v + ((y - pos.y) * per_px) as f32).clamp(SNARE[i].min, SNARE[i].max);
+                self.node = Some((i, pos.y, to));
+                host.set_normalized(SNARE[i].id, SNARE[i].normalize(to));
+                return true;
+            }
+            (UiEvent::PointerUp { button: MouseButton::Left, .. }, Some((i, ..))) => {
+                self.node = None;
+                host.end_gesture(SNARE[i].id);
+                return true;
+            }
+            (UiEvent::PointerDown { pos, button: MouseButton::Left, .. }, None) => {
+                if let Some(Over::Node(i)) = self.at(pos) {
+                    host.begin_gesture(SNARE[i].id);
+                    self.node = Some((i, pos.y, host.plain(SNARE[i].id, host.normalized(SNARE[i].id))));
+                    return true;
+                }
+            }
+            (UiEvent::DoubleClick { pos, .. }, _) => {
+                if let Some(Over::Node(i)) = self.at(pos) {
+                    self.node = None;
+                    host.begin_gesture(SNARE[i].id);
+                    host.set_normalized(SNARE[i].id, 0.5);
+                    host.end_gesture(SNARE[i].id);
+                    return true;
+                }
+            }
+            (_, Some(_)) => return false,
+            _ => {}
+        }
+        let Some(board) = self.board.clone() else { return false };
+        // (All of them hear of it, so that one left by the pointer goes dark.)
+        (0..COUNT).filter(|&i| board.stands[i].is_some()).fold(false, |any, i| self.dials[i].event(event, &host) | any)
+    }
+
+    fn holds(&self) -> bool {
+        self.node.is_some() || self.dials.iter().any(|k| k.is_dragging() || k.is_typing())
     }
 
     fn draw_bar(&self, cx: &mut DrawCx<'_>, side: usize, x: f64) {
@@ -230,13 +488,17 @@ impl View for MixView {
         line(cx, (0.0, HEADER - 0.5), (WIDTH, HEADER - 0.5));
         line(cx, (0.0, BOTTOM - 0.5), (WIDTH, BOTTOM - 0.5));
         line(cx, (MIDDLE, HEADER), (MIDDLE, BOTTOM));
-        for (x, title) in [(20.0, "TRACKS"), (MIDDLE + 24.0, "AFTER BUILD")] {
-            cx.text.draw(cx.scene, title, x, HEADER + 12.0, TextStyle::LABEL, theme.text_lo, Align::Left);
-        }
+        cx.text.draw(cx.scene, "TRACKS", 20.0, HEADER + 12.0, TextStyle::LABEL, theme.text_lo, Align::Left);
         self.draw_tracks(cx);
-        self.draw_after(cx);
+        match self.board.clone().filter(|_| self.shows_macros()) {
+            Some(board) => self.draw_macros(cx, &board),
+            None => {
+                cx.text.draw(cx.scene, "AFTER BUILD", MIDDLE + 24.0, HEADER + 12.0, TextStyle::LABEL, theme.text_lo, Align::Left);
+                self.draw_after(cx);
+                self.draw_bar(cx, 1, WIDTH - 9.0);
+            }
+        }
         self.draw_bar(cx, 0, MIDDLE - 9.0);
-        self.draw_bar(cx, 1, WIDTH - 9.0);
 
         let new = self.shown.plan.new.len() + self.shown.plan.kit.len();
         let (note, unsure) = (self.desk.note(), self.unsure());
@@ -247,20 +509,27 @@ impl View for MixView {
             () if new == 0 => ("Nothing to add".to_owned(), theme.text_mid),
             () => (String::new(), theme.text_mid),
         };
-        fitted(cx, &says, 20.0, BUILD.center().y, BUILD.x0 - 40.0, ink, 600.0);
-        let hot = self.over == Some(Over::Build) && new > 0;
+        let again = self.desk.can_rebuild();
+        fitted(cx, &says, 20.0, BUILD.center().y, if again { REBUILD.x0 } else { BUILD.x0 } - 40.0, ink, 600.0);
         let listening = self.desk.listening();
-        raised(cx.scene, RoundedRect::from_rect(BUILD, 8.0), theme.panel_control, if new > 0 { theme.gain_up } else { theme.panel_control_border }, theme.shadows);
-        if let Some(done) = listening {
-            let filled = Rect { x1: BUILD.x0 + BUILD.width() * f64::from(done), ..BUILD };
-            cx.scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &RoundedRect::from_rect(BUILD.inset(-1.0), 7.0));
-            cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.gain_up.multiply_alpha(0.3), None, &filled);
-            cx.scene.pop_layer();
+        let mut button = |r: Rect, name: &str, can: bool, over: Over| {
+            raised(cx.scene, RoundedRect::from_rect(r, 8.0), theme.panel_control, if can { theme.gain_up } else { theme.panel_control_border }, theme.shadows);
+            let listens = listening.filter(|_| self.rebuilds == (over == Over::Rebuild));
+            if let Some(done) = listens {
+                let filled = Rect { x1: r.x0 + r.width() * f64::from(done), ..r };
+                cx.scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &RoundedRect::from_rect(r.inset(-1.0), 7.0));
+                cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.gain_up.multiply_alpha(0.3), None, &filled);
+                cx.scene.pop_layer();
+            }
+            if can && self.over == Some(over) {
+                cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.gain_up.multiply_alpha(0.16), None, &RoundedRect::from_rect(r, 8.0));
+            }
+            cx.text.draw(cx.scene, if listens.is_some() { "Listening" } else { name }, r.center().x, r.center().y - 8.5, TextStyle::BODY.sized(13.5).weighted(700.0), if can { theme.text_hi } else { theme.text_disabled }, Align::Center);
+        };
+        button(BUILD, "Build", new > 0, Over::Build);
+        if again {
+            button(REBUILD, "Rebuild", true, Over::Rebuild);
         }
-        if hot {
-            cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.gain_up.multiply_alpha(0.16), None, &RoundedRect::from_rect(BUILD, 8.0));
-        }
-        cx.text.draw(cx.scene, if listening.is_some() { "Listening" } else { "Build" }, BUILD.center().x, BUILD.center().y - 8.5, TextStyle::BODY.sized(13.5).weighted(700.0), if new > 0 { theme.text_hi } else { theme.text_disabled }, Align::Center);
 
         Help::default().text(self.help()).draw(cx, Rect::new(0.0, HEIGHT - HELP, WIDTH, HEIGHT));
         if let Some((_, menu)) = &self.menu {
@@ -286,7 +555,14 @@ impl View for MixView {
             }
             return true;
         }
+        if self.shows_macros() && self.macro_event(event) {
+            if let (UiEvent::PointerMove { pos, .. }, false) = (event, self.holds()) {
+                self.over = self.at(*pos);
+            }
+            return true;
+        }
         match *event {
+            UiEvent::PointerMove { .. } if self.holds() => false,
             UiEvent::PointerMove { pos, .. } => {
                 let over = self.at(pos);
                 std::mem::replace(&mut self.over, over) != over
@@ -303,12 +579,29 @@ impl View for MixView {
                     self.menu = Some((i, Dropdown::new(self.part_rect(i), &PARTS, now, (HEADER, HEIGHT - HELP)).without_icons()));
                     true
                 }
+                Some(Over::Open) => {
+                    self.open = Some(true);
+                    self.over = None;
+                    true
+                }
+                Some(Over::Back) => {
+                    self.open = Some(false);
+                    self.over = None;
+                    true
+                }
+                Some(Over::Build | Over::Rebuild) if self.desk.listening().is_some() => {
+                    self.desk.stop();
+                    true
+                }
+                Some(Over::Rebuild) => {
+                    self.rebuilds = true;
+                    self.desk.rebuild(self.shown.clone());
+                    true
+                }
                 Some(Over::Build) => {
-                    if self.desk.listening().is_some() {
-                        self.desk.stop();
-                    } else {
-                        self.desk.build(self.shown.clone());
-                    }
+                    self.rebuilds = false;
+                    self.open = None;
+                    self.desk.build(self.shown.clone());
                     true
                 }
                 _ => false,
@@ -324,6 +617,7 @@ impl View for MixView {
         }
         // (The count first: what changes after it is for the next time.)
         self.taken = self.desk.changes();
+        self.board = self.desk.board();
         let now = self.desk.picture();
         if !Arc::ptr_eq(&now, &self.shown) {
             // (A menu of a list that is no more.)

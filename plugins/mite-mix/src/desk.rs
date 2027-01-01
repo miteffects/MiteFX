@@ -4,13 +4,14 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use mite_plugin::log_position;
 use mite_plugin::reaper::TrackItems;
-use mite_plugin::session::{Add, Change, Effect, Open, SessionTrack};
+use mite_plugin::session::{Add, Again, Change, Effect, Handle, Open, SessionTrack};
+use crate::macros::{self, Base, Board, Bus, Levels};
 use crate::measure::{eq_set, measure, verb_set, Measured, Sound, FAT_TONE, LONG, SHORT};
-use mite_session::{arrange, plan, recognise, Chain, Guess, Part, Place, Plan, Track};
+use mite_session::{arrange, built, plan, recognise, Chain, Guess, Part, Place, Plan, Track};
 
 pub type Job = Box<dyn FnOnce() + Send>;
 pub type OnMain = Arc<dyn Fn(Job) + Send + Sync>;
@@ -43,6 +44,11 @@ pub trait Project: Send + Sync {
     /// Whether the new effects have their settings.
     fn arrived(&self, open: &Open) -> bool;
     fn close(&self);
+    /// What each setting is now; `None`: there is no such one.
+    fn read_settings(&self, of: &[Handle]) -> Vec<Option<f64>>;
+    fn write_settings(&self, to: &[(Handle, f64)]);
+    /// What was moved becomes one undo step.
+    fn undo_point(&self, name: &str);
 }
 
 impl Project for TrackItems {
@@ -70,6 +76,15 @@ impl Project for TrackItems {
     fn close(&self) {
         self.close_change();
     }
+    fn read_settings(&self, of: &[Handle]) -> Vec<Option<f64>> {
+        TrackItems::read_settings(self, of)
+    }
+    fn write_settings(&self, to: &[(Handle, f64)]) {
+        TrackItems::write_settings(self, to);
+    }
+    fn undo_point(&self, name: &str) {
+        TrackItems::undo_point(self, name);
+    }
 }
 
 /// What the window draws.
@@ -88,7 +103,28 @@ struct Inner {
     /// What the user said, by track id.
     said: BTreeMap<String, String>,
     note: String,
+    /// What Build set the macros' settings to, by track id.
+    built: BTreeMap<String, Base>,
+    board: Option<Arc<Board>>,
 }
+
+/// A macro in the hand, or just let go: until REAPER has its settings the window shows these.
+struct Turning {
+    which: usize,
+    /// Where the dial was, and where it is.
+    from: f32,
+    to: f32,
+    bus: Option<Bus>,
+    start: Levels,
+    /// Where its settings were sent.
+    held: Vec<(Handle, f64)>,
+    let_go: Option<Instant>,
+}
+
+/// So long after a macro was let go its undo step is made: turns of the wheel are one.
+const REST: Duration = Duration::from_millis(400);
+/// An effect that does not answer by then is not waited for.
+const GIVE_UP: Duration = Duration::from_secs(3);
 
 #[derive(Default)]
 pub struct Desk {
@@ -96,6 +132,9 @@ pub struct Desk {
     inner: Mutex<Inner>,
     /// A build whose undo step is open.
     open: Mutex<Option<Open>>,
+    turning: Mutex<Option<Turning>>,
+    /// A turn is on its way to the main thread.
+    sent: AtomicBool,
     /// A look is on its way to the main thread.
     asked: AtomicBool,
     changes: AtomicU32,
@@ -124,7 +163,7 @@ fn picture(seen: Vec<SessionTrack>, said: &BTreeMap<String, String>) -> Picture 
                 Some(name) => Part::ALL.into_iter().find(|p| p.name() == name).map(|part| Guess { part, mic: guess.and_then(|g| g.mic), sure: true }),
                 None => guess,
             };
-            Track { name: t.name.clone(), folder: t.folder, is_folder: t.is_folder, is_return: t.receives > 0 && t.items == 0 && !t.is_folder, is, has_kit: t.kit }
+            Track { name: t.name.clone(), folder: t.folder, is_folder: t.is_folder, is_return: t.receives > 0 && t.items == 0 && !t.is_folder, is, has_kit: t.kit, effects: t.effects.iter().map(|e| e.0.clone()).collect() }
         })
         .collect();
     let plan = plan(&tracks);
@@ -190,8 +229,61 @@ pub fn change(p: &Picture, measured: &Measured) -> Change {
         seen: p.seen.clone(),
         add: p.plan.new.iter().enumerate().map(|(i, n)| Add { name: n.name.to_owned(), gain: if n.folder.is_none() { 10f64.powf(f64::from(measured.down_db) / 20.0) } else { 1.0 }, effects: measured.effects.get(i).cloned().flatten().unwrap_or_else(|| effects(n.chain)) }).collect(),
         first: kit_on(p),
+        again: Vec::new(),
         order: p.order.iter().map(|(t, depth)| (at(*t), *depth)).collect(),
         sends: p.plan.sends.iter().map(|s| (at(s.from), at(s.to), 10f64.powf(f64::from(s.db) / 20.0))).collect(),
+    }
+}
+
+/// What an earlier build made, as it would be built now, and which track each is.
+fn earlier(p: &Picture) -> Option<(Picture, Vec<usize>)> {
+    let (plan, at) = built(&p.tracks)?;
+    Some((Picture { plan, ..p.clone() }, at))
+}
+
+/// New effects for what an earlier build made, and Mite Kit where it is missing. Nothing moves,
+/// faders and sends stay. (The first builds left every fader at 0 dB: then nobody has set them,
+/// and they come down for the headroom.)
+fn change_again(p: &Picture, old: &Picture, at: &[usize], measured: &Measured) -> Change {
+    let out = |k: usize| old.plan.new[k].folder.is_none();
+    let untouched = (0..at.len()).filter(|&k| out(k)).all(|k| p.seen[at[k]].gain == (1.0, 1.0));
+    let down = 10f64.powf(f64::from(measured.down_db) / 20.0);
+    Change {
+        seen: p.seen.clone(),
+        first: kit_on(p),
+        again: at.iter().zip(&measured.effects).enumerate().filter_map(|(k, (&track, e))| Some(Again { track, effects: e.clone()?, gain: (untouched && out(k)).then_some(down) })).collect(),
+        order: (0..p.tracks.len()).map(|i| (i, std::iter::successors(p.tracks[i].folder, |f| p.tracks[*f].folder).count())).collect(),
+        ..Change::default()
+    }
+}
+
+fn levels(bus: &Bus, project: &dyn Project) -> Levels {
+    let of = bus.handles();
+    let now = project.read_settings(&of);
+    of.into_iter().zip(now).filter_map(|(h, v)| Some((h, v?))).collect()
+}
+
+fn finish(t: &mut Turning, project: &dyn Project) {
+    if t.held.iter().any(|(h, v)| t.start.get(h) != Some(v)) {
+        // (The last place it was turned to may not have been sent.)
+        project.write_settings(&t.held);
+        project.undo_point(&format!("Mite Mix: Snare {}", macros::SNARE[t.which].name));
+    }
+}
+
+/// A change worked out, and what to say of it.
+struct Work {
+    change: Change,
+    shown: Arc<Picture>,
+    /// Tracks nothing could be measured for.
+    unset: Vec<String>,
+    words: String,
+}
+
+impl Work {
+    fn build(shown: Arc<Picture>, measured: &Measured, words: String) -> Self {
+        let unset = shown.plan.new.iter().enumerate().filter(|(i, _)| measured.effects.get(*i).is_none_or(Option::is_none)).map(|(_, n)| n.name.to_owned()).collect();
+        Self { change: change(&shown, measured), shown, unset, words }
     }
 }
 
@@ -202,6 +294,7 @@ impl Desk {
         if let (Some((project, _)), true) = (was, lock(&self.open).take().is_some()) {
             project.close();
         }
+        *lock(&self.turning) = None;
         self.stop();
         self.changed();
     }
@@ -276,6 +369,164 @@ impl Desk {
     }
 
     fn look_now(&self, project: &dyn Project) {
+        self.look_at_tracks(project);
+        self.settle(project, false);
+        self.look_at_macros(project);
+    }
+
+    /// Whether an earlier build is there to be made anew.
+    pub fn can_rebuild(&self) -> bool {
+        built(&self.picture().tracks).is_some()
+    }
+
+    pub fn built(&self) -> BTreeMap<String, Base> {
+        lock(&self.inner).built.clone()
+    }
+
+    pub fn set_built(&self, built: BTreeMap<String, Base>) {
+        lock(&self.inner).built = built;
+    }
+
+    /// The snare's macros, once there is something for them to move.
+    pub fn board(&self) -> Option<Arc<Board>> {
+        lock(&self.inner).board.clone()
+    }
+
+    /// Where macro `i` stands, dB; in the hand it is where the hand is.
+    pub fn stands(&self, i: usize) -> Option<f32> {
+        let there = self.board()?.stands[i]?;
+        Some(lock(&self.turning).as_ref().filter(|t| t.which == i).map_or(there as f32, |t| t.to))
+    }
+
+    /// A hand takes macro `i`, whose dial is at `from`.
+    pub fn take(self: &Arc<Self>, i: usize, from: f32) {
+        let last = {
+            let mut t = lock(&self.turning);
+            match t.as_mut() {
+                // The same one again: one turn, from where it began.
+                Some(t) if t.which == i => {
+                    t.let_go = None;
+                    None
+                }
+                _ => t.replace(Turning { which: i, from, to: from, bus: None, start: Levels::new(), held: Vec::new(), let_go: None }),
+            }
+        };
+        if let Some(mut last) = last {
+            self.on_main(move |_, project| finish(&mut last, project));
+        }
+    }
+
+    pub fn turn(self: &Arc<Self>, i: usize, to: f32) {
+        match lock(&self.turning).as_mut().filter(|t| t.which == i) {
+            Some(t) => t.to = to,
+            None => return,
+        }
+        self.changed();
+        // (What comes before the main thread has looked goes with it.)
+        if !self.sent.swap(true, Ordering::AcqRel) && !self.on_main(|desk, project| {
+            desk.sent.store(false, Ordering::Release);
+            desk.turn_now(project);
+        }) {
+            self.sent.store(false, Ordering::Release);
+        }
+    }
+
+    pub fn let_go(&self, i: usize) {
+        if let Some(t) = lock(&self.turning).as_mut().filter(|t| t.which == i) {
+            t.let_go = Some(Instant::now());
+        }
+    }
+
+    /// The window closes: nobody looks any more, so what was moved is rounded off now.
+    pub fn window_gone(self: &Arc<Self>) {
+        self.on_main(|desk, project| desk.settle(project, true));
+    }
+
+    fn bus(&self) -> Option<Bus> {
+        let p = self.picture();
+        macros::snare(&p.tracks, &p.seen.iter().map(|t| t.id.as_str()).collect::<Vec<_>>())
+    }
+
+    fn turn_now(&self, project: &dyn Project) {
+        {
+            let bus = self.bus();
+            let mut turning = lock(&self.turning);
+            let Some(t) = turning.as_mut() else { return };
+            if t.bus.is_none() {
+                let Some(bus) = bus else { return };
+                t.start = levels(&bus, project);
+                t.bus = Some(bus);
+            }
+            let Some(bus) = &t.bus else { return };
+            // Right on the middle is what was built, also from past the dial's end.
+            let base = lock(&self.inner).built.get(&bus.id).cloned().unwrap_or_default();
+            let by = if t.to == 0.0 { bus.stands(t.which, &t.start, &base).map_or(0.0, |v| -v) } else { f64::from(t.to) - f64::from(t.from) };
+            t.held = bus.moved(t.which, &t.start, by);
+            project.write_settings(&t.held);
+        }
+        self.look_at_macros(project);
+    }
+
+    /// Once the last turn has come to rest and REAPER has it all, it is an undo step.
+    fn settle(&self, project: &dyn Project, now: bool) {
+        let mut turning = lock(&self.turning);
+        let Some(t) = turning.as_mut() else { return };
+        let Some(rests) = t.let_go.map(|l| l.elapsed()).filter(|r| now || *r >= REST) else { return };
+        let of: Vec<Handle> = t.held.iter().map(|h| h.0.clone()).collect();
+        let arrived = project.read_settings(&of).iter().zip(&t.held).all(|(is, (_, v))| is.is_none_or(|is| (is - v).abs() < 1e-3));
+        if now || arrived || rests >= GIVE_UP {
+            if let Some(mut t) = turning.take() {
+                finish(&mut t, project);
+            }
+        }
+    }
+
+    fn look_at_macros(&self, project: &dyn Project) {
+        // (Effects just put in do not say yet what they are set to.)
+        if lock(&self.open).is_some() {
+            return;
+        }
+        let board = self.bus().map(|bus| {
+            let mut now = levels(&bus, project);
+            if let Some(t) = lock(&self.turning).as_ref() {
+                now.extend(t.held.iter().cloned());
+            }
+            let mut inner = lock(&self.inner);
+            let base = inner.built.entry(bus.id.clone()).or_default();
+            bus.learn(&now, base);
+            Board { track: bus.track, stands: std::array::from_fn(|i| bus.stands(i, &now, base)), bands: bus.bands(&now) }
+        });
+        let mut inner = lock(&self.inner);
+        if inner.board.as_deref() != board.as_ref() {
+            inner.board = board.map(Arc::new);
+            drop(inner);
+            self.changed();
+        }
+    }
+
+    /// The middle of the macros is what was just put in.
+    fn remember(&self, project: &dyn Project, before: &Picture, change: &Change) {
+        let Some(bus) = self.bus() else { return };
+        let fresh = before.seen.iter().all(|t| t.id != bus.id);
+        let name = self.picture().seen[bus.track].name.clone();
+        let effects = if fresh { change.add.iter().find(|a| a.name == name).map(|a| &a.effects) } else { change.again.iter().find(|a| before.seen[a.track].id == bus.id).map(|a| &a.effects) };
+        let Some(effects) = effects else { return };
+        // (Sends say at once what they are; an effect only once it plays.)
+        let mut now = levels(&bus, project);
+        for (h, v) in &mut now {
+            if let Handle::Param { effect, name, .. } = h {
+                if let Some(set) = effects.iter().filter(|e| e.name == *effect).flat_map(|e| &e.set).find(|s| s.0 == *name) {
+                    *v = set.1;
+                }
+            }
+        }
+        let mut inner = lock(&self.inner);
+        let base = inner.built.entry(bus.id.clone()).or_default();
+        base.retain(|k, _| !fresh && macros::SNARE.iter().zip(macros::BAND).any(|(s, band)| s.id == k && band.is_none()));
+        bus.learn(&now, base);
+    }
+
+    fn look_at_tracks(&self, project: &dyn Project) {
         let edits = project.edits();
         if edits.is_none() || lock(&self.inner).edits == edits {
             return;
@@ -369,7 +620,20 @@ impl Desk {
     /// Makes `shown` of the project: what the user saw when they pressed, or nothing. First it
     /// listens to it, on a thread of its own.
     pub fn build(self: &Arc<Self>, shown: Arc<Picture>) {
-        if shown.plan.is_empty() || !self.has_host() || self.heard.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        if !shown.plan.is_empty() {
+            self.start(shown, false);
+        }
+    }
+
+    /// Measures what an earlier build made and gives it new effects, by what Mite Mix knows now.
+    pub fn rebuild(self: &Arc<Self>, shown: Arc<Picture>) {
+        if earlier(&shown).is_some() {
+            self.start(shown, true);
+        }
+    }
+
+    fn start(self: &Arc<Self>, shown: Arc<Picture>, again: bool) {
+        if !self.has_host() || self.heard.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_err() {
             return;
         }
         self.stop.store(false, Ordering::Release);
@@ -377,25 +641,39 @@ impl Desk {
         let desk = Arc::downgrade(self);
         let started = mite_core::background::spawn("mite-mix-listen", move || {
             let heard = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if again {
+                    let (old, at) = earlier(&shown)?;
+                    // (What lies in a folder is heard in it, whoever it repeats.)
+                    let (sounds, _) = Self::hear(&desk, &old)?;
+                    desk.upgrade()?.say_heard(92);
+                    let measured = measure(&old.tracks, &old.plan, &sounds);
+                    let change = change_again(&shown, &old, &at, &measured);
+                    let unset = at.iter().zip(&measured.effects).filter(|m| m.1.is_none()).map(|(i, _)| shown.seen[*i].name.clone()).collect();
+                    return Some(Work { change, shown: shown.clone(), unset, words: String::new() });
+                }
                 let (sounds, repeats) = Self::hear(&desk, &shown)?;
                 let (shown, words) = {
                     let desk = desk.upgrade()?;
                     desk.say_heard(92);
                     desk.without(shown.clone(), &repeats)
                 };
-                Some((measure(&shown.tracks, &shown.plan, &sounds), shown, words))
+                let measured = measure(&shown.tracks, &shown.plan, &sounds);
+                Some(Work::build(shown, &measured, words))
             }));
             let Some(desk) = desk.upgrade() else { return };
             desk.on_main(|_, p| p.done_reading());
             let stopped = desk.stop.load(Ordering::Acquire);
-            // (What cannot be measured is built all the same.)
-            let measured = match heard {
-                Ok(Some(m)) => Some(m),
-                Ok(None) if stopped => None,
-                _ => Some((Measured::default(), shown, String::new())),
+            // (What cannot be measured is built all the same. Made anew it is not: it was measured once.)
+            let work = match heard {
+                Ok(Some(w)) => Some(w),
+                _ if stopped || again => None,
+                _ => Some(Work::build(shown, &Measured::default(), String::new())),
             };
+            if work.is_none() && !stopped {
+                lock(&desk.inner).note = "The tracks could not be heard".into();
+            }
             // (The button is a button again once the tracks are there.)
-            if !measured.filter(|_| !stopped).is_some_and(|(m, shown, words)| desk.carry_out(shown, m, words)) {
+            if !work.filter(|_| !stopped).is_some_and(|w| desk.carry_out(w)) {
                 desk.say_heard(0);
             }
         });
@@ -404,21 +682,25 @@ impl Desk {
         }
     }
 
-    fn carry_out(self: &Arc<Self>, shown: Arc<Picture>, measured: Measured, words: String) -> bool {
+    fn carry_out(self: &Arc<Self>, work: Work) -> bool {
         let asked = self.on_main(move |desk, project| {
             desk.heard.store(0, Ordering::Release);
             if lock(&desk.open).is_some() {
                 return;
             }
-            let n = shown.plan.new.len();
-            let note = match project.change(&change(&shown, &measured)) {
+            desk.settle(project, true);
+            let Work { change, shown, unset, words } = work;
+            let (new, again, kit) = (change.add.len(), change.again.len(), change.first.len());
+            let done = project.change(&change);
+            let note = match &done {
                 Ok(open) => {
                     let missing = open.missing.join(", ");
-                    *lock(&desk.open) = Some(open);
-                    let unset: Vec<&str> = shown.plan.new.iter().zip(measured.effects.iter().map(Option::as_ref).chain(std::iter::repeat(None))).filter(|(_, m)| m.is_none()).map(|(n, _)| n.name).collect();
                     let mut says = Vec::new();
-                    if n > 0 {
-                        says.push(format!("{n} tracks added{}", if unset.is_empty() && missing.is_empty() { " and set" } else { "" }));
+                    if new > 0 {
+                        says.push(format!("{new} tracks added{}", if unset.is_empty() && missing.is_empty() { " and set" } else { "" }));
+                    }
+                    if again > 0 {
+                        says.push(format!("{again} tracks set anew"));
                     }
                     if !missing.is_empty() {
                         says.push(format!("not installed: {missing}"));
@@ -428,17 +710,24 @@ impl Desk {
                     if !words.is_empty() {
                         says.push(words);
                     }
-                    if !shown.plan.kit.is_empty() && !missing.contains("Mite Kit") {
-                        says.push(format!("Mite Kit lines up {} mics", shown.plan.kit.len()));
+                    if kit > 0 && !missing.contains("Mite Kit") {
+                        says.push(format!("Mite Kit lines up {kit} mics"));
                     }
                     says.join(" · ")
                 }
-                Err(why) => why.to_owned(),
+                Err(why) => (*why).to_owned(),
             };
-            // (REAPER counts the edit when the undo step closes: looked at now all the same, or that
-            // would pass for the user's.)
-            lock(&desk.inner).edits = None;
-            desk.look_now(project);
+            if let Ok(open) = done {
+                *lock(&desk.open) = Some(open);
+                // (REAPER counts the edit when the undo step closes: looked at now all the same, or
+                // that would pass for the user's.)
+                lock(&desk.inner).edits = None;
+                desk.look_now(project);
+                desk.remember(project, &shown, &change);
+            } else {
+                lock(&desk.inner).edits = None;
+                desk.look_now(project);
+            }
             lock(&desk.inner).note = note;
             desk.changed();
         });

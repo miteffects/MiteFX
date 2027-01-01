@@ -17,6 +17,8 @@ pub struct Track {
     pub is: Option<Guess>,
     /// Mite Kit is on it.
     pub has_kit: bool,
+    /// What its effects are called.
+    pub effects: Vec<String>,
 }
 
 /// A track that will be there: an old one, or a new one (its place in [`Plan::new`]).
@@ -90,6 +92,68 @@ impl Plan {
     }
 }
 
+/// The returns beside the drums: what each is called, what else it may be called, and what it is.
+const BESIDE: [(&str, &[&str], Chain); 3] = [
+    ("DRUM FAT", &["fat", "smash", "crush", "parallel"], Chain::Fat),
+    ("DRUM SHORT", &["short", "room", "ambience"], Chain::Short),
+    ("DRUM LONG", &["long", "hall", "plate", "chamber", "verb", "reverb"], Chain::Long),
+];
+
+fn is_drums(t: &Track) -> bool {
+    t.name.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| ["drums", "drum", "bubnjevi", "kit"].contains(&w))
+}
+
+/// The session's return of this kind for its drums.
+pub fn beside(tracks: &[Track], chain: Chain) -> Option<usize> {
+    let words = BESIDE.iter().find(|b| b.2 == chain)?.1;
+    tracks.iter().position(|t| t.is_return && is_drums(t) && words.iter().any(|w| t.name.to_lowercase().contains(w)))
+}
+
+/// The snare carries both; the kick's low end is the first thing to fill them up.
+fn send_db(from: Part, to: Chain) -> i32 {
+    match (from, to) {
+        (Part::Kick, Chain::Fat) => -9,
+        (Part::Snare, Chain::Fat) => -3,
+        (Part::Kick, _) => -12,
+        _ => -6,
+    }
+}
+
+/// What an earlier build made, as the plan it would be now, and the track each of its new ones is.
+/// A track counts by its name and by having the effects of its chain that were always there, and
+/// only beside a DRUM FAT: a bus somebody made by hand is theirs.
+pub fn built(tracks: &[Track]) -> Option<(Plan, Vec<usize>)> {
+    let chains = [("DRUMS", Chain::Drums), ("KICK", Chain::Drum), ("SNARE", Chain::Drum), ("TOMS", Chain::Drum), ("OH", Chain::Overheads), ("DRUM FAT", Chain::Fat), ("DRUM SHORT", Chain::Short), ("DRUM ROOM", Chain::Short), ("DRUM LONG", Chain::Long)];
+    let mut ours: Vec<(usize, &'static str, Chain)> = Vec::new();
+    for (name, chain) in chains {
+        // (The EQ of the single drums came later.)
+        let has = |t: &Track| chain.effects().iter().filter(|e| chain != Chain::Drum || **e != "Mite EQ").all(|e| t.effects.iter().any(|h| h.contains(e)));
+        if let Some(i) = tracks.iter().position(|t| t.name == name && has(t)).filter(|_| ours.iter().all(|o| o.2 == Chain::Drum || o.2 != chain)) {
+            ours.push((i, name, chain));
+        }
+    }
+    if ours.iter().all(|o| o.2 != Chain::Fat) {
+        return None;
+    }
+    let place = |i: usize| ours.iter().position(|o| o.0 == i).map(Place::New);
+    // The nearest of them around a track.
+    let around = |i: usize| std::iter::successors(tracks[i].folder, |f| tracks[*f].folder).find_map(place);
+    let mut plan = Plan::default();
+    for (k, &(i, name, chain)) in ours.iter().enumerate() {
+        let holds = (0..tracks.len()).filter(|&j| !tracks[j].is_folder && !tracks[j].is_return && place(j).is_none() && around(j) == Some(Place::New(k))).collect();
+        plan.new.push(NewTrack { name, chain, folder: around(i), holds });
+    }
+    for (k, o) in ours.iter().enumerate().filter(|o| BESIDE.iter().any(|b| b.2 == o.1 .2)) {
+        for (j, b) in ours.iter().enumerate().filter(|b| b.1 .2 == Chain::Drum) {
+            let part = match b.1 { "KICK" => Part::Kick, "SNARE" => Part::Snare, _ => Part::Tom };
+            if o.2 != Chain::Long || part != Part::Kick {
+                plan.sends.push(Send { from: Place::New(j), to: Place::New(k), db: send_db(part, o.2) });
+            }
+        }
+    }
+    Some((plan, ours.iter().map(|o| o.0).collect()))
+}
+
 /// The drums of a session: a bus each for kick, snare and toms in one for the drums, the overheads
 /// beside it (so that what crushes the drums leaves the cymbals alone), and from the three buses
 /// a send to FAT and to the short and the long reverb.
@@ -99,7 +163,6 @@ pub fn plan(tracks: &[Track]) -> Plan {
     let old_bus = |name: &dyn Fn(&Track) -> bool| tracks.iter().position(|t| t.is_folder && !t.is_return && name(t));
     // Loose sources: those in a folder are where somebody wanted them.
     let loose = |p: Part| -> Vec<usize> { (0..tracks.len()).filter(|&i| !tracks[i].is_folder && tracks[i].folder.is_none() && part(&tracks[i]) == Some(p)).collect() };
-    let is_drums = |t: &Track| t.name.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| ["drums", "drum", "bubnjevi", "kit"].contains(&w));
 
     let buses = [(Part::Kick, "KICK"), (Part::Snare, "SNARE"), (Part::Tom, "TOMS")];
     let wanted: Vec<_> = buses.iter().map(|&(p, name)| (p, name, old_bus(&|t| part(t) == Some(p)), loose(p))).collect();
@@ -132,30 +195,15 @@ pub fn plan(tracks: &[Track]) -> Plan {
     if !overheads.is_empty() && old_bus(&|t| part(t) == Some(Part::Overhead)).is_none() {
         plan.add("OH", Chain::Overheads, None, overheads);
     }
-    let beside = [
-        ("DRUM FAT", ["fat", "smash", "crush", "parallel"].as_slice(), Chain::Fat),
-        ("DRUM SHORT", ["short", "room", "ambience"].as_slice(), Chain::Short),
-        ("DRUM LONG", ["long", "hall", "plate", "chamber", "verb", "reverb"].as_slice(), Chain::Long),
-    ];
-    for (name, words, chain) in beside {
+    for (name, _, chain) in BESIDE {
         // (A kick in a long reverb is mud.)
         let feed: Vec<_> = feed.iter().filter(|f| chain != Chain::Long || f.0 != Part::Kick).collect();
         if feed.is_empty() {
             continue;
         }
-        let there = tracks.iter().any(|t| t.is_return && is_drums(t) && words.iter().any(|w| t.name.to_lowercase().contains(w)));
-        if !there {
+        if beside(tracks, chain).is_none() {
             let to = plan.add(name, chain, None, Vec::new());
-            plan.sends.extend(feed.iter().map(|&&(p, from)| {
-                // The snare carries both; the kick's low end is the first thing to fill them up.
-                let db = match (p, chain) {
-                    (Part::Kick, Chain::Fat) => -9,
-                    (Part::Snare, Chain::Fat) => -3,
-                    (Part::Kick, _) => -12,
-                    _ => -6,
-                };
-                Send { from, to, db }
-            }));
+            plan.sends.extend(feed.iter().map(|&&(p, from)| Send { from, to, db: send_db(p, chain) }));
         }
     }
     plan
@@ -216,7 +264,7 @@ mod tests {
         names
             .iter()
             .enumerate()
-            .map(|(i, (name, folder))| Track { name: (*name).to_owned(), folder: *folder, is_folder: names.iter().any(|n| n.1 == Some(i)), is_return: name.starts_with('>'), is: recognise(name, &folder.map(|f| names[f].0).into_iter().collect::<Vec<_>>()), has_kit: false })
+            .map(|(i, (name, folder))| Track { name: (*name).to_owned(), folder: *folder, is_folder: names.iter().any(|n| n.1 == Some(i)), is_return: name.starts_with('>'), is: recognise(name, &folder.map(|f| names[f].0).into_iter().collect::<Vec<_>>()), has_kit: false, effects: Vec::new() })
             .collect()
     }
 
@@ -279,5 +327,27 @@ mod tests {
     fn nothing_to_do_moves_nothing() {
         let s = session(&[("A", None), ("B", Some(0)), ("C", Some(1)), ("D", None)]);
         assert_eq!(arrange(&s, &Plan::default()), [(Place::Old(0), 0), (Place::Old(1), 1), (Place::Old(2), 2), (Place::Old(3), 0)]);
+    }
+
+    #[test]
+    fn what_was_built_is_known_again() {
+        let mut s = session(&[("DRUMS", None), ("KICK", Some(0)), ("Kick In", Some(1)), ("SNARE", Some(0)), ("SN Top", Some(3)), ("SN Bot", Some(3)), ("HH", Some(0)), ("OH", None), ("OH L", Some(7)), (">DRUM FAT", None), (">DRUM LONG", None)]);
+        let on = |s: &mut Vec<Track>, i: usize, e: &[&str]| s[i].effects = e.iter().map(|e| format!("VST3: {e} (MiteFX)")).collect();
+        for i in [1, 3] {
+            on(&mut s, i, &["Mite Shape", "Mite Comp", "Mite Sat"]);
+        }
+        on(&mut s, 0, &["Mite Comp", "Mite EQ", "Mite Sat"]);
+        on(&mut s, 7, &["Mite Comp", "Mite EQ"]);
+        assert_eq!(built(&s), None, "no parallel track: somebody else's");
+        (s[9].name, s[10].name) = ("DRUM FAT".into(), "DRUM LONG".into());
+        on(&mut s, 9, &["Mite EQ", "Mite Comp"]);
+        on(&mut s, 10, &["Mite Verb"]);
+        let (p, at) = built(&s).expect("built");
+        assert_eq!(at, [0, 1, 3, 7, 9, 10]);
+        assert_eq!((&p.new[2].holds[..], p.new[2].folder, &p.new[0].holds[..]), (&[4, 5][..], Some(Place::New(0)), &[6][..]));
+        assert_eq!(p.sends.len(), 3, "two to FAT, the snare to LONG: {:?}", p.sends);
+        // A bus with other effects on it is not one of them.
+        on(&mut s, 3, &["Pro-Q 4"]);
+        assert_eq!(built(&s).expect("built").1, [0, 1, 7, 9, 10]);
     }
 }

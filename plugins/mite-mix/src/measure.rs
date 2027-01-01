@@ -499,6 +499,36 @@ fn tone(part: Part, s: &Spectrum) -> Vec<Tone> {
     }
 }
 
+/// The note a snare rings on once the hit is over: the one that stands most over what is around it.
+/// A narrow band there takes off what is over 10 dB; with less it waits at 0 dB for the Ring macro.
+fn ring(x: &Sound, hits: &[usize]) -> Tone {
+    let n = x.ms(300.0).next_power_of_two();
+    let fft = realfft::RealFftPlanner::<f32>::new().plan_fft_forward(n);
+    let mut power = vec![0.0f64; n / 2 + 1];
+    let (mut input, mut output) = (fft.make_input_vec(), fft.make_output_vec());
+    // From 60 ms after the hit, for as long as one rings.
+    let long = x.ms(300.0);
+    for (h, side) in hits.iter().flat_map(|h| x.sides.iter().map(move |s| (h + x.ms(60.0), s))) {
+        for (k, v) in input.iter_mut().enumerate() {
+            let w = if k < long { (std::f32::consts::PI * k as f32 / long as f32).sin().powi(2) } else { 0.0 };
+            *v = side.get(h + k).copied().unwrap_or(0.0) * w;
+        }
+        if fft.process(&mut input, &mut output).is_ok() {
+            // (Each hit counts the same: a loud one is no better witness.)
+            let all: f64 = output.iter().map(|o| f64::from(o.norm_sqr())).sum::<f64>().max(1e-20);
+            power.iter_mut().zip(&output).for_each(|(p, o)| *p += f64::from(o.norm_sqr()) / all);
+        }
+    }
+    let hz = |k: usize| k as f32 * x.rate / n as f32;
+    let bin = |f: f32| ((f / x.rate * n as f32).round() as usize).clamp(1, n / 2);
+    let over = |k: usize| {
+        let around = median(power[bin(hz(k) * 0.75)..=bin(hz(k) * 1.33)].iter().map(|p| *p as f32).collect());
+        10.0 * (power[k] as f32 / around.max(1e-20)).max(1e-6).log10()
+    };
+    let (k, top) = (bin(280.0)..=bin(1300.0)).map(|k| (k, over(k))).fold((bin(500.0), f32::MIN), |m, v| if v.1 > m.1 { v } else { m });
+    bell(hz(k).round(), -round((top - 10.0).clamp(0.0, 6.0)), 8.0)
+}
+
 /// The microphones as Mite Kit will line them up, where it is sure. (It does the same on its own
 /// once it is there; what is measured here must be measured on that.)
 fn lined_up(tracks: &[Track], sounds: &[Option<Sound>]) -> Vec<Option<Sound>> {
@@ -551,19 +581,21 @@ pub const LONG: Space = Space { kind: ReverbKind::Chamber as usize, decay_s: 2.4
 
 type Set = Vec<(&'static str, f64)>;
 
+/// What a host calls the settings of EQ's first bands.
+pub const EQ_NAMES: [[&str; 6]; 6] = [
+    ["Band 1 On", "Band 1 Type", "Band 1 Frequency", "Band 1 Gain", "Band 1 Q", "Band 1 Slope"],
+    ["Band 2 On", "Band 2 Type", "Band 2 Frequency", "Band 2 Gain", "Band 2 Q", "Band 2 Slope"],
+    ["Band 3 On", "Band 3 Type", "Band 3 Frequency", "Band 3 Gain", "Band 3 Q", "Band 3 Slope"],
+    ["Band 4 On", "Band 4 Type", "Band 4 Frequency", "Band 4 Gain", "Band 4 Q", "Band 4 Slope"],
+    ["Band 5 On", "Band 5 Type", "Band 5 Frequency", "Band 5 Gain", "Band 5 Q", "Band 5 Slope"],
+    ["Band 6 On", "Band 6 Type", "Band 6 Frequency", "Band 6 Gain", "Band 6 Q", "Band 6 Slope"],
+];
+
 /// EQ's parameters for `tone`, and its output, dB.
 pub fn eq_set(tone: &[Tone], out: f32) -> Set {
     use mite_eq_core::params as eq;
-    const NAMES: [[&str; 6]; 6] = [
-        ["Band 1 On", "Band 1 Type", "Band 1 Frequency", "Band 1 Gain", "Band 1 Q", "Band 1 Slope"],
-        ["Band 2 On", "Band 2 Type", "Band 2 Frequency", "Band 2 Gain", "Band 2 Q", "Band 2 Slope"],
-        ["Band 3 On", "Band 3 Type", "Band 3 Frequency", "Band 3 Gain", "Band 3 Q", "Band 3 Slope"],
-        ["Band 4 On", "Band 4 Type", "Band 4 Frequency", "Band 4 Gain", "Band 4 Q", "Band 4 Slope"],
-        ["Band 5 On", "Band 5 Type", "Band 5 Frequency", "Band 5 Gain", "Band 5 Q", "Band 5 Slope"],
-        ["Band 6 On", "Band 6 Type", "Band 6 Frequency", "Band 6 Gain", "Band 6 Q", "Band 6 Slope"],
-    ];
     let mut set = vec![("Output", at(&eq::OUT_GAIN, out))];
-    for (n, t) in NAMES.iter().zip(tone) {
+    for (n, t) in EQ_NAMES.iter().zip(tone) {
         set.extend([(n[0], 1.0), (n[1], t.kind_at()), (n[2], at(&eq::FREQ, t.hz)), (n[3], at(&eq::GAIN, t.db)), (n[4], at(&eq::Q, t.q)), (n[5], choice(t.slope, eq::SLOPE.choices.len()))]);
     }
     set
@@ -599,7 +631,10 @@ fn drum(x: &Sound, part: Part) -> Option<Through> {
     let gap = median(here.windows(2).map(|w| (w[1] - w[0]) as f32 * 1e3 / x.rate).collect());
     let mut t = Through::new(x.part(from, len));
     t.shape(&here, &want);
-    let tone = tone(part, &Spectrum::of(&t.sound, &here));
+    let mut tone = tone(part, &Spectrum::of(&t.sound, &here));
+    if part == Part::Snare {
+        tone.push(ring(&t.sound, &here));
+    }
     t.eq(&tone, 0.0);
     t.compress(&here, &Squeeze { character: CLEAN, ratio: 4.0, attack_ms: want.attack_ms, release_ms: (0.35 * gap).clamp(50.0, 150.0).round(), cut_db: want.cut_db, level_db: 0.0 });
     t.saturate(&here, want.shave);

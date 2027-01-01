@@ -161,3 +161,124 @@ fn a_track_without_a_host_is_no_trouble() {
     click(&mut v, MixView::build_point());
     assert!(!desk.has_host());
 }
+
+/// A built session with the undo step closed, and its window.
+fn mixed() -> (MixView, std::sync::Arc<mite_mix::desk::Desk>, std::sync::Arc<common::Fake>) {
+    let (desk, project) = common::playing(&BARE, common::kit());
+    let mut v = MixView::new(desk.clone());
+    assert!(!v.shows_macros());
+    click(&mut v, MixView::build_point());
+    built(&desk);
+    let start = std::time::Instant::now();
+    while project.2.load(std::sync::atomic::Ordering::Acquire) == 0 {
+        assert!(start.elapsed().as_secs() < 20);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    desk.look();
+    v.tick(&MemoryParamHost::new());
+    (v, desk, project)
+}
+
+fn drag(v: &mut MixView, at: Point, up: f64) {
+    let (host, mods) = (MemoryParamHost::new(), Modifiers::default());
+    v.event(&UiEvent::PointerDown { pos: at, button: MouseButton::Left, mods }, &host);
+    for k in 1..=10 {
+        v.event(&UiEvent::PointerMove { pos: at - (0.0, up * f64::from(k) / 10.0), mods }, &host);
+    }
+    v.event(&UiEvent::PointerUp { pos: at - (0.0, up), button: MouseButton::Left, mods }, &host);
+    v.tick(&host);
+}
+
+fn of(project: &common::Fake, effect: &str, name: &str) -> f64 {
+    let p = project.0.lock().unwrap();
+    let id = p.1.iter().find(|t| t.name == "SNARE").expect("bus").id.clone();
+    let all = project.4 .0.lock().unwrap();
+    *all.iter().find(|(h, _)| matches!(h, mite_plugin::session::Handle::Param { track, effect: e, name: n } if *track == id && *e == effect && *n == name)).expect("setting").1
+}
+
+/// Once the hand has been off it for a while.
+fn rest(desk: &std::sync::Arc<mite_mix::desk::Desk>) {
+    std::thread::sleep(std::time::Duration::from_millis(450));
+    desk.look();
+}
+
+#[test]
+fn a_macro_moves_the_real_settings_in_one_undo_step() {
+    let (mut v, desk, project) = mixed();
+    assert!(v.shows_macros(), "built, the macros are what there is to do");
+    let board = desk.board().expect("a snare");
+    assert!(board.stands.iter().all(|s| s.is_some_and(|s| s.abs() < 1e-6)), "the middle is what was measured: {:?}", board.stands);
+    let (gain, attack) = (of(&project, "Mite EQ", "Band 4 Gain"), of(&project, "Mite Shape", "Band 1 Attack"));
+    drag(&mut v, MixView::dial_point(1), 40.0);
+    let by = f64::from(desk.stands(1).expect("there"));
+    assert!(by > 2.0);
+    assert!((of(&project, "Mite EQ", "Band 4 Gain") - gain - by / 60.0).abs() < 1e-5);
+    assert!((of(&project, "Mite Shape", "Band 1 Attack") - attack - 0.5 * by / 36.0).abs() < 1e-5);
+    assert!(project.4 .1.lock().unwrap().is_empty());
+    rest(&desk);
+    desk.look();
+    assert_eq!(*project.4 .1.lock().unwrap(), ["Mite Mix: Snare Crack"]);
+    // Back again on the curve itself, by a double click: exactly as it was.
+    let at = v.node_point(1).expect("its band");
+    v.event(&UiEvent::DoubleClick { pos: at, mods: Modifiers::default() }, &MemoryParamHost::new());
+    assert!((of(&project, "Mite EQ", "Band 4 Gain") - gain).abs() < 1e-9 && (of(&project, "Mite Shape", "Band 1 Attack") - attack).abs() < 1e-9);
+    rest(&desk);
+    assert_eq!(project.4 .1.lock().unwrap().len(), 2);
+    // A click that moves nothing leaves no step.
+    drag(&mut v, MixView::dial_point(0), 0.0);
+    rest(&desk);
+    assert_eq!(project.4 .1.lock().unwrap().len(), 2);
+}
+
+/// The hand goes from one dial to the next faster than an undo step is made.
+#[test]
+fn two_macros_in_a_row_are_two_steps() {
+    let (mut v, desk, project) = mixed();
+    drag(&mut v, MixView::dial_point(4), 20.0);
+    drag(&mut v, MixView::dial_point(5), -20.0);
+    rest(&desk);
+    assert_eq!(*project.4 .1.lock().unwrap(), ["Mite Mix: Snare Smash", "Mite Mix: Snare Room"]);
+    assert!(desk.stands(4).unwrap() > 1.0 && desk.stands(5).unwrap() < -1.0);
+}
+
+#[test]
+fn the_middle_is_kept_with_the_project() {
+    let (_v, desk, project) = mixed();
+    drag(&mut MixView::new(desk.clone()), MixView::dial_point(0), 0.0);
+    let id = desk.built().keys().next().expect("a bus").clone();
+    let h = mite_plugin::session::Handle::Param { track: id, effect: "Mite EQ", name: "Band 2 Gain" };
+    *project.4 .0.lock().unwrap().get_mut(&h).expect("gain") += 3.0 / 60.0;
+    let again = std::sync::Arc::new(mite_mix::desk::Desk::default());
+    again.set_built(desk.built());
+    again.set_host(Some((project.clone(), std::sync::Arc::new(|job| job()))));
+    again.look();
+    assert!((again.stands(0).expect("body") - 3.0).abs() < 1e-3, "moved by hand while nobody looked");
+}
+
+#[test]
+fn rebuild_sets_its_own_tracks_anew_and_nothing_else() {
+    let (mut v, desk, project) = mixed();
+    assert!(desk.can_rebuild());
+    // As an older version left it: no EQ on the snare, and the user has moved a fader and a send.
+    let before = {
+        let mut p = project.0.lock().unwrap();
+        p.0 += 1;
+        let snare = p.1.iter_mut().find(|t| t.name == "SNARE").expect("bus");
+        snare.effects.retain(|e| !e.0.contains("Mite EQ"));
+        p.1.iter_mut().find(|t| t.name == "OH").expect("bus").gain = (0.5, 0.5);
+        p.1.clone()
+    };
+    desk.look();
+    v.tick(&MemoryParamHost::new());
+    assert!(desk.board().is_none() && !v.shows_macros());
+    click(&mut v, MixView::rebuild_point());
+    built(&desk);
+    let change = project.1.lock().unwrap().last().cloned().expect("rebuilt");
+    assert_eq!((project.1.lock().unwrap().len(), change.again.len(), change.add.len(), change.sends.len(), change.first.len()), (2, 8, 0, 0, 0), "{}", desk.note());
+    assert!(change.again.iter().all(|a| a.gain.is_none()), "a fader was set by hand");
+    let now = project.0.lock().unwrap().1.clone();
+    assert!(before.iter().zip(&now).all(|(a, b)| (&a.name, a.folder, a.gain) == (&b.name, b.folder, b.gain)));
+    assert!(now.iter().find(|t| t.name == "SNARE").unwrap().effects.iter().any(|e| e.0.contains("Mite EQ")));
+    assert!(desk.note().starts_with("8 tracks set anew"), "{}", desk.note());
+}
+

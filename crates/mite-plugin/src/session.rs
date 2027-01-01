@@ -24,13 +24,15 @@ pub struct SessionTrack {
     pub changed: bool,
     /// Mite Kit is on it.
     pub kit: bool,
+    /// Its effects, as REAPER calls them, and whether each is switched on.
+    pub effects: Vec<(String, bool)>,
 }
 
 impl SessionTrack {
     /// Whether these are the same tracks in the same places, however their faders and effects
     /// have been moved since.
     pub fn same(a: &[Self], b: &[Self]) -> bool {
-        let place = |t: &Self| Self { gain: (0.0, 0.0), changed: false, ..t.clone() };
+        let place = |t: &Self| Self { gain: (0.0, 0.0), changed: false, effects: Vec::new(), ..t.clone() };
         a.len() == b.len() && a.iter().zip(b).all(|(a, b)| place(a) == place(b))
     }
 }
@@ -56,6 +58,26 @@ pub struct Add {
     pub effects: Vec<Effect>,
 }
 
+/// New effects for a track that Mite Mix made before, in the place of the ones it put there.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Again {
+    pub track: usize,
+    pub effects: Vec<Effect>,
+    /// Its fader, if that is to change (1: 0 dB).
+    pub gain: Option<f64>,
+}
+
+/// One setting of the project. Tracks by REAPER's own name for them.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Handle {
+    /// A parameter of the first effect of this name on a track; normalized.
+    Param { track: String, effect: &'static str, name: &'static str },
+    /// A track's fader; gain.
+    Fader(String),
+    /// How loud a track is sent to another; gain.
+    Send(String, String),
+}
+
 /// The project as it will be. Tracks are counted through: the ones there first, then the new.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Change {
@@ -64,6 +86,8 @@ pub struct Change {
     pub add: Vec<Add>,
     /// Effects that come first on tracks there already.
     pub first: Vec<(usize, Effect)>,
+    /// Effects made anew.
+    pub again: Vec<Again>,
     /// Every track once, top to bottom, with how deep in folders it is.
     pub order: Vec<(usize, usize)>,
     /// From, to, and how loud (gain).
@@ -91,6 +115,10 @@ pub(crate) struct SessionApi {
     items: unsafe extern "C" fn(Ptr) -> c_int,
     sends: unsafe extern "C" fn(Ptr, c_int) -> c_int,
     send: unsafe extern "C" fn(Ptr, Ptr) -> c_int,
+    send_info: unsafe extern "C" fn(Ptr, c_int, c_int, *const c_char, Ptr) -> Ptr,
+    send_value: unsafe extern "C" fn(Ptr, c_int, c_int, *const c_char) -> f64,
+    delete_fx: unsafe extern "C" fn(Ptr, c_int) -> bool,
+    undo_point: unsafe extern "C" fn(Ptr, *const c_char, c_int, c_int),
     set_send: unsafe extern "C" fn(Ptr, c_int, c_int, *const c_char, f64) -> bool,
     insert: unsafe extern "C" fn(c_int, bool),
     select_only: unsafe extern "C" fn(Ptr),
@@ -133,6 +161,10 @@ impl SessionApi {
             items: f!(c"GetTrackNumMediaItems"),
             sends: f!(c"GetTrackNumSends"),
             send: f!(c"CreateTrackSend"),
+            send_info: f!(c"GetSetTrackSendInfo"),
+            send_value: f!(c"GetTrackSendInfo_Value"),
+            delete_fx: f!(c"TrackFX_Delete"),
+            undo_point: f!(c"Undo_OnStateChangeEx2"),
             set_send: f!(c"SetTrackSendInfo_Value"),
             insert: f!(c"InsertTrackAtIndex"),
             select_only: f!(c"SetOnlyTrackSelected"),
@@ -212,7 +244,7 @@ impl SessionApi {
                 }
                 let step = (self.value)(t, c"I_FOLDERDEPTH".as_ptr()) as i32;
                 let count = |n: c_int| usize::try_from(n).unwrap_or(0);
-                out.push(SessionTrack { id: self.get_text(t, c"GUID"), name: self.get_text(t, c"P_NAME"), folder: around.last().copied(), is_folder: step > 0, items: count((self.items)(t)), receives: count((self.sends)(t, -1)), gain: self.gain(t), changed: self.changed(t), kit: self.effects(t).any(|e| e.0.contains("Mite Kit")) });
+                out.push(SessionTrack { id: self.get_text(t, c"GUID"), name: self.get_text(t, c"P_NAME"), folder: around.last().copied(), is_folder: step > 0, items: count((self.items)(t)), receives: count((self.sends)(t, -1)), gain: self.gain(t), changed: self.changed(t), kit: self.effects(t).any(|e| e.0.contains("Mite Kit")), effects: self.effects(t).collect() });
                 pointers.push(t);
                 if step > 0 {
                     around.push(out.len() - 1);
@@ -223,6 +255,67 @@ impl SessionApi {
             }
         }
         (pointers, out)
+    }
+
+    /// Takes out the first effect of each of these names, and a limiter that is switched off (the
+    /// first builds left one on every bus). Returns the place of the first that went.
+    ///
+    /// # Safety
+    /// Main thread; `track` exists.
+    unsafe fn take_out(&self, track: Ptr, like: &[Effect]) -> c_int {
+        // SAFETY: as the caller promises.
+        unsafe {
+            let names: Vec<(String, bool)> = self.effects(track).collect();
+            let mut out: Vec<usize> = like.iter().filter_map(|e| names.iter().position(|n| n.0.contains(e.name))).collect();
+            out.extend(names.iter().position(|n| n.0.contains("Mite Limit") && !n.1));
+            out.sort_unstable();
+            out.dedup();
+            for fx in out.iter().rev() {
+                (self.delete_fx)(track, *fx as c_int);
+            }
+            out.first().map_or(names.len(), |f| *f) as c_int
+        }
+    }
+
+    /// # Safety
+    /// Main thread; `project` exists.
+    unsafe fn find(&self, project: Ptr, of: &[Handle]) -> Vec<Option<Grip>> {
+        // SAFETY: as the caller promises; each track and effect is one that was just listed.
+        unsafe {
+            let tracks: Vec<(String, Ptr)> = (0..(self.count)(project)).map(|i| (self.track)(project, i)).filter(|t| !t.is_null()).map(|t| (self.get_text(t, c"GUID"), t)).collect();
+            let track = |id: &str| tracks.iter().find(|t| t.0 == id).map(|t| t.1);
+            // (An effect's parameters are listed once, however many are asked for.)
+            let mut lists: Vec<((Ptr, &str), Option<(c_int, Vec<Vec<u8>>)>)> = Vec::new();
+            of.iter().map(|h| match h {
+                Handle::Fader(id) => Some(Grip::Fader(track(id)?)),
+                Handle::Send(from, to) => {
+                    let (from, to) = (track(from)?, track(to)?);
+                    (0..(self.sends)(from, 0)).find(|s| (self.send_info)(from, 0, *s, c"P_DESTTRACK".as_ptr(), std::ptr::null_mut()) == to).map(|s| Grip::Send(from, s))
+                }
+                Handle::Param { track: id, effect, name } => {
+                    let t = track(id)?;
+                    if !lists.iter().any(|l| l.0 == (t, *effect)) {
+                        let fx = self.effects(t).position(|e| e.0.contains(effect)).map(|fx| fx as c_int);
+                        lists.push(((t, effect), fx.map(|fx| (fx, self.params(t, fx)))));
+                    }
+                    let (fx, names) = lists.iter().find(|l| l.0 == (t, *effect))?.1.as_ref()?;
+                    names.iter().position(|n| n == name.as_bytes()).map(|p| Grip::Param(t, *fx, p as c_int))
+                }
+            }).collect()
+        }
+    }
+
+    /// The names of an effect's parameters.
+    ///
+    /// # Safety
+    /// Main thread; the track and the effect exist.
+    unsafe fn params(&self, track: Ptr, fx: c_int) -> Vec<Vec<u8>> {
+        // SAFETY: as the caller promises; the buffer is as long as said.
+        (0..unsafe { (self.fx_params)(track, fx) }).map(|p| unsafe {
+            let mut buf = [0u8; 256];
+            (self.fx_param_name)(track, fx, p, buf.as_mut_ptr().cast(), 255);
+            buf[..buf.iter().position(|b| *b == 0).unwrap_or(0)].to_vec()
+        }).collect()
     }
 
     /// # Safety
@@ -236,13 +329,10 @@ impl SessionApi {
                 }
                 return;
             };
-            for p in 0..(self.fx_params)(track, fx) {
-                let mut buf = [0u8; 256];
-                (self.fx_param_name)(track, fx, p, buf.as_mut_ptr().cast(), 255);
-                let name = &buf[..buf.iter().position(|b| *b == 0).unwrap_or(0)];
+            for (p, name) in self.params(track, fx).iter().enumerate() {
                 if let Some((_, v)) = e.set.iter().find(|(n, _)| n.as_bytes() == name) {
-                    (self.set_fx_param)(track, fx, p, *v);
-                    open.settings.push((track as usize, fx, p, *v));
+                    (self.set_fx_param)(track, fx, p as c_int, *v);
+                    open.settings.push((track as usize, fx, p as c_int, *v));
                 }
             }
             if !e.on {
@@ -252,8 +342,16 @@ impl SessionApi {
     }
 }
 
+/// Where a setting is, for as long as nothing changes.
+enum Grip {
+    Param(Ptr, c_int, c_int),
+    Fader(Ptr),
+    Send(Ptr, c_int),
+}
+
 /// Where `TrackFX_AddByName` puts an effect that is to be there once more.
 const LAST: c_int = -1;
+/// (Less one for every effect it comes after.)
 const FIRST: c_int = -1000;
 
 /// How far each track steps into or out of folders, REAPER's way, from how deep they are.
@@ -327,6 +425,16 @@ impl TrackItems {
                     api.put(*t, e, FIRST, &mut open);
                 }
             }
+            for a in &change.again {
+                let Some(t) = tracks.get(a.track).filter(|_| a.track < old) else { continue };
+                let at = api.take_out(*t, &a.effects);
+                for (k, e) in a.effects.iter().enumerate() {
+                    api.put(*t, e, FIRST - at - k as c_int, &mut open);
+                }
+                if let Some(g) = a.gain {
+                    (api.set_value)(*t, c"D_VOL".as_ptr(), g);
+                }
+            }
             // Flat while they move: a folder would take its tracks along.
             let chosen: Vec<f64> = tracks.iter().map(|t| (api.value)(*t, c"I_SELECTED".as_ptr())).collect();
             for t in &tracks {
@@ -355,6 +463,44 @@ impl TrackItems {
             (api.relist)(false);
         }
         Ok(open)
+    }
+
+    /// What each setting is now; `None`: there is no such one.
+    pub fn read_settings(&self, of: &[Handle]) -> Vec<Option<f64>> {
+        let Some((api, project)) = self.session_api() else { return vec![None; of.len()] };
+        // SAFETY: on the main thread, a project that exists; what is found is asked at once.
+        unsafe {
+            api.find(project, of).into_iter().map(|g| match g? {
+                Grip::Param(t, fx, p) => Some((api.fx_param)(t, fx, p)),
+                Grip::Fader(t) => Some((api.value)(t, c"D_VOL".as_ptr())),
+                Grip::Send(t, s) => Some((api.send_value)(t, 0, s, c"D_VOL".as_ptr())),
+            }).collect()
+        }
+    }
+
+    /// Moves settings. No undo step: that is [`Self::undo_point`], once the hand has let go.
+    pub fn write_settings(&self, to: &[(Handle, f64)]) {
+        let Some((api, project)) = self.session_api() else { return };
+        let of: Vec<Handle> = to.iter().map(|t| t.0.clone()).collect();
+        // SAFETY: as in `read_settings`.
+        unsafe {
+            for (g, (_, v)) in api.find(project, &of).into_iter().zip(to) {
+                match g {
+                    Some(Grip::Param(t, fx, p)) => { (api.set_fx_param)(t, fx, p, *v); }
+                    Some(Grip::Fader(t)) => { (api.set_value)(t, c"D_VOL".as_ptr(), *v); }
+                    Some(Grip::Send(t, s)) => { (api.set_send)(t, 0, s, c"D_VOL".as_ptr(), *v); }
+                    None => {}
+                }
+            }
+        }
+    }
+
+    /// What has changed since the last undo step becomes one of this name.
+    pub fn undo_point(&self, name: &str) {
+        if let (Some((api, project)), Ok(name)) = (self.session_api(), CString::new(name)) {
+            // SAFETY: on the main thread, a project that exists.
+            unsafe { (api.undo_point)(project, name.as_ptr(), -1, -1) };
+        }
     }
 
     /// Whether every effect has its settings.

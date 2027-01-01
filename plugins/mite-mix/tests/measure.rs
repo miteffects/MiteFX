@@ -2,29 +2,11 @@
 
 mod common;
 
-use std::f32::consts::TAU;
-
+use common::{drum, FS};
 use mite_mix::measure::{measure, Sound};
 use mite_plugin::session::Effect;
 use mite_session::{plan, recognise, Plan, Track};
 use nih_plug::prelude::Params;
-
-const FS: f32 = 48_000.0;
-
-/// A drum of `hz` hit every `gap` s, not twice the same, over a quiet wash.
-fn drum(hz: f32, gap: f32, ring: f32, level: f32) -> Vec<f32> {
-    let (mut noise, n) = (1u32, (20.0 * FS) as usize);
-    (0..n)
-        .map(|i| {
-            noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            let hiss = noise as f32 / u32::MAX as f32 * 2.0 - 1.0;
-            let t = i as f32 / FS;
-            let (hit, since) = ((t / gap) as u32, t % gap);
-            let hard = [1.0, 0.8, 0.9, 0.7][hit as usize % 4];
-            level * (hard * (0.7 * (TAU * hz * since).sin() * (-since / ring).exp() + 0.5 * hiss * (-since / 0.004).exp()) + 0.002 * hiss)
-        })
-        .collect()
-}
 
 const NAMES: [&str; 5] = ["Kick In", "SN Top", "Floor Tom", "HH", "OH"];
 
@@ -35,7 +17,7 @@ fn kit(level: f32) -> Vec<Vec<f32>> {
 }
 
 fn set_for(level: f32) -> (Plan, Vec<Option<Vec<Effect>>>) {
-    let tracks: Vec<Track> = NAMES.iter().map(|n| Track { name: (*n).into(), folder: None, is_folder: false, has_kit: false, is_return: false, is: recognise(n, &[]) }).collect();
+    let tracks: Vec<Track> = NAMES.iter().map(|n| Track { name: (*n).into(), folder: None, is_folder: false, has_kit: false, effects: Vec::new(), is_return: false, is: recognise(n, &[]) }).collect();
     let plan = plan(&tracks);
     let sounds: Vec<_> = kit(level).into_iter().map(|x| Some(Sound { rate: FS, sides: [x.clone(), x] })).collect();
     let set = measure(&tracks, &plan, &sounds).effects;
@@ -109,7 +91,7 @@ fn the_overheads_stay_under_full_scale() {
 
 #[test]
 fn what_says_nothing_stays_unset() {
-    let tracks: Vec<Track> = NAMES.iter().map(|n| Track { name: (*n).into(), folder: None, is_folder: false, has_kit: false, is_return: false, is: recognise(n, &[]) }).collect();
+    let tracks: Vec<Track> = NAMES.iter().map(|n| Track { name: (*n).into(), folder: None, is_folder: false, has_kit: false, effects: Vec::new(), is_return: false, is: recognise(n, &[]) }).collect();
     let p = plan(&tracks);
     assert!(measure(&tracks, &p, &vec![None; NAMES.len()]).effects.iter().all(Option::is_none));
     assert!(measure(&tracks, &p, &vec![Some(Sound::silent(FS, 48_000)); NAMES.len()]).effects.iter().all(Option::is_none));
@@ -205,4 +187,23 @@ fn a_build_sets_what_it_heard() {
         }
     }
     assert!(desk.note().contains("added and set"), "{}", desk.note());
+}
+
+/// What rings on after the hit is found, and turned down the more it stands out. Without any the
+/// band is there all the same, for the macro, and does nothing.
+#[test]
+fn the_ring_of_a_snare_is_found() {
+    let band = |ring: f32| {
+        let mut all = kit(0.8);
+        all[1].iter_mut().zip(drum(617.0, 1.0, 0.5, ring)).for_each(|(a, b)| *a += b);
+        let tracks: Vec<Track> = NAMES.iter().map(|n| Track { name: (*n).into(), folder: None, is_folder: false, has_kit: false, effects: Vec::new(), is_return: false, is: recognise(n, &[]) }).collect();
+        let plan = plan(&tracks);
+        let sounds: Vec<_> = all.into_iter().map(|x| Some(Sound { rate: FS, sides: [x.clone(), x] })).collect();
+        let set = measure(&tracks, &plan, &sounds).effects;
+        let i = plan.new.iter().position(|n| n.name == "SNARE").expect("bus");
+        assert_eq!(value(&set, i, "Mite EQ", "Band 6 On"), 1.0);
+        (mite_plugin::log_value(10.0, 30_000.0, value(&set, i, "Mite EQ", "Band 6 Frequency")), value(&set, i, "Mite EQ", "Band 6 Gain") * 60.0 - 30.0)
+    };
+    let (hz, db) = band(0.1);
+    assert!((hz - 617.0).abs() < 6.0 && (-6.05..-3.0).contains(&db), "{hz} Hz {db} dB");
 }

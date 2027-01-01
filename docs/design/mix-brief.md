@@ -43,8 +43,29 @@ DRUM SHORT     Verb, 0.7 s room, all wet      sends from KICK, SNARE and TOMS
 DRUM LONG      Verb, 2.4 s chamber, all wet   sends from SNARE and TOMS
 ```
 
-Macros for the snare, to be judged by ear before a window is drawn: Body, Crack, Wires, Ring, Bleed on
-the bus; Smash and Room are the two sends.
+## Macros
+
+The snare first (user, 2027-01-01: "go for it, make macros"); `plugins/mite-mix/src/macros.rs`. Each dial is dB from what Build
+measured, and its first setting leads: where the dial stands is read from it, so a hand on the EQ moves the macro too, and
+REAPER's undo as well. The others go along from wherever they are.
+
+| | leads | goes along, for each dB |
+|---|---|---|
+| Body ±9 | EQ band 2 (the note) | Shape sustain 0.35 dB |
+| Crack ±9 | EQ band 4 | Shape attack 0.5 dB |
+| Wires ±9 | EQ band 5 (top) | the bottom mic's fader 0.7 dB |
+| Ring ±12 | EQ band 6, Q 8, on the note that rings longest | |
+| Smash ±12 | the send to DRUM FAT | |
+| Room ±12 | the send to DRUM SHORT | the send to DRUM LONG, 1 dB |
+
+Ring has a band of its own: Build finds the note 60 to 360 ms after the hits and takes off what stands over 10 dB (6 at most);
+with less the band waits at 0 dB. A turn is one undo step, 0.4 s after the hand let go (turns of the wheel are one). The
+window draws the EQ as it is; its points are the macros' bands and can be dragged. What Build set is kept with the project
+(state 2). Bleed waits: it needs a gate, and a badly set one eats ghost notes.
+
+**Rebuild** gives the tracks an earlier build made new effects, measured again, in the place of the old ones. They are known by
+name and by having the chain's effects, beside a DRUM FAT. Faders, sends, folders and other effects stay. Only where all
+faders are still at 0 dB, as the first builds left them, they come down for the headroom.
 
 ## Built
 
@@ -89,5 +110,5 @@ the bus; Smash and Room are the two sends.
 ## Next
 
 1. Listening to what names leave open. A rough balance of the faders.
-2. The window with macros.
+2. Macros for kick, toms and overheads, once the snare's are judged by ear.
 3. Bass, guitars, vocals, keys, each with its sends.

@@ -172,7 +172,7 @@ impl Api {
             register: {
                 let f = get(c"plugin_register");
                 // SAFETY: REAPER's function of this name and signature.
-                (!f.is_null()).then(|| unsafe { std::mem::transmute::<*mut c_void, crate::main_loop::Register>(f) })
+                (!f.is_null()).then(|| std::mem::transmute::<*mut c_void, crate::main_loop::Register>(f))
             },
             })
         }

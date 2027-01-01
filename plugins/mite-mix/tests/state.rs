@@ -14,6 +14,7 @@ fn every_golden_state_loads_and_saves_back() {
         let plugin = ClapInstance::new(&mite_mix::clap_entry, mite_mix::MiteMix::CLAP_ID);
         let mut state: Value = serde_json::from_slice(&plugin.save()).expect("JSON");
         state["fields"]["parts"] = r#"{"{A}":"Snare","{B}":"-"}"#.into();
+        state["fields"]["built"] = r#"{"{A}":{"body":0.55,"room":-6.0}}"#.into();
         assert!(plugin.load(&serde_json::to_vec(&state).expect("JSON")));
         plugin.save()
     });
