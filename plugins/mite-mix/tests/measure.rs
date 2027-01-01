@@ -51,7 +51,7 @@ fn value(set: &[Option<Vec<Effect>>], track: usize, effect: &str, name: &str) ->
 #[test]
 fn a_softer_recording_gets_lower_thresholds_and_nothing_else() {
     let ((plan, loud), (_, soft)) = (set_for(0.8), set_for(0.4));
-    for (i, n) in plan.new.iter().enumerate().filter(|(_, n)| n.name != "DRUM ROOM") {
+    for (i, n) in plan.new.iter().enumerate().filter(|(_, n)| !["DRUM SHORT", "DRUM LONG"].contains(&n.name)) {
         let threshold = |s: &[Option<Vec<Effect>>]| value(s, i, "Mite Comp", "Stage 1 Threshold") * 60.0 - 60.0;
         let (a, b) = (threshold(&loud), threshold(&soft));
         assert!((a - b - 6.0).abs() < 0.8, "{}: {a} {b}", n.name);
@@ -103,6 +103,31 @@ fn what_says_nothing_stays_unset() {
     assert!(measure(&tracks, &p, &vec![Some(Sound::silent(FS, 48_000)); NAMES.len()]).iter().all(Option::is_none));
 }
 
+/// The kick's input recorded onto an overhead track as well: no kick through the cymbals' chain.
+#[test]
+fn a_recording_that_is_there_twice_is_left_out() {
+    let names = ["OH Side", "Kick In", "SN Top", "SN Bot", "OH L"];
+    let k = kit(0.8);
+    let sounds = || vec![k[0].clone(), k[0].clone(), k[1].clone(), k[1].clone(), k[4].clone()];
+    let build = |said: bool| {
+        let (desk, project) = common::playing(&names, sounds());
+        if said {
+            desk.say(0, Some(mite_session::Part::Overhead));
+        }
+        desk.build(desk.picture());
+        while desk.listening().is_some() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let tracks = project.0.lock().unwrap().1.clone();
+        let of = |n: &str| tracks.iter().find(|t| t.name == n).and_then(|t| t.folder).map(|f| tracks[f].name.clone());
+        (of("OH Side"), of("SN Bot"), of("OH L"), desk.note())
+    };
+    let (side, bot, over, note) = build(false);
+    assert_eq!((side, bot.as_deref(), over.as_deref()), (None, Some("SNARE"), Some("OH")), "twice on the same drum is somebody's layering");
+    assert!(note.contains("OH Side is Kick In again, left out"), "{note}");
+    assert_eq!(build(true).0.as_deref(), Some("OH"), "the user said what it is");
+}
+
 /// All the way: the tracks are built with what was measured on them.
 #[test]
 fn a_build_sets_what_it_heard() {
@@ -112,6 +137,14 @@ fn a_build_sets_what_it_heard() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     let change = project.1.lock().unwrap().last().cloned().expect("built");
-    assert!(change.add.iter().all(|a| a.effects.iter().any(|e| e.on)), "{:?}", change.add);
+    assert!(change.add.iter().all(|a| a.effects.iter().all(|e| e.on)), "nothing is there switched off: {:?}", change.add);
+    for a in &change.add {
+        for e in a.effects.iter().filter(|e| e.name == "Mite Comp") {
+            assert!(e.set.contains(&("Stage 1 Detector", 0.0)), "{} listens to peaks", a.name);
+        }
+        for e in a.effects.iter().filter(|e| e.name == "Mite Verb") {
+            assert!(e.set.contains(&("Tone Band 1 On", 1.0)), "{} has its EQ", a.name);
+        }
+    }
     assert!(desk.note().contains("added and set"), "{}", desk.note());
 }

@@ -39,7 +39,8 @@ DRUMS          Comp > EQ > Sat
   hat, rooms, percussion
 OH             Comp > EQ                      beside the drums: what crushes them leaves the cymbals alone
 DRUM FAT       EQ > Comp                      parallel, sends from KICK, SNARE and TOMS
-DRUM ROOM      Verb, all wet                  sends from KICK, SNARE and TOMS
+DRUM SHORT     Verb, 0.7 s room, all wet      sends from KICK, SNARE and TOMS
+DRUM LONG      Verb, 2.4 s chamber, all wet   sends from SNARE and TOMS
 ```
 
 Macros for the snare, to be judged by ear before a window is drawn: Body, Crack, Wires, Ring, Bleed on
@@ -61,9 +62,16 @@ the bus; Smash and Room are the two sends.
     24 dB over what follows; +6.6, +4.4, +4.0 dB on the recording it was tuned by) and the ring where it
     stands clear of the bleed; Comp takes 4 dB off the middle hit (2 dB on DRUMS, 3 on OH, 12 on DRUM
     FAT); Sat is driven until the hits stand 1 to 1.5 dB less over the rest. Every effect leaves the level
-    as it was. DRUM FAT lies 9 dB under the drums, DRUM ROOM 15. A 6 dB softer recording gets 6 dB lower
+    as it was. DRUM FAT lies 9 dB under the drums, DRUM SHORT 14, DRUM LONG 18. A 6 dB softer recording gets 6 dB lower
     thresholds (tested).
-  - The EQs on DRUMS and OH are there, switched off: tone is taste. A bus whose tracks have other effects
+  - **Nothing is added switched off** (user, 2027-01-01: "every instrument fx chain is muted … verb has 0 eq"):
+    DRUMS gets +1.5 dB at 100 Hz and −2 at 400, OH −3 at 350 and +1.5 above 9 kHz (no low cut: it would
+    turn the phase against the close mics), both reverbs a low cut, a dip at the box and a high cut.
+    All detectors are Peak.
+  - **A recording that is there twice** (2027-01-01): a take had the kick's input on an overhead track too,
+    so a whole kick went through the cymbals' chain. Build compares what it reads; a track that repeats
+    another drum's recording is set to leave alone, and the window names it.
+  - A bus whose tracks have other effects
     on, or too few hits, is built with its chain off, and the window says so.
   - The undo step stays open until the new effects have their settings (an effect that plays takes them
     with its next audio block): closed at once, a later undo would bring back their defaults.

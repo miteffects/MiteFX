@@ -9,7 +9,7 @@ use std::time::Duration;
 use mite_plugin::log_position;
 use mite_plugin::reaper::TrackItems;
 use mite_plugin::session::{Add, Change, Effect, Open, SessionTrack};
-use crate::measure::{measure, Sound};
+use crate::measure::{eq_set, measure, verb_set, Sound, FAT_TONE, LONG, SHORT};
 use mite_session::{arrange, plan, recognise, Chain, Guess, Part, Place, Plan, Track};
 
 pub type Job = Box<dyn FnOnce() + Send>;
@@ -142,13 +142,33 @@ fn effects(chain: Chain) -> Vec<Effect> {
             let set = match (chain, name) {
                 // −34 dB, 8:1, 3 ms, 80 ms: it holds everything down.
                 (Chain::Fat, "Mite Comp") => vec![("Auto Makeup", 0.0), ("Stage 1 Threshold", 26.0 / 60.0), ("Stage 1 Ratio", log_position(1.0, 100.0, 8.0)), ("Stage 1 Attack", log_position(0.05, 250.0, 3.0)), ("Stage 1 Release", log_position(5.0, 2500.0, 80.0))],
-                // All wet: the dry drums are on their own tracks. 1.2 s.
-                (Chain::Room, "Mite Verb") => vec![("Mix", 1.0), ("Decay", log_position(0.1, 30.0, 1.2))],
+                (Chain::Fat, "Mite EQ") => eq_set(&FAT_TONE, 0.0),
+                (Chain::Short, _) => verb_set(&SHORT, 0.0),
+                (Chain::Long, _) => verb_set(&LONG, 0.0),
                 _ => Vec::new(),
             };
-            Effect { name, on: matches!(chain, Chain::Fat | Chain::Room), set }
+            Effect { name, on: matches!(chain, Chain::Fat | Chain::Short | Chain::Long), set }
         })
         .collect()
+}
+
+/// Tracks that hold another drum's recording, each with the one it repeats: an input recorded twice
+/// has one wrong name. A microphone at a drum is believed before one over the kit, then the first.
+fn repeats(tracks: &[Track], prints: &[Option<u64>]) -> Vec<(usize, usize)> {
+    let part = |i: usize| tracks[i].is.map(|g| g.part);
+    let far = |i: usize| match part(i) {
+        Some(Part::Kick | Part::Snare | Part::Tom) => 0,
+        Some(Part::Hat | Part::Percussion) => 1,
+        _ => 2,
+    };
+    let mut order: Vec<usize> = (0..tracks.len()).filter(|&i| prints[i].is_some()).collect();
+    order.sort_by_key(|&i| (far(i), i));
+    order.iter().enumerate().filter_map(|(k, &i)| order[..k].iter().find(|&&j| prints[j] == prints[i] && part(j) != part(i)).map(|&j| (i, j))).collect()
+}
+
+/// A number for what was recorded; `None`: nothing was.
+fn print_of(x: &[f32]) -> Option<u64> {
+    x.iter().any(|v| *v != 0.0).then(|| x.iter().fold(0xcbf2_9ce4_8422_2325, |h: u64, v| (h ^ u64::from(v.to_bits())).wrapping_mul(0x0100_0000_01b3)))
 }
 
 /// The plan as REAPER carries it out.
@@ -292,12 +312,13 @@ impl Desk {
 
     /// What the tracks the plan moves play, as their faders have them. `None` inside: a track that
     /// says nothing, or is heard through effects; `None`: it was given up.
-    fn hear(desk: &Weak<Self>, shown: &Picture) -> Option<Vec<Option<Sound>>> {
+    fn hear(desk: &Weak<Self>, shown: &Picture) -> Option<(Vec<Option<Sound>>, Vec<(usize, usize)>)> {
         let wanted: Vec<usize> = shown.plan.new.iter().flat_map(|n| n.holds.iter().copied()).filter(|&i| !shown.seen[i].changed).collect();
         let places: Vec<(usize, u32, (f64, f64))> = wanted.iter().filter_map(|&i| Self::ask(desk, move |p| p.plays(i)).map(|(rate, span)| (i, rate, span))).collect();
         let mut out: Vec<Option<Sound>> = vec![None; shown.seen.len()];
         // (All at the first one's rate: REAPER converts.)
-        let Some(&(_, rate, _)) = places.first() else { return Some(out) };
+        let Some(&(_, rate, _)) = places.first() else { return Some((out, Vec::new())) };
+        let mut prints = vec![None; shown.seen.len()];
         let (from, to) = places.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p.2 .0), b.max(p.2 .1)));
         let (from, len) = ((0.5 * (from + to - LISTEN_S)).max(from), (to - from).min(LISTEN_S));
         let (start, n) = ((from * f64::from(rate)) as i64, (len * f64::from(rate)) as usize);
@@ -314,10 +335,25 @@ impl Desk {
                 let part = Self::ask(desk, move |p| p.read(i, at, rate, want)).filter(|p| !p.is_empty())?;
                 x.extend(part);
             }
+            prints[i] = print_of(&x);
             let (l, r) = shown.seen[i].gain;
             out[i] = Some(Sound { rate: rate as f32, sides: [l, r].map(|g| x.iter().map(|v| v * g as f32).collect()) });
         }
-        Some(out)
+        Some((out, repeats(&shown.tracks, &prints)))
+    }
+
+    /// `shown` without the tracks that repeat another's recording, and what to say of them. (Where
+    /// the user said what a track is, it is that.)
+    fn without(&self, shown: Arc<Picture>, repeats: &[(usize, usize)]) -> (Arc<Picture>, String) {
+        let mut said = self.said();
+        let out: Vec<_> = repeats.iter().filter(|(i, _)| !said.contains_key(&shown.seen[*i].id)).collect();
+        if out.is_empty() {
+            return (shown, String::new());
+        }
+        said.extend(out.iter().map(|(i, _)| (shown.seen[*i].id.clone(), LEAVE.to_owned())));
+        self.set_said(said.clone());
+        let words: Vec<String> = out.iter().map(|(i, j)| format!("{} is {} again, left out", shown.seen[*i].name, shown.seen[*j].name)).collect();
+        (Arc::new(picture(shown.seen.clone(), &said)), words.join(", "))
     }
 
     /// Makes `shown` of the project: what the user saw when they pressed, or nothing. First it
@@ -331,9 +367,13 @@ impl Desk {
         let desk = Arc::downgrade(self);
         let started = mite_core::background::spawn("mite-mix-listen", move || {
             let heard = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let sounds = Self::hear(&desk, &shown)?;
-                desk.upgrade()?.say_heard(92);
-                Some(measure(&shown.tracks, &shown.plan, &sounds))
+                let (sounds, repeats) = Self::hear(&desk, &shown)?;
+                let (shown, words) = {
+                    let desk = desk.upgrade()?;
+                    desk.say_heard(92);
+                    desk.without(shown.clone(), &repeats)
+                };
+                Some((measure(&shown.tracks, &shown.plan, &sounds), shown, words))
             }));
             let Some(desk) = desk.upgrade() else { return };
             desk.on_main(|_, p| p.done_reading());
@@ -342,10 +382,10 @@ impl Desk {
             let measured = match heard {
                 Ok(Some(m)) => Some(m),
                 Ok(None) if stopped => None,
-                _ => Some(Vec::new()),
+                _ => Some((Vec::new(), shown, String::new())),
             };
             // (The button is a button again once the tracks are there.)
-            if !measured.filter(|_| !stopped).is_some_and(|m| desk.carry_out(shown, m)) {
+            if !measured.filter(|_| !stopped).is_some_and(|(m, shown, words)| desk.carry_out(shown, m, words)) {
                 desk.say_heard(0);
             }
         });
@@ -354,7 +394,7 @@ impl Desk {
         }
     }
 
-    fn carry_out(self: &Arc<Self>, shown: Arc<Picture>, measured: Vec<Option<Vec<Effect>>>) -> bool {
+    fn carry_out(self: &Arc<Self>, shown: Arc<Picture>, measured: Vec<Option<Vec<Effect>>>, words: String) -> bool {
         let asked = self.on_main(move |desk, project| {
             desk.heard.store(0, Ordering::Release);
             if lock(&desk.open).is_some() {
@@ -366,7 +406,9 @@ impl Desk {
                     let missing = open.missing.join(", ");
                     *lock(&desk.open) = Some(open);
                     let unset: Vec<&str> = shown.plan.new.iter().zip(measured.iter().map(Option::as_ref).chain(std::iter::repeat(None))).filter(|(_, m)| m.is_none()).map(|(n, _)| n.name).collect();
-                    if missing.is_empty() && unset.is_empty() {
+                    if !words.is_empty() {
+                        format!("{n} tracks added · {words}")
+                    } else if missing.is_empty() && unset.is_empty() {
                         format!("{n} tracks added and set · undo in REAPER takes them back")
                     } else if missing.is_empty() {
                         format!("{n} tracks added · not set: {}", unset.join(", "))

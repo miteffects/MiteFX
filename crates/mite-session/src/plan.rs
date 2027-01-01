@@ -35,8 +35,9 @@ pub enum Chain {
     Overheads,
     /// Parallel: crushed, beside the drums.
     Fat,
-    /// A reverb, all wet.
-    Room,
+    /// Reverbs, all wet: the room around the drums, and the tail behind them.
+    Short,
+    Long,
 }
 
 impl Chain {
@@ -46,7 +47,7 @@ impl Chain {
             Chain::Drums => &["Mite Comp", "Mite EQ", "Mite Sat"],
             Chain::Overheads => &["Mite Comp", "Mite EQ"],
             Chain::Fat => &["Mite EQ", "Mite Comp"],
-            Chain::Room => &["Mite Verb"],
+            Chain::Short | Chain::Long => &["Mite Verb"],
         }
     }
 }
@@ -83,7 +84,7 @@ impl Plan {
 
 /// The drums of a session: a bus each for kick, snare and toms in one for the drums, the overheads
 /// beside it (so that what crushes the drums leaves the cymbals alone), and from the three buses
-/// a send to FAT and one to ROOM.
+/// a send to FAT and to the short and the long reverb.
 pub fn plan(tracks: &[Track]) -> Plan {
     let mut plan = Plan::default();
     let part = |t: &Track| t.is.map(|g| g.part).filter(|_| !t.is_return);
@@ -118,11 +119,21 @@ pub fn plan(tracks: &[Track]) -> Plan {
     if !overheads.is_empty() && old_bus(&|t| part(t) == Some(Part::Overhead)).is_none() {
         plan.add("OH", Chain::Overheads, None, overheads);
     }
-    for (name, words, chain) in [("DRUM FAT", ["fat", "smash", "crush", "parallel"].as_slice(), Chain::Fat), ("DRUM ROOM", ["room", "long", "verb", "reverb"].as_slice(), Chain::Room)] {
+    let beside = [
+        ("DRUM FAT", ["fat", "smash", "crush", "parallel"].as_slice(), Chain::Fat),
+        ("DRUM SHORT", ["short", "room", "ambience"].as_slice(), Chain::Short),
+        ("DRUM LONG", ["long", "hall", "plate", "chamber", "verb", "reverb"].as_slice(), Chain::Long),
+    ];
+    for (name, words, chain) in beside {
+        // (A kick in a long reverb is mud.)
+        let feed: Vec<_> = feed.iter().filter(|f| chain != Chain::Long || f.0 != Part::Kick).collect();
+        if feed.is_empty() {
+            continue;
+        }
         let there = tracks.iter().any(|t| t.is_return && is_drums(t) && words.iter().any(|w| t.name.to_lowercase().contains(w)));
         if !there {
             let to = plan.add(name, chain, None, Vec::new());
-            plan.sends.extend(feed.iter().map(|&(p, from)| {
+            plan.sends.extend(feed.iter().map(|&&(p, from)| {
                 // The snare carries both; the kick's low end is the first thing to fill them up.
                 let db = match (p, chain) {
                     (Part::Kick, Chain::Fat) => -9,
@@ -204,17 +215,17 @@ mod tests {
     fn a_bare_kit_gets_its_buses_and_sends() {
         let s = session(&[("Kick In", None), ("OH L", None), ("SN Top", None), ("Kick Sub", None), ("SN Bot", None), ("Tom 1", None), ("Floor Tom", None), ("OH R", None), ("HH", None), ("Bass DI", None), ("Audio 7", None)]);
         let p = plan(&s);
-        assert_eq!(p.new.iter().map(|t| t.name).collect::<Vec<_>>(), ["DRUMS", "KICK", "SNARE", "TOMS", "OH", "DRUM FAT", "DRUM ROOM"]);
+        assert_eq!(p.new.iter().map(|t| t.name).collect::<Vec<_>>(), ["DRUMS", "KICK", "SNARE", "TOMS", "OH", "DRUM FAT", "DRUM SHORT", "DRUM LONG"]);
         assert_eq!((named(&p, "KICK").holds, named(&p, "SNARE").holds, named(&p, "TOMS").holds), (vec![0, 3], vec![2, 4], vec![5, 6]));
         assert_eq!((named(&p, "KICK").folder, named(&p, "OH").folder), (Some(Place::New(0)), None), "the cymbals stay out of what is crushed");
         assert_eq!(named(&p, "DRUMS").holds, [8]);
-        assert_eq!(p.sends.len(), 6);
+        assert_eq!(p.sends.len(), 8);
         assert!(p.new.iter().all(|t| !t.holds.contains(&9) && !t.holds.contains(&10)), "what is no drum stays where it is");
     }
 
     #[test]
     fn what_is_there_already_is_kept() {
-        let s = session(&[("DRUMS", None), ("KICK", Some(0)), ("Kick In", Some(1)), ("SNARE", Some(0)), ("SN Top", Some(3)), ("> DRUM FAT", None), ("> DRUM LONG", None)]);
+        let s = session(&[("DRUMS", None), ("KICK", Some(0)), ("Kick In", Some(1)), ("SNARE", Some(0)), ("SN Top", Some(3)), ("> DRUM FAT", None), ("> DRUM ROOM", None), ("> DRUM LONG", None)]);
         assert_eq!(plan(&s), Plan::default());
     }
 
@@ -222,9 +233,9 @@ mod tests {
     fn half_a_session_gets_the_other_half() {
         let s = session(&[("DRUMS", None), ("KICK", Some(0)), ("Kick In", Some(1)), ("SN Top", None), ("> DRUM FAT", None)]);
         let p = plan(&s);
-        assert_eq!(p.new.iter().map(|t| t.name).collect::<Vec<_>>(), ["SNARE", "DRUM ROOM"]);
+        assert_eq!(p.new.iter().map(|t| t.name).collect::<Vec<_>>(), ["SNARE", "DRUM SHORT", "DRUM LONG"]);
         assert_eq!(p.new[0].folder, Some(Place::Old(0)));
-        assert_eq!(p.sends, [Send { from: Place::Old(1), to: Place::New(1), db: -12 }, Send { from: Place::New(0), to: Place::New(1), db: -6 }]);
+        assert_eq!(p.sends, [Send { from: Place::Old(1), to: Place::New(1), db: -12 }, Send { from: Place::New(0), to: Place::New(1), db: -6 }, Send { from: Place::New(0), to: Place::New(2), db: -6 }]);
     }
 
     #[test]
@@ -241,13 +252,13 @@ mod tests {
     #[test]
     fn the_drums_come_together_where_the_first_of_them_was() {
         let s = session(&[("Click", None), ("Kick In", None), ("OH L", None), ("SN Top", None), ("Bass", None), ("HH", None)]);
-        assert_eq!(drawn(&s, &plan(&s)), ["Click", "DRUMS", "  KICK", "    Kick In", "  SNARE", "    SN Top", "  HH", "OH", "  OH L", "DRUM FAT", "DRUM ROOM", "Bass"]);
+        assert_eq!(drawn(&s, &plan(&s)), ["Click", "DRUMS", "  KICK", "    Kick In", "  SNARE", "    SN Top", "  HH", "OH", "  OH L", "DRUM FAT", "DRUM SHORT", "DRUM LONG", "Bass"]);
     }
 
     #[test]
     fn new_ones_join_the_drums_that_are_there() {
         let s = session(&[("Bass", None), ("DRUMS", None), ("KICK", Some(1)), ("Kick In", Some(2)), ("Vox", None), ("SN Top", None)]);
-        assert_eq!(drawn(&s, &plan(&s)), ["Bass", "DRUMS", "  KICK", "    Kick In", "  SNARE", "    SN Top", "DRUM FAT", "DRUM ROOM", "Vox"]);
+        assert_eq!(drawn(&s, &plan(&s)), ["Bass", "DRUMS", "  KICK", "    Kick In", "  SNARE", "    SN Top", "DRUM FAT", "DRUM SHORT", "DRUM LONG", "Vox"]);
     }
 
     #[test]

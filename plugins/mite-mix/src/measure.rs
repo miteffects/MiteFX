@@ -10,9 +10,9 @@ use std::array::from_fn;
 use mite_comp_core::params as comp;
 use mite_core::{ParamScale, ParamSpec};
 use mite_dsp::dynamics::{CompSettings, Compressor, Detector};
-use mite_dsp::eq::{BandSettings, BandType};
+use mite_dsp::eq::{BandSettings, BandType, DEFAULT_SLOPE};
 use mite_dsp::loudness::KWeighting;
-use mite_dsp::reverb::{Reverb, ReverbSettings};
+use mite_dsp::reverb::{Reverb, ReverbKind, ReverbSettings};
 use mite_dsp::sat::{SatSettings, Saturator};
 use mite_dsp::shape::{ShapeSettings, Shaper};
 use mite_plugin::log_position;
@@ -270,28 +270,27 @@ impl Through {
         self.go(Played::Sat(with(drive), out));
     }
 
-    /// What a crushed copy is better without: the lowest octave, which would hold the compressor
-    /// down, and the box.
-    fn clear(&mut self) {
-        use mite_eq_core::params as eq;
-        let (low, box_hz, box_db) = (90.0, 500.0, -4.0);
-        let mut s = [BandSettings::default(); eq::BANDS];
-        s[0] = BandSettings { enabled: true, kind: BandType::LowCut, freq: low, ..BandSettings::default() };
-        s[1] = BandSettings { enabled: true, freq: box_hz, gain_db: f64::from(box_db), q: 1.0, ..BandSettings::default() };
+    /// An EQ that leaves the level as it was.
+    fn eq(&mut self, tone: &[Tone]) {
+        let mut s = [BandSettings::default(); mite_eq_core::params::BANDS];
+        for (s, t) in s.iter_mut().zip(tone) {
+            *s = t.band();
+        }
         let mut e = mite_eq_core::dsp::EqEngine::new(self.sound.rate, &s, 0.0);
-        self.sound = self.sound.through(|c| { e.process(c, &s, 0.0, None, None); });
+        let y = self.sound.through(|c| { e.process(c, &s, 0.0, None, None); });
         debug_assert_eq!(e.latency(), 0);
-        self.effects.push(Effect {
-            name: "Mite EQ",
-            on: true,
-            set: vec![("Band 1 On", 1.0), ("Band 1 Type", choice(3, eq::TYPE.choices.len())), ("Band 1 Frequency", at(&eq::FREQ, low as f32)), ("Band 2 On", 1.0), ("Band 2 Frequency", at(&eq::FREQ, box_hz as f32)), ("Band 2 Gain", at(&eq::GAIN, box_db)), ("Band 2 Q", at(&eq::Q, 1.0))],
-        });
+        let out = round(self.sound.loudness() - y.loudness()).clamp(-24.0, 24.0);
+        self.effects.push(Effect { name: "Mite EQ", on: true, set: eq_set(tone, out) });
+        self.sound = y.louder(out);
     }
 
-    /// A room, as loud as `level` (dB, [`Sound::loudness`]).
-    fn room(&mut self, level: f32) {
+    /// A reverb, as loud as `level` (dB, [`Sound::loudness`]).
+    fn space(&mut self, space: &Space, level: f32) {
         use mite_verb_core::params as verb;
-        let s = ReverbSettings { decay_s: ROOM_S, ..ReverbSettings::default() };
+        let mut s = ReverbSettings { kind: ReverbKind::from_index(space.kind), decay_s: space.decay_s, predelay_ms: space.predelay_ms, ..ReverbSettings::default() };
+        for (s, t) in s.eq.iter_mut().zip(&space.tone) {
+            *s = t.band();
+        }
         let mut e = Box::new(Reverb::new(self.sound.rate, &s));
         let y = self.sound.through(|c| {
             let n = c[0].len();
@@ -300,13 +299,8 @@ impl Through {
             e.process([&dry[0], &dry[1]], [&mut l[..n], &mut r[..n]], true, &s);
         });
         let out = round(level - y.loudness()).clamp(verb::OUT_GAIN.min, verb::OUT_GAIN.max);
-        self.effects.push(Effect { name: "Mite Verb", on: true, set: vec![("Mix", 1.0), ("Decay", at(&verb::DECAY, ROOM_S)), ("Output", at(&verb::OUT_GAIN, out))] });
+        self.effects.push(Effect { name: "Mite Verb", on: true, set: verb_set(space, out) });
         self.sound = y.louder(out);
-    }
-
-    /// An effect that is there for the user's own taste.
-    fn leave(&mut self, name: &'static str) {
-        self.effects.push(Effect { name, on: false, set: Vec::new() });
     }
 }
 
@@ -353,10 +347,98 @@ struct Squeeze {
 /// Comp's characters by their place in its list.
 const CLEAN: usize = 0;
 const BUS: usize = 4;
-const ROOM_S: f32 = 1.2;
-/// How far under the drums the parallel tracks lie, dB: to be heard when they are taken away.
+/// How far under the drums the crushed copy lies, dB: to be heard when it is taken away.
 const FAT_UNDER_DB: f32 = 9.0;
-const ROOM_UNDER_DB: f32 = 15.0;
+
+/// One band of an EQ.
+#[derive(Clone, Copy)]
+pub struct Tone {
+    kind: BandType,
+    hz: f32,
+    db: f32,
+    q: f32,
+    /// A cut's place among the slopes.
+    slope: usize,
+}
+
+const fn bell(hz: f32, db: f32, q: f32) -> Tone {
+    Tone { kind: BandType::Bell, hz, db, q, slope: DEFAULT_SLOPE }
+}
+
+const fn cut(kind: BandType, hz: f32, slope: usize) -> Tone {
+    Tone { kind, hz, db: 0.0, q: std::f32::consts::FRAC_1_SQRT_2, slope }
+}
+
+/// 12 dB/oct.
+const GENTLE: usize = 1;
+
+impl Tone {
+    fn band(&self) -> BandSettings {
+        BandSettings { enabled: true, kind: self.kind, freq: f64::from(self.hz), gain_db: f64::from(self.db), q: f64::from(self.q), slope: self.slope, ..BandSettings::default() }
+    }
+
+    fn kind_at(&self) -> f64 {
+        choice(BandType::ALL.iter().position(|k| *k == self.kind).unwrap_or(0), BandType::ALL.len())
+    }
+}
+
+/// A little weight, and less of the box.
+const DRUMS_TONE: [Tone; 2] = [bell(100.0, 1.5, 0.8), bell(400.0, -2.0, 1.0)];
+/// The cymbals come forward when the shells' boom steps back. (Bells: a low cut would turn the
+/// phase against the close microphones.)
+const OH_TONE: [Tone; 2] = [bell(350.0, -3.0, 0.7), Tone { kind: BandType::HighShelf, hz: 9000.0, db: 1.5, q: std::f32::consts::FRAC_1_SQRT_2, slope: DEFAULT_SLOPE }];
+/// What a crushed copy is better without: the lowest octave, which would hold the compressor down,
+/// and the box.
+pub const FAT_TONE: [Tone; 2] = [cut(BandType::LowCut, 90.0, DEFAULT_SLOPE), bell(500.0, -4.0, 1.0)];
+
+/// A reverb beside the drums.
+pub struct Space {
+    /// Its place in Verb's list of types.
+    kind: usize,
+    decay_s: f32,
+    predelay_ms: f32,
+    /// No low end, no box, no hiss.
+    tone: [Tone; 3],
+    /// How far under the drums, dB.
+    under_db: f32,
+}
+
+/// The room around the kit: as good as glued to it.
+pub const SHORT: Space = Space { kind: ReverbKind::Room as usize, decay_s: 0.7, predelay_ms: 0.0, tone: [cut(BandType::LowCut, 180.0, DEFAULT_SLOPE), bell(450.0, -3.0, 1.0), cut(BandType::HighCut, 10_000.0, GENTLE)], under_db: 14.0 };
+/// The tail behind it, which waits until the hit is over.
+pub const LONG: Space = Space { kind: ReverbKind::Chamber as usize, decay_s: 2.4, predelay_ms: 25.0, tone: [cut(BandType::LowCut, 280.0, DEFAULT_SLOPE), bell(500.0, -3.0, 1.0), cut(BandType::HighCut, 7000.0, GENTLE)], under_db: 18.0 };
+
+type Set = Vec<(&'static str, f64)>;
+
+/// EQ's parameters for `tone`, and its output, dB.
+pub fn eq_set(tone: &[Tone], out: f32) -> Set {
+    use mite_eq_core::params as eq;
+    const NAMES: [[&str; 6]; 2] = [
+        ["Band 1 On", "Band 1 Type", "Band 1 Frequency", "Band 1 Gain", "Band 1 Q", "Band 1 Slope"],
+        ["Band 2 On", "Band 2 Type", "Band 2 Frequency", "Band 2 Gain", "Band 2 Q", "Band 2 Slope"],
+    ];
+    let mut set = vec![("Output", at(&eq::OUT_GAIN, out))];
+    for (n, t) in NAMES.iter().zip(tone) {
+        set.extend([(n[0], 1.0), (n[1], t.kind_at()), (n[2], at(&eq::FREQ, t.hz)), (n[3], at(&eq::GAIN, t.db)), (n[4], at(&eq::Q, t.q)), (n[5], choice(t.slope, eq::SLOPE.choices.len()))]);
+    }
+    set
+}
+
+/// Verb's parameters for `space`, and its output, dB.
+pub fn verb_set(space: &Space, out: f32) -> Set {
+    use mite_verb_core::params as verb;
+    const NAMES: [[&str; 6]; 3] = [
+        ["Tone Band 1 On", "Tone Band 1 Type", "Tone Band 1 Frequency", "Tone Band 1 Gain", "Tone Band 1 Q", "Tone Band 1 Slope"],
+        ["Tone Band 2 On", "Tone Band 2 Type", "Tone Band 2 Frequency", "Tone Band 2 Gain", "Tone Band 2 Q", "Tone Band 2 Slope"],
+        ["Tone Band 3 On", "Tone Band 3 Type", "Tone Band 3 Frequency", "Tone Band 3 Gain", "Tone Band 3 Q", "Tone Band 3 Slope"],
+    ];
+    // (All wet: the dry drums are on their own tracks.)
+    let mut set = vec![("Mix", 1.0), ("Type", choice(space.kind, verb::REVERB_TYPE.choices.len())), ("Decay", at(&verb::DECAY, space.decay_s)), ("Pre-delay", at(&verb::PREDELAY, space.predelay_ms)), ("Output", at(&verb::OUT_GAIN, out))];
+    for (n, t) in NAMES.iter().zip(&space.tone) {
+        set.extend([(n[0], 1.0), (n[1], t.kind_at()), (n[2], at(&verb::E_FREQ, t.hz)), (n[3], at(&verb::E_GAIN, t.db)), (n[4], at(&verb::E_Q, t.q)), (n[5], choice(t.slope, verb::E_SLOPE.choices.len()))]);
+    }
+    set
+}
 
 /// One drum's bus: what its effects are set to, from its own busiest stretch.
 fn drum(x: &Sound, part: Part) -> Option<Through> {
@@ -404,7 +486,7 @@ pub fn measure(tracks: &[Track], plan: &Plan, sounds: &[Option<Sound>]) -> Vec<O
         out[overheads] = raw[overheads].as_ref().and_then(|x| {
             let (mut t, here) = stretch_of(x)?;
             t.compress(&here, &Squeeze { character: BUS, ratio: 4.0, attack_ms: 7.5, release_ms: 60.0, cut_db: 3.0, level_db: 0.0 });
-            t.leave("Mite EQ");
+            t.eq(&OH_TONE);
             Some(t.effects)
         });
     }
@@ -447,20 +529,21 @@ pub fn measure(tracks: &[Track], plan: &Plan, sounds: &[Option<Sound>]) -> Vec<O
             Chain::Drums => {
                 let mut t = Through::new(kit.clone());
                 t.compress(&here, &Squeeze { character: BUS, ratio: 2.0, attack_ms: 30.0, release_ms: 120.0, cut_db: 2.0, level_db: 0.0 });
-                t.leave("Mite EQ");
+                t.eq(&DRUMS_TONE);
                 t.saturate(&here, 0.5);
                 Some(t.effects)
             }
             Chain::Fat => {
                 let mut t = Through::new(sent());
-                t.clear();
+                t.eq(&FAT_TONE);
                 let level_db = under - FAT_UNDER_DB - t.sound.loudness();
                 t.compress(&here, &Squeeze { character: CLEAN, ratio: 8.0, attack_ms: 3.0, release_ms: 80.0, cut_db: 12.0, level_db });
                 Some(t.effects)
             }
-            Chain::Room => {
+            Chain::Short | Chain::Long => {
+                let space = if n.chain == Chain::Short { SHORT } else { LONG };
                 let mut t = Through::new(sent());
-                t.room(under - ROOM_UNDER_DB);
+                t.space(&space, under - space.under_db);
                 Some(t.effects)
             }
             Chain::Drum | Chain::Overheads => continue,
