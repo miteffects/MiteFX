@@ -68,6 +68,27 @@ fn a_project_changed_since_is_left_alone() {
     assert_eq!(desk.note(), "The project has changed since");
 }
 
+/// Faders move while it listens, and after: neither stops the build nor takes back what it said.
+#[test]
+fn a_moved_fader_is_no_other_project() {
+    let (desk, project) = desk(&BARE);
+    let shown = desk.picture();
+    let fader = |v: f64| {
+        let mut p = project.0.lock().unwrap();
+        p.0 += 1;
+        p.1[3].gain = (v, v);
+        p.1[3].changed = !p.1[3].changed;
+    };
+    fader(0.5);
+    desk.build(shown);
+    built(&desk);
+    assert_eq!(project.1.lock().unwrap().len(), 1, "{}", desk.note());
+    fader(0.7);
+    desk.look();
+    assert!(desk.note().contains("tracks added"), "{}", desk.note());
+    assert_eq!(desk.picture().seen[3].gain, (0.7, 0.7), "the next build hears it as it is now");
+}
+
 /// However it goes on: an undo step left open would swallow all that the user does after it.
 #[test]
 fn the_undo_step_is_always_closed_once() {

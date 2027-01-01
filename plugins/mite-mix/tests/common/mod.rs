@@ -21,7 +21,7 @@ impl Project for Fake {
     }
     fn change(&self, c: &Change) -> Result<Open, &'static str> {
         let mut project = self.0.lock().unwrap();
-        if project.1 != c.seen {
+        if !SessionTrack::same(&project.1, &c.seen) {
             return Err("The project has changed since");
         }
         let mut all = c.seen.clone();

@@ -24,6 +24,15 @@ pub struct SessionTrack {
     pub changed: bool,
 }
 
+impl SessionTrack {
+    /// Whether these are the same tracks in the same places, however their faders and effects
+    /// have been moved since.
+    pub fn same(a: &[Self], b: &[Self]) -> bool {
+        let place = |t: &Self| Self { gain: (0.0, 0.0), changed: false, ..t.clone() };
+        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| place(a) == place(b))
+    }
+}
+
 /// Effects after which a track still plays what was recorded.
 const PLAIN: [&str; 4] = ["Mite Kit", "Mite Tuner", "Mite Analyzer", "Mite Mix"];
 
@@ -272,7 +281,7 @@ impl TrackItems {
                 return Err("Another project is in front");
             }
             let (mut tracks, now) = api.list(project);
-            if now != change.seen {
+            if !SessionTrack::same(&now, &change.seen) {
                 return Err("The project has changed since");
             }
             let mut counted: Vec<usize> = change.order.iter().map(|o| o.0).collect();

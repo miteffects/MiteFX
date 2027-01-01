@@ -254,8 +254,11 @@ impl Desk {
         let mut inner = lock(&self.inner);
         inner.edits = edits;
         if inner.picture.seen != seen {
+            // (A moved fader is no other project.)
+            if !SessionTrack::same(&inner.picture.seen, &seen) {
+                inner.note.clear();
+            }
             inner.picture = Arc::new(picture(seen, &inner.said));
-            inner.note.clear();
             drop(inner);
             self.changed();
         }

@@ -25,7 +25,7 @@ then works the real tracks from one window. Drums first, then the other parts of
 - Nothing is created without Build, and one undo takes all of it back.
 - A macro moves from where the setting is now, so a change made by hand survives it.
 - Automation goes on the real tracks, not on the macros.
-- **Nothing it adds delays the sound** (user, 2027-01-02: these mixes are needed while still recording): no
+- **Nothing it adds delays the sound** (user, 2027-01-01: these mixes are needed while still recording): no
   limiter, no lookahead, no linear phase, Sat at 1×. Even 5 samples can cost a whole buffer in REAPER.
 - REAPER only: it is the host that lets a plugin do this.
 
@@ -56,7 +56,7 @@ the bus; Smash and Room are the two sends.
   the tracks with what each is taken for (a menu corrects it, kept with the project), the project as
   Build would leave it, and Build. REAPER's side is `mite_plugin::session`. If the project has changed
   since it was drawn, nothing is done.
-  - **Build listens first** (2027-01-02, `measure`): two minutes from the song's middle, each bus through
+  - **Build listens first** (2027-01-01, `measure`): two minutes from the song's middle, each bus through
     the plugins' own engines on its busiest 12 s. Shape brings the attack up to a punch per drum (19, 25,
     24 dB over what follows; +6.6, +4.4, +4.0 dB on the recording it was tuned by) and the ring where it
     stands clear of the bleed; Comp takes 4 dB off the middle hit (2 dB on DRUMS, 3 on OH, 12 on DRUM
