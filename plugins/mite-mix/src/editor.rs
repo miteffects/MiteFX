@@ -15,7 +15,7 @@ use mite_ui::widgets::Help;
 use mite_ui::{Align, DrawCx, Key, MouseButton, ParamHost, TextStyle, UiEvent, View};
 
 use crate::desk::{Desk, Picture};
-use crate::macros::{Board, COUNT, KINDS, MICS};
+use crate::macros::{Board, KINDS, MICS};
 
 pub const ACCENT: &str = "utility";
 pub const WIDTH: f64 = 860.0;
@@ -81,7 +81,8 @@ impl ParamHost for Macros<'_> {
         self.spec(id).normalize(plain)
     }
     fn default_normalized(&self, id: &str) -> f32 {
-        self.spec(id).normalize(0.0)
+        let s = self.spec(id);
+        s.normalize(s.default)
     }
     fn begin_gesture(&self, id: &str) {
         self.0.take(self.of(id), self.plain(id, self.normalized(id)));
@@ -111,7 +112,7 @@ pub struct MixView {
     page: usize,
     /// Whether the macros are open; `None`: as soon as there is nothing to build.
     open: Option<bool>,
-    dials: [[Knob; COUNT]; KINDS.len()],
+    dials: Vec<Vec<Knob>>,
     /// It was Rebuild that was pressed last.
     rebuilds: bool,
 }
@@ -126,7 +127,7 @@ fn dial(page: usize, i: usize) -> Knob {
     let spec = KINDS[page].dials[i];
     let at = Point::new(MIDDLE + 74.0 + 104.0 * (i % 4) as f64, TOP + 58.0 + 140.0 * (i / 4) as f64);
     let mut k = Knob::new(spec, spec.name, if spec.min < 0.0 { KnobKind::Bipolar } else { KnobKind::Unipolar }, at, DIAL);
-    let names: [&[&str]; KINDS.len()] = [&["WEIGHT", "THUMP", "BOX", "KNOCK", "CLICK", "EDGE", "SUB"], &["BODY", "BOX", "CRACK", "SNAP", "SIZZLE", "RING", "WIRES"], &["WEIGHT", "BODY", "BOX", "KNOCK", "STICK", "EDGE", "FLOOR"], &["KIT", "BOX", "HARSH", "PING", "AIR", "WIDTH", "WASH", "DRIVE", "GLUE"]];
+    let names: [&[&str]; KINDS.len()] = [&["WEIGHT", "THUMP", "BOX", "KNOCK", "CLICK", "EDGE", "SUB"], &["BODY", "BOX", "CRACK", "SNAP", "SIZZLE", "RING", "WIRES"], &["WEIGHT", "BODY", "BOX", "KNOCK", "STICK", "EDGE", "FLOOR"], &["KIT", "BOX", "HARSH", "PING", "AIR", "WASH", "DRIVE", "GLUE", "SMASH", "ROOM"]];
     k.label = names[page].get(i).copied().unwrap_or_else(|| ["DRIVE", "PUNCH", "SMASH", "ROOM"][i - 7]);
     k
 }
@@ -138,7 +139,7 @@ fn room() -> usize {
 
 impl MixView {
     pub fn new(desk: Arc<Desk>) -> Self {
-        Self { taken: desk.changes(), shown: desk.picture(), desk, drawn: None, looked: None, first: [0; 2], over: None, menu: None, boards: Arc::default(), page: 0, open: None, dials: std::array::from_fn(|p| std::array::from_fn(|i| dial(p, i))), rebuilds: false }
+        Self { taken: desk.changes(), shown: desk.picture(), desk, drawn: None, looked: None, first: [0; 2], over: None, menu: None, boards: Arc::default(), page: 0, open: None, dials: (0..KINDS.len()).map(|p| (0..KINDS[p].dials.len()).map(|i| dial(p, i)).collect()).collect(), rebuilds: false }
     }
 
     /// A track is a source when it holds no others and is fed by none: those have a part.
@@ -221,7 +222,7 @@ impl MixView {
             if let Some(b) = self.boards.iter().find(|b| Self::page_rect(b.kind).contains(p)) {
                 return Some(Over::Open(b.kind));
             }
-            return (0..COUNT).find(|&i| self.dials[self.page][i].bounds().contains(p)).map(Over::Dial);
+            return (0..KINDS[self.page].dials.len()).find(|&i| self.dials[self.page][i].bounds().contains(p)).map(Over::Dial);
         }
         if !(TOP..BOTTOM).contains(&p.y) || !(0.0..WIDTH).contains(&p.x) {
             return None;
@@ -255,7 +256,7 @@ impl MixView {
             Some(Over::Open(_)) => "Its macros".into(),
             Some(Over::Back) => "All tracks".into(),
             Some(Over::Dial(i)) if self.board().is_none_or(|b| b.stands[i].is_none()) => format!("{}: {} — {}", KINDS[self.page].dials[i].name, KINDS[self.page].says[i], if MICS.contains(&KINDS[self.page].dials[i].id) { "there is none" } else if self.board().is_some_and(|b| self.desk.by_hand().contains(&b.track)) { "not on these tracks yet, and Rebuild leaves them as you set them; with Shift it puts it there" } else { "not on these tracks yet, Rebuild puts it there" }),
-            Some(Over::Dial(i)) => format!("{}: {} — at 0 nothing is done, double click takes it there", KINDS[self.page].dials[i].name, KINDS[self.page].says[i]),
+            Some(Over::Dial(i)) => format!("{}: {} — at {} nothing is done, double click takes it there", KINDS[self.page].dials[i].name, KINDS[self.page].says[i], if KINDS[self.page].dials[i].unit == "Hz" { "20 Hz" } else { "0" }),
             Some(Over::Rebuild) if self.desk.listening().is_none() => "Listens again and sets anew what you have not set by hand — with Shift: everything but faders and sends".into(),
             Some(Over::Rebuild) => "Listening to your tracks — click to stop, nothing has changed yet".into(),
             Some(Over::Build) if self.desk.listening().is_some() => "Listening to your tracks — click to stop, nothing has changed yet".into(),
@@ -374,7 +375,7 @@ impl MixView {
         let host = Macros(&desk, self.page);
         let Some(board) = self.board().cloned() else { return false };
         // (All of them hear of it, so that one left by the pointer goes dark.)
-        (0..COUNT).filter(|&i| board.stands[i].is_some()).fold(false, |any, i| self.dials[self.page][i].event(event, &host) | any)
+        (0..KINDS[self.page].dials.len()).filter(|&i| board.stands[i].is_some()).fold(false, |any, i| self.dials[self.page][i].event(event, &host) | any)
     }
 
     fn holds(&self) -> bool {

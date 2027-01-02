@@ -12,7 +12,7 @@ use mite_core::{ParamScale, ParamSpec};
 use mite_dsp::align::Role;
 use mite_dsp::auto_gain::{heard_before, Measured as Exact, Sample};
 use mite_dsp::dynamics::{CompSettings, Compressor, Detector};
-use mite_dsp::eq::{BandSettings, BandType, Dynamics, Placement, DEFAULT_SLOPE};
+use mite_dsp::eq::{BandSettings, BandType, Dynamics, DEFAULT_SLOPE};
 use mite_dsp::loudness::KWeighting;
 use mite_dsp::reverb::{Reverb, ReverbKind, ReverbSettings};
 use mite_dsp::sat::{Model, SatSettings, Saturator};
@@ -441,16 +441,16 @@ pub struct Tone {
     slope: usize,
     /// Spectral: how far it moves what stands out of its surroundings, dB, and how it finds it.
     rings: Option<(f32, &'static Rings)>,
-    /// Only what differs between left and right.
-    sides: bool,
+    /// A place kept free.
+    off: bool,
 }
 
 const fn bell(hz: f32, db: f32, q: f32) -> Tone {
-    Tone { kind: BandType::Bell, hz, db, q, slope: DEFAULT_SLOPE, rings: None, sides: false }
+    Tone { kind: BandType::Bell, hz, db, q, slope: DEFAULT_SLOPE, rings: None, off: false }
 }
 
 const fn cut(kind: BandType, hz: f32, slope: usize) -> Tone {
-    Tone { kind, hz, db: 0.0, q: std::f32::consts::FRAC_1_SQRT_2, slope, rings: None, sides: false }
+    Tone { kind, hz, db: 0.0, q: std::f32::consts::FRAC_1_SQRT_2, slope, rings: None, off: false }
 }
 
 /// 12 dB/oct.
@@ -461,7 +461,7 @@ const STEEPER: usize = 2;
 impl Tone {
     fn band(&self) -> BandSettings {
         let dynamics = self.rings.map_or_else(Dynamics::default, |(range_db, how)| Dynamics { enabled: true, spectral: true, relative: true, relative_db: f64::from(how.over_db), ratio: f64::from(how.ratio), range_db: f64::from(range_db), attack_ms: f64::from(how.attack_ms), release_ms: f64::from(how.release_ms), smoothing: f64::from(how.smooth) / 100.0, ..Dynamics::default() });
-        BandSettings { dynamics, enabled: true, kind: self.kind, freq: f64::from(self.hz), gain_db: f64::from(self.db), q: f64::from(self.q), slope: self.slope, placement: if self.sides { Placement::Side } else { Placement::Stereo } }
+        BandSettings { dynamics, enabled: !self.off, kind: self.kind, freq: f64::from(self.hz), gain_db: f64::from(self.db), q: f64::from(self.q), slope: self.slope, ..BandSettings::default() }
     }
 
     fn kind_at(&self) -> f64 {
@@ -470,7 +470,7 @@ impl Tone {
 }
 
 const fn shelf(kind: BandType, hz: f32, db: f32) -> Tone {
-    Tone { kind, hz, db, q: std::f32::consts::FRAC_1_SQRT_2, slope: DEFAULT_SLOPE, rings: None, sides: false }
+    Tone { kind, hz, db, q: std::f32::consts::FRAC_1_SQRT_2, slope: DEFAULT_SLOPE, rings: None, off: false }
 }
 
 /// The drums together: weight, less of what all of them have in the middle, edge and air.
@@ -561,16 +561,13 @@ fn tone(part: Part, s: &Spectrum) -> Vec<Tone> {
         Part::Overhead => {
             let top = s.mean(300.0, 1000.0);
             vec![
-                cut(BandType::LowCut, 40.0, GENTLE),
-                shelf(BandType::LowShelf, 160.0, s.toward(top, (80.0, 200.0), -9.0, (-9.0, -4.0))),
+                // (Kit: from 120 Hz up as deep as the 8 dB shelf a real kit wanted, and cleaner under it.)
+                cut(BandType::LowCut, 150.0, GENTLE),
+                Tone { off: true, ..bell(160.0, 0.0, 1.0) },
                 bell(450.0, -4.5, 1.0),
                 bell(6000.0, s.toward(top, (4500.0, 7500.0), -6.0, (1.5, 5.0)), 1.3),
                 shelf(BandType::HighShelf, 11_000.0, s.toward(top, (9000.0, 14_000.0), -8.0, (2.0, 6.0))),
                 Tone { rings: Some((-3.0, &HARSH)), ..bell(HARSH.hz, -1.2, HARSH.q) },
-                // The sides, over the lows, which stay in the middle; and a little more of their top.
-                // (How wide it is to be is the user's: their own faders and pans say so first.)
-                Tone { sides: true, ..shelf(BandType::HighShelf, 250.0, 0.0) },
-                Tone { sides: true, ..shelf(BandType::HighShelf, 8000.0, 0.0) },
             ]
         }
         // (Toms of several sizes in one: the floor's note and the racks'.)
@@ -661,15 +658,14 @@ pub const LONG: Space = Space { kind: ReverbKind::Chamber as usize, decay_s: 2.4
 type Set = Vec<(&'static str, f64)>;
 
 /// What a host calls the settings of EQ's first bands.
-pub const EQ_NAMES: [[&str; 7]; 8] = [
-    ["Band 1 On", "Band 1 Type", "Band 1 Frequency", "Band 1 Gain", "Band 1 Q", "Band 1 Slope", "Band 1 Stereo"],
-    ["Band 2 On", "Band 2 Type", "Band 2 Frequency", "Band 2 Gain", "Band 2 Q", "Band 2 Slope", "Band 2 Stereo"],
-    ["Band 3 On", "Band 3 Type", "Band 3 Frequency", "Band 3 Gain", "Band 3 Q", "Band 3 Slope", "Band 3 Stereo"],
-    ["Band 4 On", "Band 4 Type", "Band 4 Frequency", "Band 4 Gain", "Band 4 Q", "Band 4 Slope", "Band 4 Stereo"],
-    ["Band 5 On", "Band 5 Type", "Band 5 Frequency", "Band 5 Gain", "Band 5 Q", "Band 5 Slope", "Band 5 Stereo"],
-    ["Band 6 On", "Band 6 Type", "Band 6 Frequency", "Band 6 Gain", "Band 6 Q", "Band 6 Slope", "Band 6 Stereo"],
-    ["Band 7 On", "Band 7 Type", "Band 7 Frequency", "Band 7 Gain", "Band 7 Q", "Band 7 Slope", "Band 7 Stereo"],
-    ["Band 8 On", "Band 8 Type", "Band 8 Frequency", "Band 8 Gain", "Band 8 Q", "Band 8 Slope", "Band 8 Stereo"],
+pub const EQ_NAMES: [[&str; 6]; 7] = [
+    ["Band 1 On", "Band 1 Type", "Band 1 Frequency", "Band 1 Gain", "Band 1 Q", "Band 1 Slope"],
+    ["Band 2 On", "Band 2 Type", "Band 2 Frequency", "Band 2 Gain", "Band 2 Q", "Band 2 Slope"],
+    ["Band 3 On", "Band 3 Type", "Band 3 Frequency", "Band 3 Gain", "Band 3 Q", "Band 3 Slope"],
+    ["Band 4 On", "Band 4 Type", "Band 4 Frequency", "Band 4 Gain", "Band 4 Q", "Band 4 Slope"],
+    ["Band 5 On", "Band 5 Type", "Band 5 Frequency", "Band 5 Gain", "Band 5 Q", "Band 5 Slope"],
+    ["Band 6 On", "Band 6 Type", "Band 6 Frequency", "Band 6 Gain", "Band 6 Q", "Band 6 Slope"],
+    ["Band 7 On", "Band 7 Type", "Band 7 Frequency", "Band 7 Gain", "Band 7 Q", "Band 7 Slope"],
 ];
 
 /// How far the spectral band goes.
@@ -682,10 +678,7 @@ pub fn eq_set(tone: &[Tone], out: f32) -> Set {
     use mite_eq_core::params as eq;
     let mut set = vec![("Output", at(&eq::OUT_GAIN, out))];
     for (n, t) in EQ_NAMES.iter().zip(tone) {
-        set.extend([(n[0], 1.0), (n[1], t.kind_at()), (n[2], at(&eq::FREQ, t.hz)), (n[3], at(&eq::GAIN, t.db)), (n[4], at(&eq::Q, t.q)), (n[5], choice(t.slope, eq::SLOPE.choices.len()))]);
-    }
-    for (n, t) in EQ_NAMES.iter().zip(tone).filter(|(_, t)| t.sides) {
-        set.push((n[6], choice(if t.sides { Placement::Side as usize } else { 0 }, eq::STEREO.choices.len())));
+        set.extend([(n[0], f64::from(u8::from(!t.off))), (n[1], t.kind_at()), (n[2], at(&eq::FREQ, t.hz)), (n[3], at(&eq::GAIN, t.db)), (n[4], at(&eq::Q, t.q)), (n[5], choice(t.slope, eq::SLOPE.choices.len()))]);
     }
     if let Some((range, how)) = tone.get(RING_PLACE).and_then(|t| t.rings) {
         set.extend([
@@ -733,11 +726,11 @@ pub fn through_bus(x: &Sound, now: impl Fn(&str, &str) -> Option<f64>) -> Sound 
     let shape = |name| now("Mite Shape", name).map_or(0.0, |v| (2.0 * v as f32 - 1.0) * 18.0);
     let mut s = ShapeSettings::default();
     (s.bands[0].attack_db, s.bands[0].sustain_db) = (shape("Band 1 Attack"), shape("Band 1 Sustain"));
-    let tone: Vec<Tone> = EQ_NAMES.iter().enumerate().filter(|(_, n)| now("Mite EQ", n[0]).is_some_and(|v| v > 0.5)).map(|(i, n)| {
+    let tone: Vec<Tone> = EQ_NAMES.iter().enumerate().map(|(i, n)| {
         let pick = |k: usize, of: usize| (now("Mite EQ", n[k]).unwrap_or(0.0) * (of - 1) as f64).round() as usize;
         let hz = of(&eq::FREQ, "Mite EQ", n[2]);
         let how = if hz > 1000.0 { &HARSH } else { &RINGS };
-        Tone { kind: BandType::ALL[pick(1, BandType::ALL.len())], hz, sides: pick(6, Placement::ALL.len()) == Placement::Side as usize, db: of(&eq::GAIN, "Mite EQ", n[3]), q: of(&eq::Q, "Mite EQ", n[4]), slope: pick(5, eq::SLOPE.choices.len()), rings: (i == RING_PLACE && now("Mite EQ", "Band 6 Spectral").is_some_and(|v| v > 0.5)).then(|| (of(&eq::RANGE, "Mite EQ", RING_RANGE), how)) }
+        Tone { off: now("Mite EQ", n[0]).is_none_or(|v| v <= 0.5), kind: BandType::ALL[pick(1, BandType::ALL.len())], hz, db: of(&eq::GAIN, "Mite EQ", n[3]), q: of(&eq::Q, "Mite EQ", n[4]), slope: pick(5, eq::SLOPE.choices.len()), rings: (i == RING_PLACE && now("Mite EQ", "Band 6 Spectral").is_some_and(|v| v > 0.5)).then(|| (of(&eq::RANGE, "Mite EQ", RING_RANGE), how)) }
     }).collect();
     let mut c = CompSettings { style: mite_comp_core::characters::style(CLEAN, Default::default), ..CompSettings::default() };
     let stage = &mut c.stages[0];
@@ -821,8 +814,6 @@ pub struct Measured {
     pub effects: Vec<Option<Vec<Effect>>>,
     /// The faders of what goes to the master, dB: all the same, so that the loudest hit fits.
     pub down_db: f32,
-    /// Several overhead microphones, and all of them in the middle: there is nothing to widen.
-    pub mono: bool,
 }
 
 /// The loudest hit of the whole kit comes to this, dBFS: nothing holds it but headroom.
@@ -852,8 +843,6 @@ pub fn measure(tracks: &[Track], plan: &Plan, sounds: &[Option<Sound>]) -> Measu
     });
     let mut out: Vec<Option<Vec<Effect>>> = drums.iter().map(|d| d.as_ref().map(|t| t.effects.clone())).collect();
 
-    let mono = plan.new.iter().zip(&raw).any(|(n, x)| n.chain == Chain::Overheads && n.holds.len() > 1 && x.as_ref().is_some_and(|x| !x.is_empty() && x.sides[0] == x.sides[1]));
-
     // Then all together, where there is most of everything. (An older bus is not known.)
     let buses: Vec<usize> = (0..plan.new.len()).filter(|&i| plan.new[i].chain == Chain::Drum).collect();
     let known = !buses.is_empty() && buses.iter().all(|&i| raw[i].is_some()) && plan.sends.iter().all(|s| matches!(s.from, Place::New(_)));
@@ -864,10 +853,10 @@ pub fn measure(tracks: &[Track], plan: &Plan, sounds: &[Option<Sound>]) -> Measu
         over_all = Some(all);
     }
     if !known {
-        return Measured { effects: out, down_db: 0.0, mono };
+        return Measured { effects: out, down_db: 0.0 };
     }
     let whole = |i: usize| raw[i].as_ref().filter(|x| !x.is_empty());
-    let Some(first) = buses.iter().find_map(|&i| whole(i)) else { return Measured { effects: out, down_db: 0.0, mono } };
+    let Some(first) = buses.iter().find_map(|&i| whole(i)) else { return Measured { effects: out, down_db: 0.0 } };
     let longest = (0..plan.new.len()).filter_map(whole).map(Sound::len).max().unwrap_or(0);
     let mut all = Sound::silent(first.rate, longest);
     buses.iter().filter_map(|&i| whole(i)).for_each(|x| all.add(x, 1.0));
@@ -884,7 +873,7 @@ pub fn measure(tracks: &[Track], plan: &Plan, sounds: &[Option<Sound>]) -> Measu
     (0..plan.new.len()).filter(|&i| plan.new[i].chain == Chain::Drums).filter_map(whole).for_each(|x| kit.add(&x.part(from, len), 1.0));
     let here = hits(&kit);
     if here.len() < FEWEST {
-        return Measured { effects: out, down_db: 0.0, mono };
+        return Measured { effects: out, down_db: 0.0 };
     }
     let under = kit.loudness();
     for (i, n) in plan.new.iter().enumerate() {
@@ -954,7 +943,7 @@ pub fn measure(tracks: &[Track], plan: &Plan, sounds: &[Option<Sound>]) -> Measu
         over_all.iter().for_each(|x| all.add(x, 1.0));
         all.peak(0, longest)
     });
-    Measured { effects: out, mono, down_db: round((KIT_TOP_DB - top).clamp(-18.0, 0.0)) }
+    Measured { effects: out, down_db: round((KIT_TOP_DB - top).clamp(-18.0, 0.0)) }
 }
 
 /// The busiest stretch of `x`, and where the hits are in it.

@@ -5,7 +5,7 @@
 //! Every dial both ways: what it does to each part of the sound; then every pair, for how much of
 //! what a dial does is left with the other one turned up or down.
 
-use mite_mix::macros::{self, Levels, COUNT, KINDS};
+use mite_mix::macros::{self, Levels, KINDS};
 use mite_mix::measure::{hits, lined_up, through_bus};
 use mite_plugin::session::Handle;
 use mite_mix::measure::{measure, Sound};
@@ -39,7 +39,7 @@ const KICK: [&str; 12] = ["weight", "thump", "box", "knock", "click", "edge", "a
 
 const TOMS: [&str; 12] = ["weight", "body", "box", "knock", "stick", "edge", "attack", "tail", "crest", "drive", "peak", "loud"];
 
-const OVER: [&str; 12] = ["kit", "box", "harsh", "ping", "air", "width", "attack", "tail", "crest", "drive", "peak", "loud"];
+const OVER: [&str; 12] = ["kit", "box", "harsh", "ping", "air", "-", "attack", "tail", "crest", "drive", "peak", "loud"];
 
 /// The overheads: `oh` with the pair panned left and right, `mono` all in the middle.
 fn over() -> bool {
@@ -103,9 +103,7 @@ fn listen(y: &Sound, hits: &[usize], rings: &[f32]) -> [f32; 12] {
     let ring = rings.iter().map(|r| tone(y, hits, *r)).sum::<f32>().log10() * 10.0 - loud;
     let (front, body, tail) = (band(y, hits, 30.0, 20_000.0, (0.0, 8.0)), band(y, hits, 30.0, 20_000.0, (15.0, 60.0)), band(y, hits, 30.0, 20_000.0, (100.0, 250.0)));
     if over() {
-        let part = |way: f32| Sound { rate: y.rate, sides: std::array::from_fn(|_| y.sides[0].iter().zip(&y.sides[1]).map(|(l, r)| 0.5 * (l + way * r)).collect()) };
-        let width = part(-1.0).loudness() - part(1.0).loudness();
-        return [b(60.0, 150.0), b(380.0, 530.0), b(2400.0, 3700.0), b(5000.0, 7200.0), b(11_000.0, 16_000.0), width, front - body, tail - body, peak - loud, 0.0, peak, loud];
+        return [b(60.0, 150.0), b(380.0, 530.0), b(2400.0, 3700.0), b(5000.0, 7200.0), b(11_000.0, 16_000.0), 0.0, front - body, tail - body, peak - loud, 0.0, peak, loud];
     }
     if toms() {
         return [b(68.0, 92.0), b(128.0, 175.0), b(380.0, 530.0), b(1500.0, 2150.0), b(3800.0, 5400.0), b(7000.0, 9200.0), front - body, tail - body, peak - loud, 0.0, peak, loud];
@@ -122,7 +120,8 @@ fn hear_raw(x: &Sound, hits: &[usize], rings: &[f32]) -> [f32; 12] {
 
 fn main() {
     let (kind, parts) = if over() { (3, OVER) } else if toms() { (2, TOMS) } else if kick() { (0, KICK) } else { (1, SNARE) };
-    let dials = &KINDS[kind].dials;
+    let dials = KINDS[kind].dials;
+    let count = dials.len();
     let folder = std::env::args().nth(1).expect("a folder");
     let mut files: Vec<_> = std::fs::read_dir(&folder).expect("folder").filter_map(|f| Some(f.ok()?.path())).filter(|p| p.extension().is_some_and(|e| e == "wav")).collect();
     files.sort();
@@ -163,7 +162,7 @@ fn main() {
     }
     for (n, e) in plan.new.iter().zip(&set.effects).filter(|(n, _)| over() && n.name == "OH") {
         let v = |fx: &str, name: &str| e.iter().flatten().find(|e| e.name == fx).and_then(|e| e.set.iter().find(|s| s.0 == name)).map_or(f64::NAN, |s| s.1);
-        println!("{}: mono {}, threshold {:.1}, out {:.1}, drive {:.1}, whole mix down {}", n.name, set.mono, v("Mite Comp", "Stage 1 Threshold") * 60.0 - 60.0, v("Mite Sat", "Output") * 48.0 - 24.0, v("Mite Sat", "Band 1 Drive") * 60.0, set.down_db);
+        println!("{}: threshold {:.1}, out {:.1}, drive {:.1}, whole mix down {}", n.name, v("Mite Comp", "Stage 1 Threshold") * 60.0 - 60.0, v("Mite Sat", "Output") * 48.0 - 24.0, v("Mite Sat", "Band 1 Drive") * 60.0, set.down_db);
     }
     // The three notes that stand out most between 200 and 400 Hz.
     let notes: Vec<(f32, f32)> = (195..=405).map(|hz| (hz as f32, 10.0 * tone(&mix(1.0), &hits, hz as f32).max(1e-12).log10())).collect();
@@ -171,7 +170,7 @@ fn main() {
     tops.sort_by(|a, b| b.1.total_cmp(&a.1));
     let rings: Vec<f32> = tops.iter().take(3).map(|t| t.0).collect();
     let base = bus.learn(&start);
-    let stand: [f64; COUNT] = std::array::from_fn(|i| bus.stands(i, &start).unwrap_or(0.0));
+    let stand: Vec<f64> = (0..count).map(|i| bus.stands(i, &start).unwrap_or(0.0)).collect();
     let play = |turns: &[(usize, f64)]| {
         let mut now = start.clone();
         for (i, to) in turns {
@@ -201,9 +200,9 @@ fn main() {
     println!("{} hits, rings {rings:?}", hits.len());
     println!("{:>10} {}", "", parts.map(|p| format!("{p:>6}")).join(" "));
     println!("{:>10} {}", "as built", zero.map(|v| format!("{v:>6.1}")).join(" "));
-    println!("{:>10} {}", "stands at", dials.iter().zip(stand).map(|(s, v)| format!("{} {v:.1}{}", s.name, s.unit)).collect::<Vec<_>>().join(", "));
+    println!("{:>10} {}", "stands at", dials.iter().zip(&stand).map(|(s, v)| format!("{} {v:.1}{}", s.name, s.unit)).collect::<Vec<_>>().join(", "));
     // Nothing at 0: what comes out is what went in, but for the low cut.
-    let (none, at0) = play(&(0..COUNT).map(|i| (i, 0.0)).collect::<Vec<_>>());
+    let (none, at0) = play(&(0..count).map(|i| (i, f64::from(dials[i].default))).collect::<Vec<_>>());
     let raw = hear_raw(&mix(1.0), &hits, &rings);
     println!("{:>10} {}", "all at 0", (0..12).map(|p| format!("{:>+6.1}", none[p] - raw[p])).collect::<Vec<_>>().join(" "));
     let (dry, out) = (mix(1.0), through_bus(&mix(1.0), |e, n| if n == "Band 1 On" { Some(0.0) } else { at0.iter().find(|(h, _)| matches!(h, Handle::Param { effect, name, .. } if *effect == e && *name == n)).map(|h| *h.1) }));
@@ -211,7 +210,7 @@ fn main() {
     // A third of the dial either way from where it stands, as far as it goes.
     let far = |i: usize| { let (min, max) = (f64::from(dials[i].min), f64::from(dials[i].max)); let by = if min < 0.0 { 6.0 } else { max / 4.0 }; ((stand[i] - by).max(min), (stand[i] + by).min(max)) };
     let turned: Vec<[[f32; 12]; 2]> = std::thread::scope(|s| {
-        let work: Vec<_> = (0..COUNT).map(|i| { let play = &play; s.spawn(move || [play(&[(i, far(i).0)]).0, play(&[(i, far(i).1)]).0]) }).collect();
+        let work: Vec<_> = (0..count).map(|i| { let play = &play; s.spawn(move || [play(&[(i, far(i).0)]).0, play(&[(i, far(i).1)]).0]) }).collect();
         work.into_iter().map(|w| w.join().expect("play")).collect()
     });
     for (i, t) in turned.iter().enumerate() {
@@ -235,20 +234,20 @@ fn main() {
         println!("{name:>10} {}", (0..24).map(|k| 190.0 + 10.0 * k as f32).map(|hz| format!("{:>+5.1}", 10.0 * (tone(y, &hits, hz) / tone(&none, &hits, hz)).log10())).collect::<Vec<_>>().join(" "));
     }
     }
-    let own = if over() { [0, 1, 2, 3, 4, 5, 7, 9, usize::MAX, usize::MAX, usize::MAX] } else if kick() { [0, 1, 2, 3, 4, 5, usize::MAX, 9, usize::MAX, usize::MAX, usize::MAX] } else { [0, 2, 3, 4, 5, 1, usize::MAX, 9, usize::MAX, usize::MAX, usize::MAX] };
+    let own = if over() { [0, 1, 2, 3, 4, 7, 9, usize::MAX, usize::MAX, usize::MAX, usize::MAX] } else if kick() { [0, 1, 2, 3, 4, 5, usize::MAX, 9, usize::MAX, usize::MAX, usize::MAX] } else { [0, 2, 3, 4, 5, 1, usize::MAX, 9, usize::MAX, usize::MAX, usize::MAX] };
     println!("\nwhat is left of each (row) with another (column) up / down, %");
-    println!("{:>8} {}", "", dials.map(|s| format!("{:>11}", s.name)).join(" "));
-    for i in (0..COUNT).filter(|&i| own[i] != usize::MAX) {
+    println!("{:>8} {}", "", dials.iter().map(|s| format!("{:>11}", s.name)).collect::<Vec<_>>().join(" "));
+    for i in (0..count).filter(|&i| own[i] != usize::MAX) {
         let p = own[i];
         let alone = turned[i][1][p] - turned[i][0][p];
         let row: Vec<String> = std::thread::scope(|s| {
-            let work: Vec<_> = (0..COUNT).map(|k| { let play = &play; s.spawn(move || if k == i { "-".to_owned() } else { let with = |by: f64| { let d = play(&[(k, by), (i, far(i).1)]).0[p] - play(&[(k, by), (i, far(i).0)]).0[p]; (100.0 * d / alone).round() }; format!("{} / {}", with(far(k).1), with(far(k).0)) }) }).collect();
+            let work: Vec<_> = (0..count).map(|k| { let play = &play; s.spawn(move || if k == i { "-".to_owned() } else { let with = |by: f64| { let d = play(&[(k, by), (i, far(i).1)]).0[p] - play(&[(k, by), (i, far(i).0)]).0[p]; (100.0 * d / alone).round() }; format!("{} / {}", with(far(k).1), with(far(k).0)) }) }).collect();
             work.into_iter().map(|w| w.join().expect("play")).collect()
         });
         println!("{:>8} {}", dials[i].name, row.iter().map(|r| format!("{r:>11}")).collect::<Vec<_>>().join(" "));
     }
     // All the way, together: where the settings end up.
-    for (what, turns) in [("all up", (0..COUNT).map(|i| (i, f64::from(dials[i].max))).collect::<Vec<_>>()), ("all down", (0..COUNT).map(|i| (i, f64::from(dials[i].min))).collect())] {
+    for (what, turns) in [("all up", (0..count).map(|i| (i, f64::from(dials[i].max))).collect::<Vec<_>>()), ("all down", (0..count).map(|i| (i, f64::from(dials[i].min))).collect())] {
         let (out, now) = play(&turns);
         println!("\n{what}: {}", (0..12).map(|p| format!("{} {:+.1}", parts[p], out[p] - zero[p])).collect::<Vec<_>>().join(", "));
         let mut all: Vec<String> = now.iter().filter(|(h, v)| start[*h] != **v).filter_map(|(h, v)| if let Handle::Param { effect, name, .. } = h { Some(format!("{effect} {name} {:.3} -> {v:.3}{}", start[h], if *v <= 0.0 || *v >= 1.0 { "  AT ITS END" } else { "" })) } else { None }).collect();

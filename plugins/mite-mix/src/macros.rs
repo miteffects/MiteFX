@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use mite_comp_core::params as comp;
 use mite_core::{ParamDisplay, ParamScale, ParamSpec};
+use mite_dsp::eq::BandType;
 use mite_eq_core::params as eq;
 use mite_plugin::log_position;
 use mite_plugin::session::Handle;
@@ -15,6 +16,7 @@ use mite_session::{beside, Chain, Mic, Part, Track};
 
 use crate::measure::{EQ_NAMES as NAMES, RING_PLACE, RING_RANGE};
 
+/// The most dials a page has.
 pub const COUNT: usize = 11;
 
 const fn spec(id: &'static str, name: &'static str, min: f32, max: f32) -> ParamSpec {
@@ -29,13 +31,13 @@ const fn share(id: &'static str, name: &'static str, max: f32) -> ParamSpec {
 pub struct Kind {
     pub part: Part,
     pub name: &'static str,
-    pub dials: [ParamSpec; COUNT],
+    pub dials: &'static [ParamSpec],
     /// What each does, for the line of help.
-    pub says: [&'static str; COUNT],
+    pub says: &'static [&'static str],
 }
 
 /// In the order of their pages.
-pub static KINDS: [Kind; 4] = [Kind { part: Part::Kick, name: "Kick", dials: KICK, says: KICK_SAYS }, Kind { part: Part::Snare, name: "Snare", dials: SNARE, says: SNARE_SAYS }, Kind { part: Part::Tom, name: "Toms", dials: TOMS, says: TOMS_SAYS }, Kind { part: Part::Overhead, name: "OH", dials: OVERHEADS, says: OVERHEADS_SAYS }];
+pub static KINDS: [Kind; 4] = [Kind { part: Part::Kick, name: "Kick", dials: &KICK, says: &KICK_SAYS }, Kind { part: Part::Snare, name: "Snare", dials: &SNARE, says: &SNARE_SAYS }, Kind { part: Part::Tom, name: "Toms", dials: &TOMS, says: &TOMS_SAYS }, Kind { part: Part::Overhead, name: "OH", dials: &OVERHEADS, says: &OVERHEADS_SAYS }];
 
 /// The kick's, as dials. Their ids are kept in the saved state.
 pub const KICK: [ParamSpec; COUNT] = [
@@ -96,13 +98,13 @@ const TOMS_SAYS: [&str; COUNT] = [
 ];
 
 /// The overheads', as a whole: whatever microphones are in there, and however they are panned.
-pub const OVERHEADS: [ParamSpec; COUNT] = [
-    spec("kit", "Kit", -12.0, 12.0),
+pub const OVERHEADS: [ParamSpec; 10] = [
+    // (Up and down in frequency, not in level: user, 2027-01-02.)
+    ParamSpec { unit: "Hz", default: 20.0, scale: ParamScale::Log, decimals: 0, wheel_step: 1.0 / 6.0, wheel_step_fine: 1.0 / 48.0, display: ParamDisplay::Frequency, ..spec("lows", "Kit", 20.0, 1000.0) },
     spec("box", "Box", -12.0, 12.0),
     spec("harsh", "Harsh", -18.0, 18.0),
     spec("ping", "Ping", -12.0, 12.0),
     spec("air", "Air", -12.0, 12.0),
-    spec("width", "Width", -12.0, 12.0),
     spec("wash", "Wash", -12.0, 12.0),
     spec("drive", "Drive", 0.0, 36.0),
     share("punch", "Glue", 100.0),
@@ -110,13 +112,12 @@ pub const OVERHEADS: [ParamSpec; COUNT] = [
     share("room", "Room", 200.0),
 ];
 
-const OVERHEADS_SAYS: [&str; COUNT] = [
-    "the drums under 160 Hz: down leaves the cymbals, up brings the whole kit",
+const OVERHEADS_SAYS: [&str; 10] = [
+    "a low cut: the higher it goes, the less of the drums is left under the cymbals",
     "the cardboard at 450 Hz",
     "a spectral band finds what hurts between 2 and 4 kHz, and turns that and a little around it",
     "6 kHz, the stick on the ride, a harder attack, and the compressor lets it through",
     "over 11 kHz, and a brighter saturation",
-    "the sides over 250 Hz and a little more of their top; the lows stay in the middle",
     "how long the cymbals ring on, and the compressor lets go sooner",
     "how hard the saturation is driven, sparing the hits",
     "how hard it is compressed: the snare steps back, the cymbals come up",
@@ -178,7 +179,7 @@ pub struct Bus {
     pub track: usize,
     pub id: String,
     /// The first one leads.
-    pub moves: [Vec<Move>; COUNT],
+    pub moves: Vec<Vec<Move>>,
 }
 
 /// Those that lead with a fader or a send.
@@ -193,9 +194,6 @@ const SNAP: usize = 3;
 const TOP: usize = 4;
 const THUMP: usize = RING_PLACE;
 const CRACK: usize = 6;
-/// In the overheads: the sides, and their top.
-const SIDES: usize = 6;
-const SIDES_TOP: usize = 7;
 /// The compressor's ratio with Punch all the way up.
 const HARDEST: f32 = 20.0;
 
@@ -251,14 +249,15 @@ pub fn bus(kind: usize, tracks: &[Track], ids: &[&str]) -> Option<Bus> {
     let [a, b, c, d, e, f] = if part != Part::Snare { [note, vec![gain(THUMP), sustain(0.1)], cardboard, crack, snap, top] } else { [note, cardboard, crack, snap, top, ring] };
     if part == Part::Overhead {
         let lets_go = |per| free("Mite Comp", "Stage 1 Release", per);
-        let moves = [
-            vec![gain(NOTE), free("Mite Comp", "Stage 1 Threshold", -0.1 / 60.0)],
+        let moves = vec![
+            // (With the lows gone the compressor has less to go by. The shelf that was there first is
+            // taken out: the cut does its work.)
+            vec![param("Mite EQ", NAMES[0][2], 1.0, Some(log_position(eq::FREQ.min, eq::FREQ.max, 20.0))), free("Mite Comp", "Stage 1 Threshold", -0.15), gain(NOTE).by(0.0)],
             vec![gain(BOX), free("Mite Comp", "Stage 1 Threshold", -0.1 / 60.0)],
             // (Cymbals are dense, little stands out of them: the band itself goes along.)
             vec![of("Mite EQ", &eq::RANGE, RING_RANGE, 1.0), gain(RING_PLACE).by(0.4), lets_go(-0.003)],
             vec![gain(SNAP), attack(0.3), free("Mite Comp", "Stage 1 Attack", 0.004)],
             vec![gain(TOP), of("Mite Sat", &sat::B_TONE, "Band 1 Tone", 0.2)],
-            vec![gain(SIDES), gain(SIDES_TOP).by(0.4)],
             vec![sustain(1.0), lets_go(-0.01)],
             vec![of("Mite Sat", &sat::B_DRIVE, "Band 1 Drive", 1.0), of("Mite Sat", &sat::B_PUNCH, "Band 1 Punch", -0.5)],
             vec![ratio, attack(0.01), free("Mite Comp", "Stage 1 Attack", 0.0005)],
@@ -267,7 +266,7 @@ pub fn bus(kind: usize, tracks: &[Track], ids: &[&str]) -> Option<Bus> {
         ];
         return Some(Bus { kind, track, id, moves });
     }
-    let moves = [
+    let moves = vec![
         a, b, c, d, e, f,
         bottom.chain([sustain(0.08)]).collect(),
         vec![of("Mite Sat", &sat::B_DRIVE, "Band 1 Drive", 1.0), of("Mite Sat", &sat::B_PUNCH, "Band 1 Punch", -0.5)],
@@ -311,8 +310,8 @@ pub type Base = BTreeMap<String, f64>;
 const LEAST: f64 = 0.25;
 
 impl Bus {
-    pub fn dials(&self) -> &'static [ParamSpec; COUNT] {
-        &KINDS[self.kind].dials
+    pub fn dials(&self) -> &'static [ParamSpec] {
+        KINDS[self.kind].dials
     }
 
     fn together(&self, i: usize, at: &Handle) -> Option<String> {
@@ -322,21 +321,43 @@ impl Bus {
         }
     }
 
+    /// A dial in Hz goes by the place on the EQ's own frequency dial, from its lowest on: there it
+    /// does nothing.
+    fn inside(&self, i: usize, v: f64) -> f64 {
+        let (d, at) = (&self.dials()[i], |hz: f32| log_position(eq::FREQ.min, eq::FREQ.max, hz));
+        if d.unit == "Hz" { at(v.max(f64::from(d.min)) as f32) - at(d.min) } else { v }
+    }
+
+    fn on_dial(&self, i: usize, v: f64) -> f64 {
+        let d = &self.dials()[i];
+        if d.unit == "Hz" { f64::from(mite_plugin::log_value(eq::FREQ.min, eq::FREQ.max, v + log_position(eq::FREQ.min, eq::FREQ.max, d.min))) } else { v }
+    }
+
+    /// The low shelf the first build of the overheads' page had where there is none now.
+    fn old_shelf(&self, now: &Levels) -> bool {
+        let is = |name, v: f64| now.get(&on_eq(&self.id, name)).is_some_and(|x| (x - v).abs() < 1e-3);
+        is(NAMES[NOTE][1], BandType::ALL.iter().position(|k| *k == BandType::LowShelf).unwrap_or(0) as f64 / (BandType::ALL.len() - 1) as f64) && is(NAMES[NOTE][2], log_position(eq::FREQ.min, eq::FREQ.max, 160.0))
+    }
+
     /// Everything the window wants to know.
     pub fn handles(&self) -> Vec<Handle> {
-        self.moves.iter().flatten().map(|m| m.at.clone()).chain(NAMES.iter().map(|n| on_eq(&self.id, n[0]))).chain([on_eq(&self.id, "Band 6 Spectral")]).collect()
+        self.moves.iter().flatten().map(|m| m.at.clone()).chain(NAMES.iter().map(|n| on_eq(&self.id, n[0]))).chain(["Band 6 Spectral", NAMES[NOTE][1], NAMES[NOTE][2]].map(|n| on_eq(&self.id, n))).collect()
     }
 
     fn off(&self, at: &Handle, now: &Levels) -> bool {
         let Handle::Param { effect: "Mite EQ", name, .. } = at else { return false };
         let is_off = |switch| now.get(&on_eq(&self.id, switch)).is_none_or(|v| *v < 0.5);
-        if *name == RING_RANGE { is_off(NAMES[RING_PLACE][0]) || is_off("Band 6 Spectral") } else { NAMES.iter().any(|n| *name == n[3] && is_off(n[0])) }
+        if *name == RING_RANGE { is_off(NAMES[RING_PLACE][0]) || is_off("Band 6 Spectral") } else { NAMES.iter().any(|n| (*name == n[2] || *name == n[3]) && is_off(n[0])) }
     }
 
     /// Where macro `i` stands on its dial; `None` where there is nothing to move (no such send, or
     /// the band is off: then it would turn without a sound).
     pub fn stands(&self, i: usize, now: &Levels) -> Option<f64> {
-        let m = self.moves[i].first()?;
+        self.stands_inside(i, now).map(|v| self.on_dial(i, v))
+    }
+
+    fn stands_inside(&self, i: usize, now: &Levels) -> Option<f64> {
+        let m = self.moves.get(i)?.first()?;
         // (No bottom mic, no such send: what goes along does not go alone.)
         if LEADS_OUTSIDE.contains(&self.dials()[i].id) == matches!(m.at, Handle::Param { .. }) || self.off(&m.at, now) {
             return None;
@@ -346,14 +367,14 @@ impl Bus {
 
     /// Takes what the settings are now for what Build did.
     pub fn learn(&self, now: &Levels) -> Base {
-        let stands: [f64; COUNT] = std::array::from_fn(|i| self.stands(i, now).unwrap_or(0.0));
-        let mut base: Base = self.dials().iter().zip(stands).map(|(s, v)| (s.id.to_owned(), v)).collect();
+        let stands: [f64; COUNT] = std::array::from_fn(|i| self.stands_inside(i, now).unwrap_or(0.0));
+        let mut base: Base = self.dials().iter().enumerate().map(|(i, s)| (s.id.to_owned(), self.on_dial(i, stands[i]))).collect();
         let along = |i: usize, at: &Handle| self.moves[i].iter().skip(1).find(|m| m.at == *at);
-        for at in self.moves.iter().flat_map(|m| m.iter().skip(1)).filter(|m| m.still.is_some()).map(|m| &m.at) {
+        for at in self.moves.iter().flat_map(|m| m.iter().skip(1)).filter(|m| m.still.is_some() && m.per != 0.0).map(|m| &m.at) {
             // (The first that stands somewhere takes what the others do not account for.)
-            let Some(owner) = (0..COUNT).find(|&i| along(i, at).is_some() && stands[i].abs() >= LEAST) else { continue };
+            let Some(owner) = (0..self.moves.len()).find(|&i| along(i, at).is_some() && stands[i].abs() >= LEAST) else { continue };
             let (Some(key), Some(v), Some(still)) = (self.together(owner, at), now.get(at), along(owner, at).and_then(|m| m.still)) else { continue };
-            let others: f64 = (0..COUNT).filter(|&i| i != owner).filter_map(|i| along(i, at).map(|m| m.per * stands[i])).sum();
+            let others: f64 = (0..self.moves.len()).filter(|&i| i != owner).filter_map(|i| along(i, at).map(|m| m.per * stands[i])).sum();
             base.insert(key, even(at, *v) - still - others);
         }
         base
@@ -361,16 +382,20 @@ impl Bus {
 
     /// Macro `i` from where it stood at `start` to `to` on its dial.
     pub fn moved(&self, i: usize, start: &Levels, to: f64, base: &Base) -> Vec<(Handle, f64)> {
-        let Some(from) = self.stands(i, start) else { return Vec::new() };
+        let Some(from) = self.stands_inside(i, start) else { return Vec::new() };
+        let to = if to == self.on_dial(i, from) { from } else { self.inside(i, to) };
         // (None of them goes on where the first one cannot.)
         let to = match self.moves[i].first() {
             Some(Move { at: Handle::Param { .. }, per, still: Some(still) }) => ((still + to * per).clamp(0.0, 1.0) - still) / per,
             _ => to,
         };
-        self.moves[i].iter().enumerate().filter(|(k, m)| *k == 0 || !self.off(&m.at, start)).filter_map(|(k, m)| {
+        self.moves[i].iter().enumerate().filter(|(k, m)| *k == 0 || !self.off(&m.at, start) && (m.per != 0.0 || self.old_shelf(start))).filter_map(|(k, m)| {
             let was = *start.get(&m.at)?;
             if from == to {
                 return Some((m.at.clone(), was));
+            }
+            if let (true, Some(still)) = (m.per == 0.0, m.still) {
+                return Some((m.at.clone(), still));
             }
             let lead = k == 0 || !matches!(m.at, Handle::Param { .. });
             if let (true, Some(still)) = (lead, m.still) {
@@ -404,6 +429,7 @@ impl Board {
                 "smash" | "room" => v > 0.0 && off(20.0 * (0.01 * v).log10(), 0.02),
                 // (Faders are always the user's.)
                 id if MICS.contains(&id) => false,
+                "lows" => off(v, 0.05),
                 _ => off(10.0 * v, 0.05),
             }
         })
@@ -435,13 +461,20 @@ mod tests {
         let mut now: Levels = bus.handles().into_iter().map(|h| { let v = if matches!(h, Handle::Send(..)) { 0.7 } else if matches!(h, Handle::Fader(_)) { 1.0 } else { 0.5 }; (h, v) }).collect();
         NAMES.iter().for_each(|n| { now.insert(on_eq("s", n[0]), 1.0); });
         now.insert(on_eq("s", "Band 6 Spectral"), 1.0);
+        if KINDS[kind].part == Part::Overhead {
+            now.insert(on_eq("s", NAMES[NOTE][0]), 0.0);
+            now.insert(on_eq("s", NAMES[NOTE][3]), 0.5);
+            now.insert(on_eq("s", NAMES[0][2]), log_position(eq::FREQ.min, eq::FREQ.max, 150.0));
+        }
         (bus, now)
     }
 
     fn built(kind: usize) -> (Bus, Levels, Base) {
         let (bus, mut now) = bus(kind, &[("DRUM FAT", true), ("DRUM SHORT", true), ("DRUM LONG", true)]);
         let mut set = |effect, name, v: f64| { now.insert(Handle::Param { track: "s".into(), effect, name }, v); };
-        set("Mite EQ", NAMES[NOTE][3], 0.5 + 2.5 / 60.0);
+        if KINDS[kind].part != Part::Overhead {
+            set("Mite EQ", NAMES[NOTE][3], 0.5 + 2.5 / 60.0);
+        }
         set("Mite EQ", NAMES[BOX][3], 0.5 - 5.0 / 60.0);
         set("Mite EQ", NAMES[SNAP][3], 0.5 + 4.0 / 60.0);
         set("Mite Shape", "Band 1 Attack", 0.5 + 6.0 / 36.0);
@@ -455,7 +488,7 @@ mod tests {
     #[test]
     fn at_0_nothing_is_done() {
         for (bus, now, base) in [built(0), built(1), built(2), built(3)] {
-        for order in [(0..COUNT).collect::<Vec<_>>(), (0..COUNT).rev().collect()] {
+        for order in [(0..bus.moves.len()).collect::<Vec<_>>(), (0..bus.moves.len()).rev().collect()] {
             let mut now = now.clone();
             for i in order {
                 let m = bus.moved(i, &now, 0.0, &base);
@@ -473,16 +506,17 @@ mod tests {
     #[test]
     fn a_macro_goes_from_where_things_are_and_comes_back_exactly() {
         for (bus, now, base) in [built(0), built(1), built(2), built(3)] {
-        for i in 0..COUNT {
+        for i in 0..bus.moves.len() {
             let from = bus.stands(i, &now).expect("there");
             assert!(bus.moved(i, &now, from, &base).iter().all(|(h, v)| now[h] == *v));
-            for to in [f64::from(bus.dials()[i].max) * 0.5, 0.0, f64::from(bus.dials()[i].min) * 0.5] {
+            let spec = &bus.dials()[i];
+            for to in [f64::from(spec.max) * 0.5, f64::from(spec.default), if spec.unit == "Hz" { 33.0 } else { f64::from(spec.min) * 0.5 }] {
                 let mut there = now.clone();
                 there.extend(bus.moved(i, &now, to, &base));
-                assert!((bus.stands(i, &there).expect("there") - to).abs() < 1e-6, "{}", bus.dials()[i].name);
+                assert!((bus.stands(i, &there).expect("there") - to).abs() < if spec.unit == "Hz" { 0.02 } else { 1e-6 }, "{}", bus.dials()[i].name);
                 // (Two sends both closed have forgotten how they stood to each other, if they did not stand alike.)
                 let back = bus.moved(i, &there, from, &base);
-                assert!(back.iter().all(|(h, v)| (now[h] - v).abs() < 1e-9), "{} by {to}", bus.dials()[i].name);
+                assert!(back.iter().all(|(h, v)| (now[h] - v).abs() < 1e-6), "{} by {to}", bus.dials()[i].name);
             }
         }
         }
@@ -498,7 +532,7 @@ mod tests {
         // (As much snap as Build ever gives.)
         now.insert(on_eq("s", NAMES[SNAP][3]), 0.5 + 7.0 / 60.0);
         let base = bus.learn(&now);
-        for i in 0..COUNT {
+        for i in 0..bus.moves.len() {
             let m = bus.moved(i, &now, f64::from(bus.dials()[i].min), &base);
             now.extend(m);
         }
@@ -518,10 +552,11 @@ mod tests {
         }
         let all: Vec<&Move> = bus.moves.iter().flatten().collect();
         for m in &all {
-            assert!(all.iter().filter(|o| o.at == m.at).all(|o| o.per * m.per > 0.0 && o.still == m.still), "{:?}", m.at);
+            assert!(all.iter().filter(|o| o.at == m.at).all(|o| o.per * m.per >= 0.0 && o.still == m.still), "{:?}", m.at);
         }
         // At the end of the first one, the others stop too.
-        let far = bus.moved(7, &now, 100.0, &base);
+        let drive = bus.dials().iter().position(|d| d.id == "drive").expect("drive");
+        let far = bus.moved(drive, &now, 100.0, &base);
         assert!(far[0].1 == 1.0 && far[1].1 > 0.0);
         // A band that is off moves nothing, and neither does one that is not spectral.
         if bus.kind != SNARES {
@@ -562,7 +597,7 @@ mod tests {
             let (bus, now, _) = built(kind);
             let mut b = Board { kind, track: 0, stands: std::array::from_fn(|i| bus.stands(i, &now).map(|v| (v * 10.0).round() / 10.0)) };
             let ratio = |r: f32| 100.0 * log_position(comp::S_RATIO.min, comp::S_RATIO.max, r) / log_position(comp::S_RATIO.min, comp::S_RATIO.max, HARDEST);
-            for (s, d) in b.stands.iter_mut().zip(&KINDS[kind].dials) {
+            for (s, d) in b.stands.iter_mut().zip(KINDS[kind].dials) {
                 match d.id {
                     "punch" => *s = Some(ratio(4.0)),
                     "smash" | "room" => *s = Some(100.0 * 10f64.powf(-6.0 / 20.0)),
@@ -587,5 +622,26 @@ mod tests {
     fn the_overheads_macros_leave_their_mics_alone() {
         let (bus, _, _) = built(3);
         assert!(bus.moves.iter().flatten().all(|m| !matches!(m.at, Handle::Fader(_))));
+    }
+    /// Kit goes up and down in frequency. What the first overheads page had there instead, a shelf,
+    /// goes with the first turn; a band of the user's own in that place does not.
+    #[test]
+    fn kit_is_a_low_cut() {
+        let (bus, now, base) = built(3);
+        let hz = |v: f32| log_position(eq::FREQ.min, eq::FREQ.max, v);
+        assert!((bus.stands(0, &now).expect("there") - 150.0).abs() < 0.02);
+        let up = bus.moved(0, &now, 400.0, &base);
+        assert!((up[0].1 - hz(400.0)).abs() < 1e-6 && up[0].0 == on_eq("s", "Band 1 Frequency"));
+        assert!(up.iter().all(|m| m.0 != on_eq("s", "Band 2 Gain")));
+        let mut old = now.clone();
+        for (name, v) in [("Band 2 On", 1.0), ("Band 2 Gain", 0.35), ("Band 2 Type", 1.0 / (BandType::ALL.len() - 1) as f64), ("Band 2 Frequency", hz(160.0))] {
+            old.insert(on_eq("s", name), v);
+        }
+        assert_eq!(BandType::ALL[1], BandType::LowShelf);
+        let gone = |now: &Levels, to: f64| bus.moved(0, now, to, &base).iter().find(|m| m.0 == on_eq("s", "Band 2 Gain")).map(|m| m.1);
+        assert_eq!(gone(&old, 90.0), Some(0.5));
+        assert_eq!(gone(&old, bus.stands(0, &old).expect("there")), Some(0.35), "a hand that only rests on it");
+        old.insert(on_eq("s", "Band 2 Frequency"), hz(220.0));
+        assert_eq!(gone(&old, 90.0), None, "theirs");
     }
 }

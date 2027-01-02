@@ -90,10 +90,9 @@ that recording and are not taken over.
 
 **The overheads** (user, 2027-01-02: "let's finish with overheads … we are affecting overheads as a whole"; "doesn't have to have mid side measurements since
 im also planning to have standard spaced pairs"): the bus only, never a microphone, so mid-side, a spaced pair or one mic are all the same to it.
-Kit (shelf under 160 Hz), Box 450 Hz, Harsh (a spectral band at 3 kHz; cymbals are dense, so 0.4 of it is the band itself), Ping 6 kHz, Air (shelf over
-11 kHz), Width (the sides over 250 Hz, and 0.4 of that again over 8 kHz; the lows stay in the middle), Wash (sustain), Drive, Glue (the
-ratio), Smash and Room. Build leaves Width, Wash, Smash and Room at 0: the sends to DRUM FAT and DRUM SHORT are there, closed. Rebuild adds them too. Microphones that are
-all panned to the middle are said to be: Width has nothing to turn then. The level is held under −4 dBFS at the end of the chain, behind the saturation.
+Kit (a low cut that goes up and down in frequency, 20 Hz to 1 kHz, from 150 Hz; user: "not up and down in volume"; the first version's shelf goes out with its first turn), Box 450 Hz, Harsh (a spectral band at 3 kHz; cymbals are dense, so 0.4 of it is the band itself), Ping 6 kHz, Air (shelf over
+11 kHz), Wash (sustain), Drive, Glue (the
+ratio), Smash and Room. (Width was taken out again: user.) Build leaves Wash, Smash and Room at 0: the sends to DRUM FAT and DRUM SHORT are there, closed. Rebuild adds them too. The level is held under −4 dBFS at the end of the chain, behind the saturation.
 
 **A drum built before it had macros** has no note of what Build did to it. Build sets whole tenths and whole-dB sends; anything else was a hand, and
 Rebuild leaves it.

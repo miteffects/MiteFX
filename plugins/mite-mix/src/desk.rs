@@ -301,11 +301,6 @@ struct Work {
     words: String,
 }
 
-/// Width has nothing to work on.
-fn mono(m: &Measured) -> String {
-    if m.mono { "OH is mono: pan its mics, or Width does nothing".into() } else { String::new() }
-}
-
 impl Work {
     fn build(shown: Arc<Picture>, measured: &Measured, words: String) -> Self {
         let unset = shown.plan.new.iter().enumerate().filter(|(i, _)| measured.effects.get(*i).is_none_or(Option::is_none)).map(|(_, n)| n.name.to_owned()).collect();
@@ -706,7 +701,6 @@ impl Desk {
                     let change = change_again(&shown, &old, &at, &measured, kept);
                     let unset = at.iter().zip(&measured.effects).filter(|m| m.1.is_none() && !kept.contains(m.0)).map(|(i, _)| shown.seen[*i].name.clone()).collect();
                     let words = if kept.is_empty() { String::new() } else { format!("{} kept as you set {}", kept.iter().map(|i| shown.seen[*i].name.as_str()).collect::<Vec<_>>().join(", "), if kept.len() == 1 { "it" } else { "them" }) };
-                    let words = [words, mono(&measured)].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" · ");
                     return Some(Work { change, shown: shown.clone(), unset, words });
                 }
                 let (sounds, repeats) = Self::hear(&desk, &shown)?;
@@ -716,7 +710,7 @@ impl Desk {
                     desk.without(shown.clone(), &repeats)
                 };
                 let measured = measure(&shown.tracks, &shown.plan, &sounds);
-                Some(Work::build(shown, &measured, [words, mono(&measured)].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" · ")))
+                Some(Work::build(shown, &measured, words))
             }));
             let Some(desk) = desk.upgrade() else { return };
             desk.on_main(|_, p| p.done_reading());

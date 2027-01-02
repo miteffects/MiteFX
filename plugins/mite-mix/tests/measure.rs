@@ -109,8 +109,11 @@ fn every_drum_gets_a_fair_amount_of_eq() {
     };
     for name in ["KICK", "SNARE", "TOMS", "OH"] {
         let g = gains(name);
-        assert!(g.len() >= 4 && g.iter().filter(|v| **v >= 2.5).count() >= 2 && g.iter().all(|v| *v <= 9.05), "{name}: {g:?}");
+        assert!(g.len() >= 4 && g.iter().filter(|v| **v >= 2.5).count() >= if name == "OH" { 1 } else { 2 } && g.iter().all(|v| *v <= 9.05), "{name}: {g:?}");
     }
+    // (The overheads' most is a low cut, which has no gain.)
+    let oh = plan.new.iter().position(|n| n.name == "OH").expect("track");
+    assert_eq!(value(&set, oh, "Mite EQ", "Band 1 On"), 1.0);
     let (_, soft) = set_for(0.4);
     for (a, b) in set.iter().zip(&soft).take(4) {
         let eq = |s: &Option<Vec<Effect>>| s.iter().flatten().find(|e| e.name == "Mite EQ").expect("EQ").set.clone();
@@ -241,51 +244,4 @@ fn the_parallel_track_is_cut_at_both_ends() {
         assert!((is / hz - 1.0).abs() < 0.01, "{freq}: {is}");
         assert!((value(&set, i, "Mite EQ", slope) * (SLOPE.choices.len() - 1) as f64 - place).abs() < 1e-6, "{slope}");
     }
-}
-
-/// Width turns the sides and nothing else: what is the same left and right stays as it is, and so
-/// do the lows.
-#[test]
-fn width_is_the_sides_over_the_lows() {
-    use mite_mix::measure::{through_bus, EQ_NAMES};
-    let (plan, set) = set_for(0.8);
-    let i = plan.new.iter().position(|n| n.name == "OH").expect("bus");
-    let eq = set[i].as_ref().expect("set").iter().find(|e| e.name == "Mite EQ").expect("EQ").set.clone();
-    // All of it at nothing, but the sides up by 6 dB and their top by 2.4. (The low cut is out.)
-    let now = |e: &str, n: &str| match n {
-        "Band 1 On" => Some(0.0),
-        "Band 6 Dynamic Range" => Some(0.5),
-        "Band 7 Gain" => Some(0.6),
-        "Band 8 Gain" => Some(0.54),
-        _ if e == "Mite EQ" && EQ_NAMES.iter().any(|b| b[3] == n) => Some(0.5),
-        _ if e == "Mite EQ" => eq.iter().find(|s| s.0 == n).map(|s| s.1),
-        _ => Some(if n.starts_with("Band 1 ") && e == "Mite Shape" { 0.5 } else { 0.0 }),
-    };
-    let wave = |hz: f32| (0..4 * FS as usize).map(|k| 0.2 * (std::f32::consts::TAU * hz * k as f32 / FS).sin()).collect::<Vec<_>>();
-    let flip = |x: &[f32]| x.iter().map(|v| -v).collect::<Vec<_>>();
-    let level = |x: &Sound, side: f32| { let n = x.len(); (x.sides[0][n / 2..].iter().zip(&x.sides[1][n / 2..]).map(|(l, r)| (l + side * r).powi(2)).sum::<f32>() / (n / 2) as f32).sqrt() };
-    for (hz, more) in [(60.0, 1.0), (2000.0, 2.0)] {
-        let (mid, side) = (wave(hz), wave(hz * 1.1));
-        // Both at once: whatever the auto gain does, it does to both.
-        let x = Sound { rate: FS, sides: [mid.iter().zip(&side).map(|(m, s)| m + s).collect(), mid.iter().zip(flip(&side)).map(|(m, s)| m + s).collect()] };
-        let y = through_bus(&x, now);
-        let wider = (level(&y, -1.0) / level(&y, 1.0)) / (level(&x, -1.0) / level(&x, 1.0));
-        assert!((wider / more - 1.0).abs() < 0.12, "{hz} Hz: {wider}");
-    }
-}
-
-/// Overheads all in the middle are said to be: Width would turn without a sound.
-#[test]
-fn overheads_in_the_middle_are_noticed() {
-    let names = ["Kick In", "SN Top", "OH L", "OH R"];
-    let tracks: Vec<Track> = names.iter().map(|n| Track { name: (*n).into(), folder: None, is_folder: false, has_kit: false, effects: Vec::new(), is_return: false, is: recognise(n, &[]) }).collect();
-    let k = kit(0.8);
-    let of = |pan: f32| {
-        let side = |x: &[f32], l: f32, r: f32| Some(Sound { rate: FS, sides: [x.iter().map(|v| v * l).collect(), x.iter().map(|v| v * r).collect()] });
-        let sounds = [side(&k[0], 1.0, 1.0), side(&k[1], 1.0, 1.0), side(&k[4], 1.0, 1.0 - pan), side(&k[4], 1.0 - pan, 0.8)];
-        measure(&tracks, &plan(&tracks), &sounds).mono
-    };
-    assert!(!of(1.0));
-    let centred = { let side = |x: &[f32]| Some(Sound { rate: FS, sides: [x.to_vec(), x.to_vec()] }); measure(&tracks, &plan(&tracks), &[side(&k[0]), side(&k[1]), side(&k[4]), side(&k[4])]).mono };
-    assert!(centred);
 }

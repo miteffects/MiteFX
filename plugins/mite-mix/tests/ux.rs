@@ -395,17 +395,16 @@ fn the_overheads_have_macros_of_their_own() {
     let (mut v, desk, project) = mixed();
     click(&mut v, MixView::page_point(3));
     let boards = desk.boards();
-    assert!(boards[3].stands.iter().all(Option::is_some), "{:?}", boards[3].stands);
-    assert_eq!((boards[3].stands[5], boards[3].stands[9], boards[3].stands[10]), (Some(0.0), Some(0.0), Some(0.0)), "not widened, not crushed, not sent");
+    assert!(boards[3].stands[..10].iter().all(Option::is_some) && boards[3].stands[10].is_none(), "{:?}", boards[3].stands);
+    assert_eq!((boards[3].stands[8], boards[3].stands[9]), (Some(0.0), Some(0.0)), "not crushed, not sent");
     let mics = || { let p = project.0.lock().unwrap(); let all = project.4 .0.lock().unwrap(); p.1.iter().filter(|t| t.name.starts_with("OH ")).map(|t| all[&mite_plugin::session::Handle::Fader(t.id.clone())]).collect::<Vec<_>>() };
     let was = mics();
     drag(&mut v, MixView::dial_point(5), 30.0);
-    drag(&mut v, MixView::dial_point(9), 30.0);
+    drag(&mut v, MixView::dial_point(8), 30.0);
     rest(&desk);
-    assert!(on(&project, "OH", "Mite EQ", "Band 7 Gain") > 0.52 && on(&project, "OH", "Mite EQ", "Band 8 Gain") > 0.505);
-    assert_eq!(on(&project, "OH", "Mite EQ", "Band 7 Stereo"), 1.0, "only the sides");
-    assert!(desk.stands((3, 9)).expect("smash") > 1.0);
-    assert_eq!(*project.4 .1.lock().unwrap(), ["Mite Mix: OH Width", "Mite Mix: OH Smash"]);
+    assert!(on(&project, "OH", "Mite Shape", "Band 1 Sustain") > 0.52);
+    assert!(desk.stands((3, 8)).expect("smash") > 1.0);
+    assert_eq!(*project.4 .1.lock().unwrap(), ["Mite Mix: OH Wash", "Mite Mix: OH Smash"]);
     assert_eq!((mics(), desk.boards()[SNARE].stands), (was, boards[SNARE].stands));
 }
 
@@ -427,5 +426,23 @@ fn rebuild_keeps_a_drum_it_knows_nothing_of() {
     let change = project.1.lock().unwrap().last().cloned().expect("rebuilt");
     let names: Vec<String> = change.again.iter().map(|a| change.seen[a.track].name.clone()).collect();
     assert_eq!(names, ["KICK", "SNARE", "OH"]);
-    assert!(desk.note().contains("TOMS kept as you set it") && desk.note().contains("OH is mono"), "{}", desk.note());
+    assert!(desk.note().contains("TOMS kept as you set it"), "{}", desk.note());
+}
+
+/// Kit turns a low cut up and down: its dial reads Hz and a double click takes it to where it does nothing.
+#[test]
+fn kit_goes_up_and_down_in_frequency() {
+    use mite_eq_core::params::FREQ;
+    let (mut v, desk, project) = mixed();
+    click(&mut v, MixView::page_point(3));
+    let hz = || f64::from(mite_plugin::log_value(FREQ.min, FREQ.max, on(&project, "OH", "Mite EQ", "Band 1 Frequency")));
+    assert!((hz() - 150.0).abs() < 0.1);
+    let gain = on(&project, "OH", "Mite EQ", "Band 1 Gain");
+    drag(&mut v, MixView::dial_point(0), 30.0);
+    rest(&desk);
+    assert!(hz() > 180.0 && (hz() - f64::from(desk.stands((3, 0)).expect("there"))).abs() < 0.1, "{}", hz());
+    assert_eq!((on(&project, "OH", "Mite EQ", "Band 1 Gain"), on(&project, "OH", "Mite EQ", "Band 2 On")), (gain, 0.0));
+    v.event(&UiEvent::DoubleClick { pos: MixView::dial_point(0), mods: Modifiers::default() }, &MemoryParamHost::new());
+    rest(&desk);
+    assert!((hz() - 20.0).abs() < 0.01, "{}", hz());
 }
