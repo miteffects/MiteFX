@@ -570,6 +570,23 @@ fn a_kept_sound_comes_back_here_and_in_a_new_project() {
     assert!(new.note().contains("sound: Big_ kit"), "{}", new.note());
     assert!(other.1.lock().unwrap()[0].add.iter().all(|a| a.effects.iter().all(|e| e.set.is_empty() && e.heard.is_none())), "parameters on their way would come after the state");
 
+    // Two of a name kept, one here: neither's pan is taken.
+    let id = |name: &str| project.0.lock().unwrap().1.iter().find(|t| t.name == name).expect("there").id.clone();
+    for (name, pan) in [("OH L", -1.0), ("OH R", 1.0)] {
+        project.4 .0.lock().unwrap().insert(Handle::Pan(id(name)), pan);
+    }
+    project.0.lock().unwrap().1.iter_mut().find(|t| t.name == "OH R").expect("there").name = "OH L".into();
+    project.0.lock().unwrap().0 += 1;
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    desk.keep("Twins");
+    assert_eq!(desk.note(), "Twins is kept");
+    let (fourth, other) = desk_with(&BARE, &dir);
+    fourth.load(fourth.picture(), "Twins");
+    fourth.build(fourth.picture());
+    built(&fourth);
+    let now = all_set(&other);
+    assert!(["OH L pan", "OH R pan"].iter().all(|k| !now.contains_key(*k)), "{now:?}");
+
     // Microphones called something else: by which one they are.
     let mut names = BARE;
     (names[2], names[4], names[6]) = ("BD sub", "Snare bottom", "Floor tom");

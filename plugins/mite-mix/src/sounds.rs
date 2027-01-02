@@ -129,7 +129,10 @@ impl Kept {
             let mut loose = Vec::new();
             let mut set = |i: usize, m: &KeptMic| out.settings.extend([(Handle::Fader(p.seen[i].id.clone()), m.gain), (Handle::Pan(p.seen[i].id.clone()), m.pan)]);
             for &i in &s.holds {
-                match left.iter().position(|m| m.name == p.seen[i].name) {
+                // (Two of a name here and one there: whose pan would it be?)
+                let name = &p.seen[i].name;
+                let as_many = s.holds.iter().filter(|&&j| p.seen[j].name == *name).count() == self.mics.iter().filter(|m| m.bus == s.name && m.name == *name).count();
+                match left.iter().position(|m| m.name == *name).filter(|_| as_many) {
                     Some(k) => set(i, left.remove(k)),
                     None => loose.push(i),
                 }

@@ -195,6 +195,7 @@ all that is set on what was built, as a file in the user's presets folder (`soun
   effect's own migrations, and auto gain comes back with the sound it measured on), their faders, pans and sends, and the faders and pans of
   the microphones. Not Mite Kit: what it does belongs to the recording.
 - **On drums that are built** it is set at once, in one undo step. **Before Build** it is only chosen: Build then adds the tracks with it.
-- Microphones go by name within their bus, else by which one they are (bottom, sub, floor …); one that is neither stays as it is.
+- Microphones go by name within their bus, else by which one they are (bottom, sub, floor …); one that is neither stays as it is,
+  and so do several of one name when there are not as many here (made-up sides of a mid-side pair).
 - It is set exactly as it was kept, no matter how loud the new recording is: thresholds do not follow.
 - A dot after the name: a dial has moved since.
