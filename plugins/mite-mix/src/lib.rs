@@ -14,7 +14,9 @@ pub mod desk;
 pub mod editor;
 pub mod macros;
 pub mod measure;
+pub mod menu;
 pub mod params;
+pub mod sounds;
 
 use desk::Desk;
 use params::MixParams;

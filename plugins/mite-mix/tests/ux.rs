@@ -75,7 +75,7 @@ fn what_was_built_stays_said() {
     let (desk, project) = desk(&BARE);
     desk.build(desk.picture());
     built(&desk);
-    project.close();
+    project.close("");
     desk.look();
     assert!(desk.note().contains("tracks added"), "{:?}", desk.note());
 }
@@ -489,4 +489,115 @@ fn rebuild_gives_a_kept_drum_the_dials_it_lacks() {
     built(&desk);
     assert_eq!(project.1.lock().unwrap().len(), builds + 1);
     assert_eq!(desk.note(), mite_mix::desk::NOTHING);
+}
+
+fn key(v: &mut MixView, key: mite_ui::Key) {
+    v.event(&UiEvent::KeyDown { key, mods: Modifiers::default() }, &MemoryParamHost::new());
+}
+
+/// All that is set on what was built, by names instead of REAPER's ids.
+fn all_set(project: &common::Fake) -> std::collections::BTreeMap<String, f64> {
+    use mite_plugin::session::Handle;
+    let p = project.0.lock().unwrap();
+    let name = |id: &str| p.1.iter().find(|t| t.id == id).map_or_else(String::new, |t| t.name.clone());
+    project.4 .0.lock().unwrap().iter().filter(|(h, _)| !matches!(h, Handle::Param { effect: "Mite Kit", .. })).map(|(h, v)| (match h {
+        Handle::Param { track, effect, name: n } => format!("{} {effect} {n}", name(track)),
+        Handle::Fader(t) => format!("{} fader", name(t)),
+        Handle::Pan(t) => format!("{} pan", name(t)),
+        Handle::Send(a, b) => format!("{} > {}", name(a), name(b)),
+    }, *v)).collect()
+}
+
+fn differs(a: &std::collections::BTreeMap<String, f64>, b: &std::collections::BTreeMap<String, f64>) -> Vec<String> {
+    let all: std::collections::BTreeSet<&String> = a.keys().chain(b.keys()).collect();
+    all.into_iter().filter(|k| match (a.get(*k), b.get(*k)) { (Some(a), Some(b)) => (a - b).abs() > 1e-9, (Some(v), None) | (None, Some(v)) => !(k.ends_with("pan") && *v == 0.0), _ => false }).cloned().collect()
+}
+
+/// A sound kept in one project is there again in the same one after everything was turned, and in
+/// a new one with its first Build.
+#[test]
+fn a_kept_sound_comes_back_here_and_in_a_new_project() {
+    use mite_plugin::session::Handle;
+    let dir = std::env::temp_dir().join(format!("mite-mix-sounds-{}", std::process::id()));
+    let (mut v, desk, project) = mixed();
+    desk.keep_sounds_in(dir.clone());
+    for page in 0..4 {
+        click(&mut v, MixView::page_point(page));
+        for i in [0, 2, 6, 8, 9] {
+            drag(&mut v, MixView::dial_point(i), 13.0 + 3.0 * i as f64);
+            rest(&desk);
+        }
+    }
+    let id = |name: &str| project.0.lock().unwrap().1.iter().find(|t| t.name == name).expect("there").id.clone();
+    project.4 .0.lock().unwrap().extend([(Handle::Pan(id("Rack")), -0.4), (Handle::Fader(id("DRUM FAT")), 0.7), (Handle::Fader(id("SN Top")), 1.3)]);
+    let wanted = all_set(&project);
+
+    // Kept by typing a name.
+    click(&mut v, MixView::sound_point());
+    let save = v.sound_row_point(0).expect("open");
+    click(&mut v, save);
+    (0..28).for_each(|_| key(&mut v, mite_ui::Key::Backspace));
+    "Big: kit".chars().for_each(|c| key(&mut v, mite_ui::Key::Character(c)));
+    key(&mut v, mite_ui::Key::Enter);
+    assert_eq!(desk.sounds(), ["Big_ kit"]);
+    assert_eq!(desk.sound(), Some(("Big_ kit".into(), false)), "{}", desk.note());
+
+    // Turned away from it and back.
+    drag(&mut v, MixView::dial_point(1), -20.0);
+    rest(&desk);
+    assert!(!differs(&wanted, &all_set(&project)).is_empty());
+    assert_eq!(desk.sound(), Some(("Big_ kit".into(), true)));
+    let by_hand = desk.by_hand().len();
+    click(&mut v, MixView::sound_point());
+    let first = v.sound_row_point(1).expect("open");
+    click(&mut v, first);
+    built(&desk);
+    assert_eq!(differs(&wanted, &all_set(&project)), Vec::<String>::new());
+    assert_eq!(desk.by_hand().len(), by_hand);
+
+    // A new project: what Build adds has it, whatever it measured.
+    let (new, other) = common::playing(&BARE, common::kit());
+    new.keep_sounds_in(dir.clone());
+    let mut v = MixView::new(new.clone());
+    click(&mut v, MixView::sound_point());
+    let first = v.sound_row_point(1).expect("open");
+    click(&mut v, first);
+    assert!(other.1.lock().unwrap().is_empty(), "nothing is built before Build is pressed");
+    assert_eq!(new.note(), "Build starts from Big_ kit");
+    click(&mut v, MixView::build_point());
+    built(&new);
+    assert_eq!(differs(&wanted, &all_set(&other)), Vec::<String>::new(), "{}", new.note());
+    assert!(new.note().contains("sound: Big_ kit"), "{}", new.note());
+    assert!(other.1.lock().unwrap()[0].add.iter().all(|a| a.effects.iter().all(|e| e.set.is_empty() && e.heard.is_none())), "parameters on their way would come after the state");
+
+    // Microphones called something else: by which one they are.
+    let mut names = BARE;
+    (names[2], names[4], names[6]) = ("BD sub", "Snare bottom", "Floor tom");
+    let (third, other) = desk_with(&names, &dir);
+    third.load(third.picture(), "Big_ kit");
+    third.build(third.picture());
+    built(&third);
+    let now = all_set(&other);
+    for (here, there) in [("BD sub", "Kick Sub"), ("Snare bottom", "SN Bot"), ("Floor tom", "Floor")] {
+        assert!((now[&format!("{here} fader")] - wanted[&format!("{there} fader")]).abs() < 1e-9, "{here}");
+    }
+    std::fs::remove_dir_all(dir).expect("ours");
+}
+
+fn desk_with(names: &[&str], dir: &std::path::Path) -> (std::sync::Arc<mite_mix::desk::Desk>, std::sync::Arc<common::Fake>) {
+    let (d, p) = desk(names);
+    d.keep_sounds_in(dir.to_owned());
+    (d, p)
+}
+
+/// What is no sound of ours is said to be none, and changes nothing.
+#[test]
+fn a_broken_sound_changes_nothing() {
+    let dir = std::env::temp_dir().join(format!("mite-mix-broken-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temporary");
+    std::fs::write(dir.join("Half.json"), "{\"plugin\":\"Mite Mix\",").expect("written");
+    let (d, project) = desk_with(&BARE, &dir);
+    d.load(d.picture(), "Half");
+    assert_eq!((d.note().as_str(), d.sound(), project.1.lock().unwrap().len()), ("Half cannot be read", None, 0));
+    std::fs::remove_dir_all(dir).expect("ours");
 }

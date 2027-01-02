@@ -295,6 +295,7 @@ fn real(at: &Handle, v: f64) -> f64 {
     match at {
         Handle::Param { .. } => v.clamp(0.0, 1.0),
         Handle::Send(..) => v.max(0.0),
+        Handle::Pan(_) => v.clamp(-1.0, 1.0),
         Handle::Fader(_) if v <= FLOOR_DB => 0.0,
         Handle::Fader(_) => 10f64.powf(v / 20.0),
     }

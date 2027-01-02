@@ -95,7 +95,7 @@ pub fn user_in(plugin: &str, dir: &Path) -> Vec<Preset> {
 }
 
 /// A file name for preset `name` (characters file systems refuse become `_`).
-fn file_name(name: &str) -> String {
+pub fn file_name(name: &str) -> String {
     let safe: String = name.trim().chars().map(|c| if "/\\:*?\"<>|".contains(c) || c.is_control() { '_' } else { c }).collect();
     format!("{}.json", if safe.is_empty() { "Preset".to_owned() } else { safe })
 }

@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use mite_session::{Part, Place};
 use mite_ui::kurbo::{Affine, BezPath, Line, Point, Rect, RoundedRect, Stroke};
-use mite_ui::paint::{glow_fill, raised};
+use mite_ui::paint::{glow_fill, icon_button, raised};
 use mite_ui::peniko::{Color, Fill};
 use mite_ui::widgets::brand::{draw_mark, draw_title};
 use mite_ui::widgets::dropdown::{Dropdown, DropdownEvent};
@@ -15,6 +15,7 @@ use mite_ui::widgets::Help;
 use mite_ui::{Align, DrawCx, Key, MouseButton, ParamHost, TextStyle, UiEvent, View};
 
 use crate::desk::{Desk, Picture, NOTHING};
+use crate::menu::{Asked, SoundMenu};
 use crate::macros::{Board, KINDS, MICS};
 
 pub const ACCENT: &str = "utility";
@@ -29,6 +30,8 @@ const BOTTOM: f64 = HEIGHT - HELP - FOOT;
 const MIDDLE: f64 = 400.0;
 const BUILD: Rect = Rect::new(WIDTH - 156.0, BOTTOM + 11.0, WIDTH - 20.0, BOTTOM + 45.0);
 const REBUILD: Rect = Rect::new(BUILD.x0 - 148.0, BUILD.y0, BUILD.x0 - 12.0, BUILD.y1);
+/// The kept sounds.
+const SOUND: Rect = Rect::new(WIDTH - 232.0, 9.0, WIDTH - 20.0, 39.0);
 /// A drum's page: the way back and its dials.
 const BACK: Rect = Rect::new(MIDDLE + 12.0, HEADER + 6.0, MIDDLE + 32.0, HEADER + 32.0);
 const DIAL: f64 = 78.0;
@@ -47,6 +50,7 @@ enum Over {
     After(usize),
     Build,
     Rebuild,
+    Sound,
     /// A track that has macros, on either side.
     /// A drum's macros, by its place in [`KINDS`].
     Open(usize),
@@ -107,6 +111,7 @@ pub struct MixView {
     first: [usize; 2],
     over: Option<Over>,
     menu: Option<(usize, Dropdown)>,
+    sounds: Option<SoundMenu>,
     boards: Arc<Vec<Board>>,
     /// The drum whose macros are shown, by its place in [`KINDS`].
     page: usize,
@@ -139,7 +144,7 @@ fn room() -> usize {
 
 impl MixView {
     pub fn new(desk: Arc<Desk>) -> Self {
-        Self { taken: desk.changes(), shown: desk.picture(), desk, drawn: None, looked: None, first: [0; 2], over: None, menu: None, boards: Arc::default(), page: 0, open: None, dials: (0..KINDS.len()).map(|p| (0..KINDS[p].dials.len()).map(|i| dial(p, i)).collect()).collect(), rebuilds: false }
+        Self { taken: desk.changes(), shown: desk.picture(), desk, drawn: None, looked: None, first: [0; 2], over: None, menu: None, sounds: None, boards: Arc::default(), page: 0, open: None, dials: (0..KINDS.len()).map(|p| (0..KINDS[p].dials.len()).map(|i| dial(p, i)).collect()).collect(), rebuilds: false }
     }
 
     /// A track is a source when it holds no others and is fed by none: those have a part.
@@ -159,6 +164,59 @@ impl MixView {
 
     pub fn build_point() -> Point {
         BUILD.center()
+    }
+
+    pub fn sound_point() -> Point {
+        SOUND.center()
+    }
+
+    /// Where row `i` of the open list of sounds is.
+    pub fn sound_row_point(&self, i: usize) -> Option<Point> {
+        self.sounds.as_ref().map(|m| m.row_point(i))
+    }
+
+    fn open_sounds(&mut self) {
+        let builds = !self.shown.plan.is_empty();
+        let sounds = self.desk.sounds();
+        let saves = self.desk.can_rebuild();
+        if saves || !sounds.is_empty() {
+            self.sounds = Some(SoundMenu::new(SOUND, sounds, self.desk.sound().map(|s| s.0), saves, builds));
+        } else {
+            self.desk.look();
+        }
+    }
+
+    fn sounds_event(&mut self, event: &UiEvent) {
+        let Some(menu) = &mut self.sounds else { return };
+        let asked = menu.event(event);
+        if asked != Asked::Nothing {
+            self.sounds = None;
+        }
+        match asked {
+            Asked::Nothing | Asked::Close => {}
+            Asked::Save(name) => self.desk.keep(&name),
+            Asked::Load(name) => self.desk.load(self.shown.clone(), &name),
+            Asked::Measure => self.desk.no_sound(),
+        }
+    }
+
+    fn draw_sound(&self, cx: &mut DrawCx<'_>) {
+        let theme = cx.theme;
+        let sound = self.desk.sound();
+        let ink = icon_button(cx.scene, theme, SOUND, theme.panel_control, self.over == Some(Over::Sound), self.sounds.is_some(), theme.gain_up);
+        let (name, lit) = sound.as_ref().map_or(("Sounds", false), |s| (s.0.as_str(), true));
+        fitted(cx, name, SOUND.x0 + 14.0, SOUND.center().y, SOUND.width() - 54.0, if lit { theme.text_hi } else { ink }, 600.0);
+        if sound.as_ref().is_some_and(|s| s.1) {
+            // The sound has moved on from the one kept.
+            let w = f64::from(cx.text.measure(name, TextStyle::BODY.weighted(600.0))).min(SOUND.width() - 54.0);
+            cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.gain_up, None, &mite_ui::kurbo::Circle::new((SOUND.x0 + 21.0 + w, SOUND.center().y), 2.5));
+        }
+        let c = Point::new(SOUND.x1 - 16.0, SOUND.center().y);
+        let mut p = BezPath::new();
+        p.move_to((c.x - 4.0, c.y - 2.0));
+        p.line_to((c.x, c.y + 2.0));
+        p.line_to((c.x + 4.0, c.y - 2.0));
+        cx.scene.stroke(&Stroke::new(1.5).with_caps(mite_ui::kurbo::Cap::Round).with_join(mite_ui::kurbo::Join::Round), Affine::IDENTITY, ink, None, &p);
     }
 
     pub fn rebuild_point() -> Point {
@@ -209,6 +267,9 @@ impl MixView {
     }
 
     fn at(&self, p: Point) -> Option<Over> {
+        if SOUND.contains(p) {
+            return Some(Over::Sound);
+        }
         if BUILD.contains(p) {
             return Some(Over::Build);
         }
@@ -245,6 +306,9 @@ impl MixView {
     }
 
     fn help(&self) -> String {
+        if let Some(m) = &self.sounds {
+            return m.help(!self.desk.can_rebuild()).into();
+        }
         match self.over {
             Some(Over::Part(i)) if self.shown.tracks[i].is.is_some_and(|g| !g.sure) => "A guess — click to say what it is".into(),
             Some(Over::Part(_)) => "What this track is — click to change it".into(),
@@ -254,6 +318,8 @@ impl MixView {
                 _ => "Yours, with everything on it".into(),
             },
             Some(Over::Open(_)) => "Its macros".into(),
+            Some(Over::Sound) if !self.desk.can_rebuild() && self.desk.sounds().is_empty() => "Once the drums are built, all you set can be kept here for another project".into(),
+            Some(Over::Sound) => "Keep all drums as they are now, or load a sound you kept".into(),
             Some(Over::Back) => "All tracks".into(),
             Some(Over::Dial(i)) if self.board().is_none_or(|b| b.stands[i].is_none()) => format!("{}: {} — {}", KINDS[self.page].dials[i].name, KINDS[self.page].says[i], if MICS.contains(&KINDS[self.page].dials[i].id) { "there is none" } else if self.board().is_some_and(|b| self.desk.by_hand().contains(&b.track)) { "not on these tracks yet, Rebuild puts it there at 0 and leaves the rest as you set it" } else { "not on these tracks yet, Rebuild puts it there" }),
             Some(Over::Dial(i)) => format!("{}: {} — at {} nothing is done, double click takes it there", KINDS[self.page].dials[i].name, KINDS[self.page].says[i], if KINDS[self.page].dials[i].unit == "Hz" { "20 Hz" } else { "0" }),
@@ -416,6 +482,7 @@ impl View for MixView {
         cx.scene.fill(Fill::NonZero, Affine::IDENTITY, theme.display, None, &Rect::new(0.0, HEADER, WIDTH, BOTTOM));
         draw_mark(cx, 14.0, 11.0, 26.0);
         draw_title(cx, 48.0, 14.0, "Mix");
+        self.draw_sound(cx);
         line(cx, (0.0, HEADER - 0.5), (WIDTH, HEADER - 0.5));
         line(cx, (0.0, BOTTOM - 0.5), (WIDTH, BOTTOM - 0.5));
         line(cx, (MIDDLE, HEADER), (MIDDLE, BOTTOM));
@@ -466,9 +533,16 @@ impl View for MixView {
         if let Some((_, menu)) = &self.menu {
             menu.draw(cx, theme.accent, |_, _, _, _| {});
         }
+        if let Some(menu) = &self.sounds {
+            menu.draw(cx, theme.gain_up);
+        }
     }
 
     fn event(&mut self, event: &UiEvent, _host: &dyn ParamHost) -> bool {
+        if self.sounds.is_some() {
+            self.sounds_event(event);
+            return true;
+        }
         if let Some((i, menu)) = &mut self.menu {
             let i = *i;
             if matches!(event, UiEvent::KeyDown { key: Key::Escape, .. }) {
@@ -514,6 +588,10 @@ impl View for MixView {
                     self.page = kind;
                     self.open = Some(true);
                     self.over = None;
+                    true
+                }
+                Some(Over::Sound) => {
+                    self.open_sounds();
                     true
                 }
                 Some(Over::Back) => {

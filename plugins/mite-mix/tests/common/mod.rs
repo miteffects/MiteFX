@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use mite_mix::desk::{Desk, Project};
 use std::collections::HashMap;
 
-use mite_plugin::session::{Change, Effect, Handle, Open, SessionTrack};
+use mite_plugin::session::{Change, Effect, Handle, Open, SessionTrack, Worn};
 
 pub const BARE: [&str; 16] = ["Click", "Kick In", "Kick Sub", "SN Top", "SN Bot", "Rack", "Floor", "HH", "OH L", "OH R", "Bass DI", "GTR L", "GTR R", "Mark", "Lead Vox", "BGV 1"];
 
@@ -79,6 +79,22 @@ impl Project for Fake {
                 all[a.track].gain = (g, g);
             }
         }
+        for w in &c.wear {
+            let (id, mut set) = (all[w.track].id.clone(), self.4 .0.lock().unwrap());
+            for e in &w.effects {
+                let effect: &'static str = e.effect.clone().leak();
+                let state: std::collections::BTreeMap<String, f64> = serde_json::from_str(&e.state).unwrap();
+                set.retain(|h, _| !matches!(h, Handle::Param { track, effect: n, .. } if *track == id && *n == effect));
+                set.extend(state.into_iter().map(|(name, v)| (Handle::Param { track: id.clone(), effect, name: name.leak() }, v)));
+                let full = format!("VST3: {effect} (MiteFX)");
+                match all[w.track].effects.iter_mut().find(|f| f.0 == full) {
+                    Some(f) => f.1 = e.on,
+                    None => all[w.track].effects.push((full, e.on)),
+                }
+            }
+            set.extend(w.gain.map(|g| (Handle::Fader(id.clone()), g)));
+            set.extend(w.pan.map(|g| (Handle::Pan(id.clone()), g)));
+        }
         for (from, to, gain) in &c.sends {
             if self.4 .0.lock().unwrap().contains_key(&Handle::Send(all[*from].id.clone(), all[*to].id.clone())) {
                 continue;
@@ -128,7 +144,19 @@ impl Project for Fake {
     fn arrived(&self, _: &Open) -> bool {
         false
     }
-    fn close(&self) {
+    /// (An effect's state here: its parameters.)
+    fn worn(&self, ids: &[String]) -> Vec<Vec<Worn>> {
+        let (project, all) = (self.0.lock().unwrap(), self.4 .0.lock().unwrap());
+        ids.iter().map(|id| {
+            let t = project.1.iter().find(|t| t.id == *id).expect("track");
+            t.effects.iter().map(|(full, on)| {
+                let effect = full.trim_start_matches("VST3: ").trim_end_matches(" (MiteFX)").to_owned();
+                let set: std::collections::BTreeMap<&str, f64> = all.iter().filter_map(|(h, v)| match h { Handle::Param { track, effect: e, name } if track == id && *e == effect => Some((*name, *v)), _ => None }).collect();
+                Worn { effect, on: *on, state: serde_json::to_string(&set).unwrap() }
+            }).collect()
+        }).collect()
+    }
+    fn close(&self, _: &str) {
         self.0.lock().unwrap().0 += 1;
         self.2.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     }

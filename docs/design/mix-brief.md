@@ -185,3 +185,16 @@ faders are still at 0 dB, as the first builds left them, they come down for the 
 1. Listening to what names leave open. A rough balance of the faders.
 2. (Done: macros for kick, toms and overheads.)
 3. Bass, guitars, vocals, keys, each with its sends.
+
+## Kept sounds
+
+User: "drums are wonderful now, you can save all settings so when i open another time it can load that setting". The header's button keeps
+all that is set on what was built, as a file in the user's presets folder (`sounds.rs`), and loads it:
+
+- **In it:** the whole state of every Mite effect on the buses and returns, in the effect's own words (so an old one goes through the
+  effect's own migrations, and auto gain comes back with the sound it measured on), their faders, pans and sends, and the faders and pans of
+  the microphones. Not Mite Kit: what it does belongs to the recording.
+- **On drums that are built** it is set at once, in one undo step. **Before Build** it is only chosen: Build then adds the tracks with it.
+- Microphones go by name within their bus, else by which one they are (bottom, sub, floor …); one that is neither stays as it is.
+- It is set exactly as it was kept, no matter how loud the new recording is: thresholds do not follow.
+- A dot after the name: a dial has moved since.

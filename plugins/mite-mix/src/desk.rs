@@ -2,14 +2,16 @@
 //! Build. The project is asked on REAPER's main thread only; the window draws the last answer.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 use mite_plugin::log_position;
 use mite_plugin::reaper::TrackItems;
-use mite_plugin::session::{Add, Again, Change, Effect, Handle, Open, SessionTrack};
+use mite_plugin::session::{Add, Again, Change, Effect, Handle, Open, SessionTrack, Worn};
 use crate::macros::{self, Base, Board, Bus, Levels};
+use crate::sounds::{self, Kept};
 use crate::measure::{model_at, BESIDE, IN_CHAIN, eq_set, measure, verb_set, Measured, Sound, FAT_TONE, LONG, SHORT};
 use mite_session::{arrange, built, plan, recognise, CLOSED, Chain, Guess, Part, Place, Plan, Track};
 
@@ -43,7 +45,9 @@ pub trait Project: Send + Sync {
     fn change(&self, change: &Change) -> Result<Open, &'static str>;
     /// Whether the new effects have their settings.
     fn arrived(&self, open: &Open) -> bool;
-    fn close(&self);
+    fn close(&self, called: &str);
+    /// Our effects on these tracks (by id), all they are set to.
+    fn worn(&self, ids: &[String]) -> Vec<Vec<Worn>>;
     /// What each setting is now; `None`: there is no such one.
     fn read_settings(&self, of: &[Handle]) -> Vec<Option<f64>>;
     fn write_settings(&self, to: &[(Handle, f64)]);
@@ -74,8 +78,11 @@ impl Project for TrackItems {
     fn arrived(&self, open: &Open) -> bool {
         TrackItems::arrived(self, open)
     }
-    fn close(&self) {
-        self.close_change();
+    fn close(&self, called: &str) {
+        self.close_change(called);
+    }
+    fn worn(&self, ids: &[String]) -> Vec<Vec<Worn>> {
+        TrackItems::worn(self, ids)
     }
     fn read_settings(&self, of: &[Handle]) -> Vec<Option<f64>> {
         TrackItems::read_settings(self, of)
@@ -110,6 +117,16 @@ struct Inner {
     /// What Build set the macros' settings to, by track id.
     built: BTreeMap<String, Base>,
     boards: Arc<Vec<Board>>,
+    sound: Option<Chosen>,
+}
+
+/// The sound that was kept or loaded last, or that Build is to start from.
+struct Chosen {
+    name: String,
+    /// What Build takes from it (`None`: it is on the tracks already).
+    kept: Option<Arc<Kept>>,
+    /// The dials as it has them, once they have arrived.
+    stood: Option<Arc<Vec<Board>>>,
 }
 
 /// A macro in the hand, or just let go: until REAPER has its settings the window shows these.
@@ -151,6 +168,8 @@ pub struct Desk {
     /// How far listening is, in hundredths and one; 0: nobody listens.
     heard: AtomicU32,
     stop: AtomicBool,
+    /// Where sounds are kept, if not in the user's presets folder (tests).
+    sounds_in: Mutex<Option<PathBuf>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -242,7 +261,9 @@ pub fn change(p: &Picture, measured: &Measured) -> Change {
         add: p.plan.new.iter().enumerate().map(|(i, n)| Add { name: n.name.to_owned(), gain: if n.folder.is_none() { 10f64.powf(f64::from(measured.down_db) / 20.0) } else { 1.0 }, effects: measured.effects.get(i).cloned().flatten().unwrap_or_else(|| effects(n.chain)) }).collect(),
         first: kit_on(p),
         again: Vec::new(),
+        wear: Vec::new(),
         settings: Vec::new(),
+        called: String::new(),
         order: p.order.iter().map(|(t, depth)| (at(*t), *depth)).collect(),
         sends: p.plan.sends.iter().map(|s| (at(s.from), at(s.to), if s.db <= CLOSED { 0.0 } else { 10f64.powf(f64::from(s.db) / 20.0) })).collect(),
     }
@@ -313,12 +334,31 @@ struct Work {
     /// Tracks nothing could be measured for.
     unset: Vec<String>,
     words: String,
+    /// Where the macros of these buses were put, as their sound has it.
+    bases: Vec<(String, Option<Base>)>,
 }
 
 impl Work {
-    fn build(shown: Arc<Picture>, measured: &Measured, words: String) -> Self {
+    fn build(shown: Arc<Picture>, measured: &Measured, words: String, sound: Option<&(String, Arc<Kept>)>) -> Self {
+        if let Some((name, kept)) = sound {
+            let fit = kept.fit(&shown, true);
+            let mut change = Change { settings: fit.settings, called: format!("build with {name}"), ..change(&shown, measured) };
+            for w in &fit.wear {
+                // (A parameter on its way would arrive after the state and undo part of it.)
+                let Some(add) = w.track.checked_sub(shown.seen.len()).and_then(|i| change.add.get_mut(i)) else { continue };
+                add.effects.iter_mut().filter(|e| w.effects.iter().any(|k| k.effect == e.name)).for_each(|e| (e.set, e.heard, e.on) = (Vec::new(), None, true));
+            }
+            for (from, to, gain) in fit.sends {
+                change.sends.retain(|s| (s.0, s.1) != (from, to));
+                change.sends.push((from, to, gain));
+            }
+            change.wear = fit.wear;
+            let lacks = kept.lacks(&shown);
+            let words = [words, format!("sound: {name}"), if lacks.is_empty() { String::new() } else { format!("{} by your tracks", lacks.join(", ")) }].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" · ");
+            return Self { change, shown, unset: Vec::new(), words, bases: kept.bases() };
+        }
         let unset = shown.plan.new.iter().enumerate().filter(|(i, _)| measured.effects.get(*i).is_none_or(Option::is_none)).map(|(_, n)| n.name.to_owned()).collect();
-        Self { change: change(&shown, measured), shown, unset, words }
+        Self { change: change(&shown, measured), shown, unset, words, bases: Vec::new() }
     }
 }
 
@@ -331,8 +371,8 @@ impl Desk {
             if let Some(mut t) = turning {
                 finish(&mut t, project.as_ref());
             }
-            if lock(&self.open).take().is_some() {
-                project.close();
+            if let Some(open) = lock(&self.open).take() {
+                project.close(&open.called);
             }
         }
         self.stop();
@@ -544,8 +584,11 @@ impl Desk {
         let mut inner = lock(&self.inner);
         if *inner.boards != boards {
             inner.boards = Arc::new(boards);
-            drop(inner);
             self.changed();
+        }
+        let now = inner.boards.clone();
+        if let Some(s) = inner.sound.as_mut().filter(|s| s.kept.is_none() && s.stood.is_none()) {
+            s.stood = Some(now);
         }
     }
 
@@ -686,13 +729,95 @@ impl Desk {
             } else if self.has_host() && self.heard.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_ok() {
                 // (Nothing to listen for.)
                 let change = Change { seen: shown.seen.clone(), order: as_they_are(&shown), settings: set, ..Change::default() };
-                if !self.carry_out(Work { change, shown, unset: Vec::new(), words: format!("{words}, all else stays") }) {
+                if !self.carry_out(Work { change, shown, unset: Vec::new(), words: format!("{words}, all else stays"), bases: Vec::new() }) {
                     self.say_heard(0);
                 }
             }
             return;
         }
         self.start(shown, Some((kept, set, words)));
+    }
+
+    /// Where sounds are kept.
+    fn sounds_in(&self) -> Option<PathBuf> {
+        lock(&self.sounds_in).clone().or_else(|| mite_core::presets::user_dir("Mite Mix"))
+    }
+
+    pub fn keep_sounds_in(&self, dir: PathBuf) {
+        *lock(&self.sounds_in) = Some(dir);
+    }
+
+    pub fn sounds(&self) -> Vec<String> {
+        self.sounds_in().map(|d| sounds::list(&d)).unwrap_or_default()
+    }
+
+    /// The sound in use, and whether a dial has moved since.
+    pub fn sound(&self) -> Option<(String, bool)> {
+        // (First, as everywhere: it is held while `inner` is asked.)
+        let turned = lock(&self.turning).as_ref().is_some_and(|t| t.to != t.from);
+        let inner = lock(&self.inner);
+        let s = inner.sound.as_ref()?;
+        Some((s.name.clone(), s.stood.as_ref().is_some_and(|b| turned || **b != *inner.boards)))
+    }
+
+    fn says(&self, note: String) {
+        lock(&self.inner).note = note;
+        self.changed();
+    }
+
+    /// Keeps all that is set on what was built, as `name`.
+    pub fn keep(self: &Arc<Self>, name: &str) {
+        let Some(path) = self.sounds_in().map(|d| sounds::path(&d, name)) else { return };
+        // (What the file is called is what the list shows.)
+        let name = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        self.on_main(move |desk, project| {
+            if lock(&desk.open).is_some() {
+                desk.says("Not yet: the last change is still on its way".into());
+                return;
+            }
+            desk.settle(project, true);
+            desk.look_now(project);
+            let (picture, bases) = (desk.picture(), desk.built());
+            let done = Kept::of(&picture, project, |id| bases.get(id).cloned()).ok_or("nothing is built yet".to_owned()).and_then(|k| k.write(&path).map_err(|e| e.to_string()));
+            if done.is_ok() {
+                let mut inner = lock(&desk.inner);
+                inner.sound = Some(Chosen { name: name.clone(), kept: None, stood: Some(inner.boards.clone()) });
+            }
+            desk.says(match done {
+                Ok(()) => format!("{name} is kept"),
+                Err(why) => format!("Not kept: {why}"),
+            });
+        });
+    }
+
+    /// Build goes by the tracks again.
+    pub fn no_sound(&self) {
+        lock(&self.inner).sound = None;
+        self.changed();
+    }
+
+    /// Sets what was built to the sound `name`, or has Build start from it.
+    pub fn load(self: &Arc<Self>, shown: Arc<Picture>, name: &str) {
+        let Some(kept) = self.sounds_in().and_then(|d| Kept::read(&sounds::path(&d, name))).map(Arc::new) else {
+            self.says(format!("{name} cannot be read"));
+            return;
+        };
+        let (fit, builds) = (kept.fit(&shown, false), !shown.plan.is_empty());
+        if fit.wear.is_empty() {
+            if builds {
+                lock(&self.inner).sound = Some(Chosen { name: name.to_owned(), kept: Some(kept), stood: None });
+            }
+            self.says(if builds { format!("Build starts from {name}") } else { "There are no drums for it here".into() });
+            return;
+        }
+        if !self.has_host() || self.heard.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_err() {
+            return;
+        }
+        lock(&self.inner).sound = Some(Chosen { name: name.to_owned(), kept: builds.then(|| kept.clone()), stood: None });
+        let change = Change { seen: shown.seen.clone(), order: as_they_are(&shown), sends: fit.sends, wear: fit.wear, settings: fit.settings, called: format!("sound {name}"), ..Change::default() };
+        if !self.carry_out(Work { change, shown, unset: Vec::new(), words: format!("{name} is on all drums"), bases: kept.bases() }) {
+            self.say_heard(0);
+        }
     }
 
     /// Whether Rebuild would do anything (without Shift).
@@ -733,6 +858,7 @@ impl Desk {
         self.stop.store(false, Ordering::Release);
         self.changed();
         let rebuilds = again.is_some();
+        let sound = lock(&self.inner).sound.as_ref().and_then(|s| Some((s.name.clone(), s.kept.clone()?)));
         let desk = Arc::downgrade(self);
         let started = mite_core::background::spawn("mite-mix-listen", move || {
             let heard = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -746,7 +872,7 @@ impl Desk {
                     let unset = at.iter().zip(&measured.effects).filter(|m| m.1.is_none() && !kept.contains(m.0)).map(|(i, _)| shown.seen[*i].name.clone()).collect();
                     let words = if kept.is_empty() { String::new() } else { format!("{} kept as you set {}", kept.iter().map(|i| shown.seen[*i].name.as_str()).collect::<Vec<_>>().join(", "), if kept.len() == 1 { "it" } else { "them" }) };
                     let words = if more.is_empty() { words } else { format!("{words} · {more}") };
-                    return Some(Work { change, shown: shown.clone(), unset, words });
+                    return Some(Work { change, shown: shown.clone(), unset, words, bases: Vec::new() });
                 }
                 let (sounds, repeats) = Self::hear(&desk, &shown)?;
                 let (shown, words) = {
@@ -755,7 +881,7 @@ impl Desk {
                     desk.without(shown.clone(), &repeats)
                 };
                 let measured = measure(&shown.tracks, &shown.plan, &sounds);
-                Some(Work::build(shown, &measured, words))
+                Some(Work::build(shown, &measured, words, sound.as_ref()))
             }));
             let Some(desk) = desk.upgrade() else { return };
             desk.on_main(|_, p| p.done_reading());
@@ -764,7 +890,7 @@ impl Desk {
             let work = match heard {
                 Ok(Some(w)) => Some(w),
                 _ if stopped || rebuilds => None,
-                _ => Some(Work::build(shown, &Measured::default(), String::new())),
+                _ => Some(Work::build(shown, &Measured::default(), String::new(), sound.as_ref())),
             };
             if work.is_none() && !stopped {
                 lock(&desk.inner).note = "The tracks could not be heard".into();
@@ -786,7 +912,7 @@ impl Desk {
                 return;
             }
             desk.settle(project, true);
-            let Work { change, shown, unset, words } = work;
+            let Work { change, shown, unset, words, bases } = work;
             let (new, again, kit) = (change.add.len(), change.again.len(), change.first.len());
             let done = project.change(&change);
             let note = match &done {
@@ -821,6 +947,20 @@ impl Desk {
                 lock(&desk.inner).edits = None;
                 desk.look_now(project);
                 desk.remember(project, &shown, &change);
+                let buses = desk.buses();
+                let mut inner = lock(&desk.inner);
+                for (name, base) in bases {
+                    let Some(bus) = buses.iter().find(|b| macros::KINDS[b.kind].name.eq_ignore_ascii_case(&name)) else { continue };
+                    match base {
+                        Some(base) => inner.built.insert(bus.id.clone(), base),
+                        None => inner.built.remove(&bus.id),
+                    };
+                }
+                // (Build has taken what there was of it.)
+                if let Some(s) = inner.sound.as_mut().filter(|_| !change.wear.is_empty()) {
+                    (s.kept, s.stood) = (None, None);
+                }
+                drop(inner);
             } else {
                 lock(&desk.inner).edits = None;
                 desk.look_now(project);
@@ -848,9 +988,9 @@ impl Desk {
     fn close_when_arrived(&self, project: &dyn Project, anyway: bool) {
         let mut open = lock(&self.open);
         if open.as_ref().is_some_and(|o| anyway || project.arrived(o)) {
-            *open = None;
+            let called = open.take().map(|o| o.called).unwrap_or_default();
             drop(open);
-            project.close();
+            project.close(&called);
         }
     }
 }

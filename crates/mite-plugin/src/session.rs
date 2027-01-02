@@ -69,6 +69,25 @@ pub struct Again {
     pub gain: Option<f64>,
 }
 
+/// An effect as it is set: all of it, in its own words.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Worn {
+    /// "Mite EQ".
+    pub effect: String,
+    pub on: bool,
+    /// Its state, the JSON our plugins write.
+    pub state: String,
+}
+
+/// What a track is to be set to, its effects by name: one it has is set, one it lacks is added.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Wear {
+    pub track: usize,
+    pub gain: Option<f64>,
+    pub pan: Option<f64>,
+    pub effects: Vec<Worn>,
+}
+
 /// One setting of the project. Tracks by REAPER's own name for them.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Handle {
@@ -76,6 +95,8 @@ pub enum Handle {
     Param { track: String, effect: &'static str, name: &'static str },
     /// A track's fader; gain.
     Fader(String),
+    /// −1…1.
+    Pan(String),
     /// How loud a track is sent to another; gain.
     Send(String, String),
 }
@@ -94,8 +115,12 @@ pub struct Change {
     pub order: Vec<(usize, usize)>,
     /// From, to, and how loud (gain). One that is there stays as it is.
     pub sends: Vec<(usize, usize, f64)>,
-    /// Parameters of effects that stay.
+    /// Tracks set as they were kept, the new ones too.
+    pub wear: Vec<Wear>,
+    /// Settings of what stays.
     pub settings: Vec<(Handle, f64)>,
+    /// What the undo step is called after the plugin's name ("build" if empty).
+    pub called: String,
 }
 
 /// A change made, its undo step still open: REAPER keeps an effect's settings in that step, and an
@@ -103,7 +128,8 @@ pub struct Change {
 #[derive(Debug, Default)]
 pub struct Open {
     /// Effects that are not installed.
-    pub missing: Vec<&'static str>,
+    pub missing: Vec<String>,
+    pub called: String,
     /// Track, effect, parameter and its value.
     settings: Vec<(usize, c_int, c_int, f64)>,
 }
@@ -293,7 +319,8 @@ impl SessionApi {
             // (An effect's parameters are listed once, however many are asked for.)
             let mut lists: Vec<((Ptr, &str), Option<(c_int, Vec<Vec<u8>>)>)> = Vec::new();
             of.iter().map(|h| match h {
-                Handle::Fader(id) => Some(Grip::Fader(track(id)?)),
+                Handle::Fader(id) => Some(Grip::Track(track(id)?, c"D_VOL")),
+                Handle::Pan(id) => Some(Grip::Track(track(id)?, c"D_PAN")),
                 Handle::Send(from, to) => {
                     let (from, to) = (track(from)?, track(to)?);
                     (0..(self.sends)(from, 0)).find(|s| (self.send_info)(from, 0, *s, c"P_DESTTRACK".as_ptr(), std::ptr::null_mut()) == to).map(|s| Grip::Send(from, s))
@@ -329,16 +356,74 @@ impl SessionApi {
     /// # Safety
     /// Main thread; `track` exists and has effect `fx`.
     unsafe fn give(&self, track: Ptr, fx: c_int, heard: &str) {
-        let mut buf = vec![0u8; 1 << 20];
-        for kind in [c"vst_chunk", c"clap_chunk"] {
-            // SAFETY: as the caller promises; the buffer is as long as said.
-            if unsafe { (self.fx_config)(track, fx, kind.as_ptr(), buf.as_mut_ptr().cast(), buf.len() as c_int - 1) } {
-                let chunk = String::from_utf8_lossy(&buf[..buf.iter().position(|b| *b == 0).unwrap_or(0)]);
-                if let Some(chunk) = with_heard(&chunk, heard).and_then(|c| CString::new(c).ok()) {
-                    // SAFETY: as above.
-                    unsafe { (self.set_fx_config)(track, fx, kind.as_ptr(), chunk.as_ptr()) };
+        // SAFETY: as the caller promises.
+        unsafe {
+            let Some((kind, chunk)) = self.chunk(track, fx) else { return };
+            if let Some(chunk) = with_heard(&chunk, heard).and_then(|c| CString::new(c).ok()) {
+                (self.set_fx_config)(track, fx, kind.as_ptr(), chunk.as_ptr());
+            }
+        }
+    }
+
+    /// Puts an effect on a track.
+    ///
+    /// # Safety
+    /// Main thread; `track` exists.
+    unsafe fn add(&self, track: Ptr, name: &str, place: c_int, open: &mut Open) -> Option<c_int> {
+        // SAFETY: as the caller promises.
+        let fx = ["VST3:", "CLAP:"].iter().filter_map(|kind| CString::new(format!("{kind}{name}")).ok()).map(|n| unsafe { (self.add_fx)(track, n.as_ptr(), false, place) }).find(|fx| *fx >= 0);
+        if fx.is_none() && !open.missing.iter().any(|m| m == name) {
+            open.missing.push(name.to_owned());
+        }
+        fx
+    }
+
+    /// The effect's state as REAPER has it, and under which name.
+    ///
+    /// # Safety
+    /// Main thread; `track` exists and has effect `fx`.
+    unsafe fn chunk(&self, track: Ptr, fx: c_int) -> Option<(&'static CStr, String)> {
+        let mut buf = vec![0u8; 1 << 22];
+        // SAFETY: as the caller promises; the buffer is as long as said.
+        let kind = [c"vst_chunk", c"clap_chunk"].into_iter().find(|kind| unsafe { (self.fx_config)(track, fx, kind.as_ptr(), buf.as_mut_ptr().cast(), buf.len() as c_int - 1) })?;
+        buf.truncate(buf.iter().position(|b| *b == 0)?);
+        Some((kind, String::from_utf8(buf).ok()?))
+    }
+
+    /// Our effects on a track, all they are set to.
+    ///
+    /// # Safety
+    /// Main thread; `track` exists.
+    unsafe fn worn(&self, track: Ptr) -> Vec<Worn> {
+        // SAFETY: as the caller promises; each effect was just listed.
+        unsafe {
+            let all: Vec<(String, bool)> = self.effects(track).collect();
+            all.iter().enumerate().filter_map(|(fx, (full, on))| {
+                let effect = ours(full)?.to_owned();
+                let state = String::from_utf8(state_in(&text::decode(&self.chunk(track, fx as c_int)?.1)?)?.to_vec()).ok()?;
+                Some(Worn { effect, on: *on, state })
+            }).collect()
+        }
+    }
+
+    /// # Safety
+    /// Main thread; `track` exists.
+    unsafe fn wear(&self, track: Ptr, w: &Wear, open: &mut Open) {
+        // SAFETY: as the caller promises; each effect is one that is there.
+        unsafe {
+            for (k, e) in w.effects.iter().enumerate() {
+                let here = self.effects(track).position(|(full, _)| ours(&full) == Some(&e.effect)).map(|fx| fx as c_int);
+                let Some(fx) = here.or_else(|| self.add(track, &e.effect, FIRST - k as c_int, open)) else { continue };
+                let chunk = self.chunk(track, fx).and_then(|(kind, chunk)| Some((kind, CString::new(with_state(&chunk, e.state.as_bytes())?).ok()?)));
+                if let Some((kind, chunk)) = chunk {
+                    (self.set_fx_config)(track, fx, kind.as_ptr(), chunk.as_ptr());
                 }
-                return;
+                (self.enable_fx)(track, fx, e.on);
+            }
+            for (what, v) in [(c"D_VOL", w.gain), (c"D_PAN", w.pan)] {
+                if let Some(v) = v {
+                    (self.set_value)(track, what.as_ptr(), v);
+                }
             }
         }
     }
@@ -348,12 +433,7 @@ impl SessionApi {
     unsafe fn put(&self, track: Ptr, e: &Effect, place: c_int, open: &mut Open) {
         // SAFETY: as the caller promises; the effect is checked.
         unsafe {
-            let Some(fx) = ["VST3:", "CLAP:"].iter().filter_map(|kind| CString::new(format!("{kind}{}", e.name)).ok()).map(|n| (self.add_fx)(track, n.as_ptr(), false, place)).find(|fx| *fx >= 0) else {
-                if !open.missing.contains(&e.name) {
-                    open.missing.push(e.name);
-                }
-                return;
-            };
+            let Some(fx) = self.add(track, e.name, place, open) else { return };
             // (First: a state brings the parameters it was taken with.)
             if let Some(heard) = &e.heard {
                 self.give(track, fx, heard);
@@ -371,20 +451,37 @@ impl SessionApi {
     }
 }
 
-/// A new effect's state with what its auto gain is to measure on. A state is its length, a word of
-/// REAPER's, the JSON, and for VST3 eight bytes more.
-fn with_heard(chunk: &str, heard: &str) -> Option<String> {
-    let bytes = text::decode(chunk)?;
+/// "Mite EQ" of "VST3: Mite EQ (MiteFX)", if it is one of ours that makes the sound of a bus.
+fn ours(full: &str) -> Option<&str> {
+    let name = full.split_once(": ").map_or(full, |n| n.1);
+    let name = name.split(" (").next().unwrap_or(name);
+    (name.starts_with("Mite ") && !PLAIN.contains(&name)).then_some(name)
+}
+
+/// The JSON in a state: that is its length, a word of REAPER's, the JSON, and for VST3 eight bytes
+/// more.
+fn state_in(bytes: &[u8]) -> Option<&[u8]> {
     let len = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
-    let (json, rest) = (bytes.get(8..8 + len)?, bytes.get(8 + len..)?);
-    let mut state: serde_json::Value = serde_json::from_slice(json).ok()?;
-    state.get_mut("fields")?.as_object_mut()?.insert("auto_gain".into(), heard.into());
-    let json = serde_json::to_vec(&state).ok()?;
+    bytes.get(8..8 + len)
+}
+
+/// A state with another JSON in it.
+fn with_state(chunk: &str, json: &[u8]) -> Option<String> {
+    let bytes = text::decode(chunk)?;
+    let rest = bytes.get(8 + state_in(&bytes)?.len()..)?;
     let mut out = u32::try_from(json.len()).ok()?.to_le_bytes().to_vec();
     out.extend_from_slice(&bytes[4..8]);
-    out.extend(json);
+    out.extend_from_slice(json);
     out.extend_from_slice(rest);
     Some(text::encode(&out))
+}
+
+/// A new effect's state with what its auto gain is to measure on.
+fn with_heard(chunk: &str, heard: &str) -> Option<String> {
+    let bytes = text::decode(chunk)?;
+    let mut state: serde_json::Value = serde_json::from_slice(state_in(&bytes)?).ok()?;
+    state.get_mut("fields")?.as_object_mut()?.insert("auto_gain".into(), heard.into());
+    with_state(chunk, &serde_json::to_vec(&state).ok()?)
 }
 
 /// Base64, as REAPER has it.
@@ -419,7 +516,7 @@ mod text {
 /// Where a setting is, for as long as nothing changes.
 enum Grip {
     Param(Ptr, c_int, c_int),
-    Fader(Ptr),
+    Track(Ptr, &'static CStr),
     Send(Ptr, c_int),
 }
 
@@ -463,7 +560,7 @@ impl TrackItems {
     pub fn change(&self, change: &Change) -> Result<Open, &'static str> {
         let (api, project) = self.session_api().ok_or("REAPER does not answer")?;
         let old = change.seen.len();
-        let mut open = Open::default();
+        let mut open = Open { called: change.called.clone(), ..Open::default() };
         // SAFETY: on the main thread, in the project this instance is in, which is the one in
         // front (the functions without a project mean that one); tracks are checked as they come.
         unsafe {
@@ -509,6 +606,11 @@ impl TrackItems {
                     (api.set_value)(*t, c"D_VOL".as_ptr(), g);
                 }
             }
+            for w in &change.wear {
+                if let Some(t) = tracks.get(w.track) {
+                    api.wear(*t, w, &mut open);
+                }
+            }
             // Flat while they move: a folder would take its tracks along.
             let chosen: Vec<f64> = tracks.iter().map(|t| (api.value)(*t, c"I_SELECTED".as_ptr())).collect();
             for t in &tracks {
@@ -536,9 +638,14 @@ impl TrackItems {
             }
             let of: Vec<Handle> = change.settings.iter().map(|s| s.0.clone()).collect();
             for (g, (_, v)) in api.find(project, &of).into_iter().zip(&change.settings) {
-                if let Some(Grip::Param(t, fx, p)) = g {
-                    (api.set_fx_param)(t, fx, p, *v);
-                    open.settings.push((t as usize, fx, p, *v));
+                match g {
+                    Some(Grip::Param(t, fx, p)) => {
+                        (api.set_fx_param)(t, fx, p, *v);
+                        open.settings.push((t as usize, fx, p, *v));
+                    }
+                    Some(Grip::Track(t, what)) => { (api.set_value)(t, what.as_ptr(), *v); }
+                    Some(Grip::Send(t, s)) => { (api.set_send)(t, 0, s, c"D_VOL".as_ptr(), *v); }
+                    None => {}
                 }
             }
             for (t, was) in tracks.iter().zip(chosen) {
@@ -557,10 +664,18 @@ impl TrackItems {
         unsafe {
             api.find(project, of).into_iter().map(|g| match g? {
                 Grip::Param(t, fx, p) => Some((api.fx_param)(t, fx, p)),
-                Grip::Fader(t) => Some((api.value)(t, c"D_VOL".as_ptr())),
+                Grip::Track(t, what) => Some((api.value)(t, what.as_ptr())),
                 Grip::Send(t, s) => Some((api.send_value)(t, 0, s, c"D_VOL".as_ptr())),
             }).collect()
         }
+    }
+
+    /// Our effects on each of these tracks, all they are set to.
+    pub fn worn(&self, ids: &[String]) -> Vec<Vec<Worn>> {
+        let Some((api, project)) = self.session_api() else { return vec![Vec::new(); ids.len()] };
+        let of: Vec<Handle> = ids.iter().map(|id| Handle::Fader(id.clone())).collect();
+        // SAFETY: as in `read_settings`.
+        unsafe { api.find(project, &of).into_iter().map(|g| if let Some(Grip::Track(t, _)) = g { api.worn(t) } else { Vec::new() }).collect() }
     }
 
     /// Moves settings, inside an undo step ([`Self::begin_step`]): outside one REAPER makes its own of
@@ -573,7 +688,7 @@ impl TrackItems {
             for (g, (_, v)) in api.find(project, &of).into_iter().zip(to) {
                 match g {
                     Some(Grip::Param(t, fx, p)) => { (api.set_fx_param)(t, fx, p, *v); }
-                    Some(Grip::Fader(t)) => { (api.set_value)(t, c"D_VOL".as_ptr(), *v); }
+                    Some(Grip::Track(t, what)) => { (api.set_value)(t, what.as_ptr(), *v); }
                     Some(Grip::Send(t, s)) => { (api.set_send)(t, 0, s, c"D_VOL".as_ptr(), *v); }
                     None => {}
                 }
@@ -604,10 +719,11 @@ impl TrackItems {
     }
 
     /// Ends the undo step of a [`Self::change`].
-    pub fn close_change(&self) {
+    pub fn close_change(&self, called: &str) {
+        let called = CString::new(format!("Mite Mix: {}", if called.is_empty() { "build" } else { called })).unwrap_or_default();
         if let Some((api, project)) = self.session_api() {
             // SAFETY: on the main thread, a project that exists.
-            unsafe { (api.end)(project, c"Mite Mix: build".as_ptr(), -1) };
+            unsafe { (api.end)(project, called.as_ptr(), -1) };
         }
     }
 }

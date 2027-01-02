@@ -1870,6 +1870,7 @@ dependencies = [
  "nih_plug",
  "png",
  "realfft",
+ "serde",
  "serde_json",
 ]
 
