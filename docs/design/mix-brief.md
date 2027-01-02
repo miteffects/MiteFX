@@ -87,6 +87,8 @@ that recording and are not taken over.
 
 **Rebuild keeps what a hand has set** (2027-01-02): a drum with a dial off where Build put it stays as it is, and with it all that is shared
 (DRUMS, FAT, the reverbs; not OH, which has dials of its own), which would change its sound too. Shift and Rebuild sets everything anew.
+Dials such a drum lacks (built before they were there) get their bands at 0. With nothing left to do the button is dim and says why (user:
+"rebuild button doesnt seem to work": it had only said so in the corner).
 
 **The overheads** (user, 2027-01-02: "let's finish with overheads … we are affecting overheads as a whole"; "doesn't have to have mid side measurements since
 im also planning to have standard spaced pairs"): the bus only, never a microphone, so mid-side, a spaced pair or one mic are all the same to it.

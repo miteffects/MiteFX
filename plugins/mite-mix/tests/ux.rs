@@ -446,3 +446,47 @@ fn kit_goes_up_and_down_in_frequency() {
     rest(&desk);
     assert!((hz() - 20.0).abs() < 0.01, "{}", hz());
 }
+
+/// All drums set by hand, the toms by an older build without two of the bands: Rebuild puts those
+/// in at 0 and touches nothing else. Then there is nothing left for it, and it says so.
+#[test]
+fn rebuild_gives_a_kept_drum_the_dials_it_lacks() {
+    let (mut v, desk, project) = mixed();
+    for page in 0..4 {
+        click(&mut v, MixView::page_point(page));
+        drag(&mut v, MixView::dial_point(2), -17.0);
+        rest(&desk);
+    }
+    assert_eq!(desk.by_hand().len(), 4);
+    assert!(!desk.has_to_rebuild());
+    let toms = project.0.lock().unwrap().1.iter().find(|t| t.name == "TOMS").expect("bus").id.clone();
+    let at = |name| mite_plugin::session::Handle::Param { track: toms.clone(), effect: "Mite EQ", name };
+    for (name, v) in [("Band 6 On", 0.0), ("Band 7 On", 0.0), ("Band 6 Gain", 0.7), ("Band 6 Frequency", 0.9)] {
+        project.4 .0.lock().unwrap().insert(at(name), v);
+    }
+    project.0.lock().unwrap().0 += 1;
+    desk.look();
+    v.tick(&MemoryParamHost::new());
+    assert_eq!((desk.boards()[2].stands[1], desk.boards()[2].stands[3]), (None, None));
+    assert!(desk.has_to_rebuild());
+    let before = project.4 .0.lock().unwrap().clone();
+    let builds = project.1.lock().unwrap().len();
+    click(&mut v, MixView::rebuild_point());
+    built(&desk);
+    assert_eq!(project.1.lock().unwrap().len(), builds + 1);
+    let change = project.1.lock().unwrap().last().cloned().expect("filled");
+    assert!(change.again.is_empty() && change.add.is_empty() && change.sends.is_empty() && change.first.is_empty());
+    let after = project.4 .0.lock().unwrap().clone();
+    let moved: Vec<_> = after.iter().filter(|(h, v)| before.get(h) != Some(v)).map(|(h, _)| h.clone()).collect();
+    assert!(moved.iter().all(|h| matches!(h, mite_plugin::session::Handle::Param { track, name, .. } if *track == toms && (name.starts_with("Band 6") || name.starts_with("Band 7")))), "{moved:?}");
+    assert!(desk.note().contains("TOMS has Body and Knock now, at 0"), "{}", desk.note());
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    desk.look();
+    assert_eq!((desk.boards()[2].stands[1], desk.boards()[2].stands[3]), (Some(0.0), Some(0.0)));
+    assert!(!desk.has_to_rebuild());
+    v.tick(&MemoryParamHost::new());
+    click(&mut v, MixView::rebuild_point());
+    built(&desk);
+    assert_eq!(project.1.lock().unwrap().len(), builds + 1);
+    assert_eq!(desk.note(), mite_mix::desk::NOTHING);
+}

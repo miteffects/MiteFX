@@ -587,6 +587,13 @@ fn tone(part: Part, s: &Spectrum) -> Vec<Tone> {
     }
 }
 
+/// What switches on band `i` of a drum's EQ where an older build has none, doing nothing yet.
+pub fn empty_band(part: Part, i: usize) -> Vec<(&'static str, f64)> {
+    use mite_eq_core::params as eq;
+    let (tone, n) = (tone(part, &Spectrum(Vec::new())), EQ_NAMES[i]);
+    tone.get(i).map_or_else(Vec::new, |t| vec![(n[0], 1.0), (n[1], t.kind_at()), (n[2], at(&eq::FREQ, t.hz)), (n[3], at(&eq::GAIN, 0.0)), (n[4], at(&eq::Q, t.q))])
+}
+
 /// The notes a snare rings on lie between 200 and 400 Hz, other ones for every snare and tuning:
 /// one spectral band over all of it finds what stands out there by itself.
 #[derive(Debug)]

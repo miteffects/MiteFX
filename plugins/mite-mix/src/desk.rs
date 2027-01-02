@@ -242,6 +242,7 @@ pub fn change(p: &Picture, measured: &Measured) -> Change {
         add: p.plan.new.iter().enumerate().map(|(i, n)| Add { name: n.name.to_owned(), gain: if n.folder.is_none() { 10f64.powf(f64::from(measured.down_db) / 20.0) } else { 1.0 }, effects: measured.effects.get(i).cloned().flatten().unwrap_or_else(|| effects(n.chain)) }).collect(),
         first: kit_on(p),
         again: Vec::new(),
+        settings: Vec::new(),
         order: p.order.iter().map(|(t, depth)| (at(*t), *depth)).collect(),
         sends: p.plan.sends.iter().map(|s| (at(s.from), at(s.to), if s.db <= CLOSED { 0.0 } else { 10f64.powf(f64::from(s.db) / 20.0) })).collect(),
     }
@@ -251,6 +252,19 @@ pub fn change(p: &Picture, measured: &Measured) -> Change {
 fn earlier(p: &Picture) -> Option<(Picture, Vec<usize>)> {
     let (plan, at) = built(&p.tracks)?;
     Some((Picture { plan, ..p.clone() }, at))
+}
+
+/// Said when Rebuild finds nothing it may touch.
+pub const NOTHING: &str = "Every drum is set by hand and stays — Shift and Rebuild sets all anew";
+
+/// The order the tracks are in.
+fn as_they_are(p: &Picture) -> Vec<(usize, usize)> {
+    (0..p.tracks.len()).map(|i| (i, std::iter::successors(p.tracks[i].folder, |f| p.tracks[*f].folder).count())).collect()
+}
+
+/// Whether no drum is left to be made anew.
+fn all_kept(old: &Picture, at: &[usize], kept: &[usize]) -> bool {
+    !kept.is_empty() && at.iter().zip(&old.plan.new).all(|(t, n)| !own(n.chain) || kept.contains(t))
 }
 
 /// What has a page of macros of its own.
@@ -273,7 +287,7 @@ fn change_again(p: &Picture, old: &Picture, at: &[usize], measured: &Measured, k
         seen: p.seen.clone(),
         first: kit_on(p),
         again: at.iter().zip(&measured.effects).enumerate().filter(|(k, _)| anew(*k)).filter_map(|(k, (&track, e))| Some(Again { track, effects: e.clone()?, gain: (untouched && out(k)).then_some(down) })).collect(),
-        order: (0..p.tracks.len()).map(|i| (i, std::iter::successors(p.tracks[i].folder, |f| p.tracks[*f].folder).count())).collect(),
+        order: as_they_are(p),
         // (Silent ones that came later. What is sent already stays as it is.)
         sends: old.plan.sends.iter().filter(|s| s.db <= CLOSED).filter_map(|s| Some((track(s.from)?, track(s.to)?, 0.0))).collect(),
         ..Change::default()
@@ -664,12 +678,41 @@ impl Desk {
     pub fn rebuild(self: &Arc<Self>, shown: Arc<Picture>, all: bool) {
         let kept = if all { Vec::new() } else { self.by_hand() };
         let Some((old, at)) = earlier(&shown) else { return };
-        if !kept.is_empty() && at.iter().zip(&old.plan.new).all(|(t, n)| !own(n.chain) || kept.contains(t)) {
-            lock(&self.inner).note = "Every drum is set by hand and stays — Shift and Rebuild sets all anew".into();
-            self.changed();
+        let (set, words) = self.empty_bands(&kept);
+        if all_kept(&old, &at, &kept) {
+            if set.is_empty() {
+                lock(&self.inner).note = NOTHING.into();
+                self.changed();
+            } else if self.has_host() && self.heard.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                // (Nothing to listen for.)
+                let change = Change { seen: shown.seen.clone(), order: as_they_are(&shown), settings: set, ..Change::default() };
+                if !self.carry_out(Work { change, shown, unset: Vec::new(), words: format!("{words}, all else stays") }) {
+                    self.say_heard(0);
+                }
+            }
             return;
         }
-        self.start(shown, Some(kept));
+        self.start(shown, Some((kept, set, words)));
+    }
+
+    /// Whether Rebuild would do anything (without Shift).
+    pub fn has_to_rebuild(&self) -> bool {
+        let kept = self.by_hand();
+        earlier(&self.picture()).is_some_and(|(old, at)| !all_kept(&old, &at, &kept)) || !self.empty_bands(&kept).0.is_empty()
+    }
+
+    /// What the dials of these drums lack, and what to say of it.
+    fn empty_bands(&self, kept: &[usize]) -> (Vec<(Handle, f64)>, String) {
+        let (boards, mut set, mut words) = (self.boards(), Vec::new(), Vec::new());
+        for bus in self.buses().iter().filter(|b| kept.contains(&b.track)) {
+            let Some(board) = boards.iter().find(|b| b.kind == bus.kind) else { continue };
+            let (s, names) = bus.empty_bands(&board.stands);
+            if !s.is_empty() {
+                set.extend(s);
+                words.push(format!("{} has {} now, at 0", macros::KINDS[bus.kind].name.to_uppercase(), names.join(" and ")));
+            }
+        }
+        (set, words.join(" · "))
     }
 
     /// The tracks of the drums whose dials are not where Build put them.
@@ -681,8 +724,9 @@ impl Desk {
         }).map(|b| b.track).collect()
     }
 
-    /// `again`: an earlier build, with the drums that stay as they are.
-    fn start(self: &Arc<Self>, shown: Arc<Picture>, again: Option<Vec<usize>>) {
+    /// `again`: an earlier build, with the drums that stay as they are, what they get all the same,
+    /// and what to say of that.
+    fn start(self: &Arc<Self>, shown: Arc<Picture>, again: Option<(Vec<usize>, Vec<(Handle, f64)>, String)>) {
         if !self.has_host() || self.heard.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_err() {
             return;
         }
@@ -692,15 +736,16 @@ impl Desk {
         let desk = Arc::downgrade(self);
         let started = mite_core::background::spawn("mite-mix-listen", move || {
             let heard = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                if let Some(kept) = &again {
+                if let Some((kept, set, more)) = &again {
                     let (old, at) = earlier(&shown)?;
                     // (What lies in a folder is heard in it, whoever it repeats.)
                     let (sounds, _) = Self::hear(&desk, &old)?;
                     desk.upgrade()?.say_heard(92);
                     let measured = measure(&old.tracks, &old.plan, &sounds);
-                    let change = change_again(&shown, &old, &at, &measured, kept);
+                    let change = Change { settings: set.clone(), ..change_again(&shown, &old, &at, &measured, kept) };
                     let unset = at.iter().zip(&measured.effects).filter(|m| m.1.is_none() && !kept.contains(m.0)).map(|(i, _)| shown.seen[*i].name.clone()).collect();
                     let words = if kept.is_empty() { String::new() } else { format!("{} kept as you set {}", kept.iter().map(|i| shown.seen[*i].name.as_str()).collect::<Vec<_>>().join(", "), if kept.len() == 1 { "it" } else { "them" }) };
+                    let words = if more.is_empty() { words } else { format!("{words} · {more}") };
                     return Some(Work { change, shown: shown.clone(), unset, words });
                 }
                 let (sounds, repeats) = Self::hear(&desk, &shown)?;

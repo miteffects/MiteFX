@@ -14,7 +14,7 @@ use mite_plugin::session::Handle;
 use mite_sat_core::params as sat;
 use mite_session::{beside, Chain, Mic, Part, Track};
 
-use crate::measure::{EQ_NAMES as NAMES, RING_PLACE, RING_RANGE};
+use crate::measure::{empty_band, EQ_NAMES as NAMES, RING_PLACE, RING_RANGE};
 
 /// The most dials a page has.
 pub const COUNT: usize = 11;
@@ -378,6 +378,19 @@ impl Bus {
             base.insert(key, even(at, *v) - still - others);
         }
         base
+    }
+
+    /// What gives the dials that stand nowhere something to turn, at 0: bands this drum's EQ lacks.
+    /// With it the names of those dials.
+    pub fn empty_bands(&self, stands: &[Option<f64>]) -> (Vec<(Handle, f64)>, Vec<&'static str>) {
+        let (mut set, mut names) = (Vec::new(), Vec::new());
+        for (i, m) in self.moves.iter().enumerate().filter(|(i, _)| stands.get(*i).is_some_and(Option::is_none)) {
+            let Some(Handle::Param { effect: "Mite EQ", name, .. }) = m.first().map(|m| &m.at) else { continue };
+            let Some(band) = NAMES.iter().position(|n| n[3] == *name) else { continue };
+            set.extend(empty_band(KINDS[self.kind].part, band).into_iter().map(|(name, v)| (on_eq(&self.id, name), v)));
+            names.push(self.dials()[i].name);
+        }
+        (set, names)
     }
 
     /// Macro `i` from where it stood at `start` to `to` on its dial.

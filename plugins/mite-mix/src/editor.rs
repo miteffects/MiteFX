@@ -14,7 +14,7 @@ use mite_ui::widgets::knob::{Knob, KnobKind};
 use mite_ui::widgets::Help;
 use mite_ui::{Align, DrawCx, Key, MouseButton, ParamHost, TextStyle, UiEvent, View};
 
-use crate::desk::{Desk, Picture};
+use crate::desk::{Desk, Picture, NOTHING};
 use crate::macros::{Board, KINDS, MICS};
 
 pub const ACCENT: &str = "utility";
@@ -255,8 +255,9 @@ impl MixView {
             },
             Some(Over::Open(_)) => "Its macros".into(),
             Some(Over::Back) => "All tracks".into(),
-            Some(Over::Dial(i)) if self.board().is_none_or(|b| b.stands[i].is_none()) => format!("{}: {} — {}", KINDS[self.page].dials[i].name, KINDS[self.page].says[i], if MICS.contains(&KINDS[self.page].dials[i].id) { "there is none" } else if self.board().is_some_and(|b| self.desk.by_hand().contains(&b.track)) { "not on these tracks yet, and Rebuild leaves them as you set them; with Shift it puts it there" } else { "not on these tracks yet, Rebuild puts it there" }),
+            Some(Over::Dial(i)) if self.board().is_none_or(|b| b.stands[i].is_none()) => format!("{}: {} — {}", KINDS[self.page].dials[i].name, KINDS[self.page].says[i], if MICS.contains(&KINDS[self.page].dials[i].id) { "there is none" } else if self.board().is_some_and(|b| self.desk.by_hand().contains(&b.track)) { "not on these tracks yet, Rebuild puts it there at 0 and leaves the rest as you set it" } else { "not on these tracks yet, Rebuild puts it there" }),
             Some(Over::Dial(i)) => format!("{}: {} — at {} nothing is done, double click takes it there", KINDS[self.page].dials[i].name, KINDS[self.page].says[i], if KINDS[self.page].dials[i].unit == "Hz" { "20 Hz" } else { "0" }),
+            Some(Over::Rebuild) if self.desk.listening().is_none() && !self.desk.has_to_rebuild() => NOTHING.into(),
             Some(Over::Rebuild) if self.desk.listening().is_none() => "Listens again and sets anew what you have not set by hand — with Shift: everything but faders and sends".into(),
             Some(Over::Rebuild) => "Listening to your tracks — click to stop, nothing has changed yet".into(),
             Some(Over::Build) if self.desk.listening().is_some() => "Listening to your tracks — click to stop, nothing has changed yet".into(),
@@ -458,7 +459,7 @@ impl View for MixView {
         };
         button(BUILD, "Build", new > 0, Over::Build);
         if again {
-            button(REBUILD, "Rebuild", true, Over::Rebuild);
+            button(REBUILD, "Rebuild", listening.is_some() || self.desk.has_to_rebuild(), Over::Rebuild);
         }
 
         Help::default().text(self.help()).draw(cx, Rect::new(0.0, HEIGHT - HELP, WIDTH, HEIGHT));

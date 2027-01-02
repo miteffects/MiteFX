@@ -86,6 +86,7 @@ impl Project for Fake {
             all[*to].receives += 1;
             self.4 .0.lock().unwrap().insert(Handle::Send(all[*from].id.clone(), all[*to].id.clone()), *gain);
         }
+        self.4 .0.lock().unwrap().extend(c.settings.iter().cloned());
         for t in &all {
             self.4 .0.lock().unwrap().entry(Handle::Fader(t.id.clone())).or_insert(1.0);
         }

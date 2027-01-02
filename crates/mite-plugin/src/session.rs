@@ -94,6 +94,8 @@ pub struct Change {
     pub order: Vec<(usize, usize)>,
     /// From, to, and how loud (gain). One that is there stays as it is.
     pub sends: Vec<(usize, usize, f64)>,
+    /// Parameters of effects that stay.
+    pub settings: Vec<(Handle, f64)>,
 }
 
 /// A change made, its undo step still open: REAPER keeps an effect's settings in that step, and an
@@ -530,6 +532,13 @@ impl TrackItems {
                 let s = (api.send)(tracks[*from], tracks[*to]);
                 if s >= 0 {
                     (api.set_send)(tracks[*from], 0, s, c"D_VOL".as_ptr(), *gain);
+                }
+            }
+            let of: Vec<Handle> = change.settings.iter().map(|s| s.0.clone()).collect();
+            for (g, (_, v)) in api.find(project, &of).into_iter().zip(&change.settings) {
+                if let Some(Grip::Param(t, fx, p)) = g {
+                    (api.set_fx_param)(t, fx, p, *v);
+                    open.settings.push((t as usize, fx, p, *v));
                 }
             }
             for (t, was) in tracks.iter().zip(chosen) {
