@@ -138,6 +138,42 @@ What Build set is kept with the project
 name and by having the chain's effects, beside a DRUM FAT. Faders, sends, folders and other effects stay. Only where all
 faders are still at 0 dB, as the first builds left them, they come down for the headroom.
 
+## Bass, guitars, keys and voices
+
+(User, 2027-01-02: "let's continue with implementing other instrument type".) Built by the drums' rules: no delay, slow compressors in the chain
+and fast ones beside it, Peak, auto gain on, 0 on a dial is nothing (tested). `mite_session::plan`, `plugins/mite-mix/src/band.rs`.
+
+| Bus | Chain | Sends |
+|---|---|---|
+| BASS | EQ, Comp, Sat | BASS FAT (a distorted copy without lows) |
+| GTR, LEAD GTR, ACOUSTIC | EQ, Comp, Sat | GTR VERB, GTR DELAY |
+| KEYS | EQ, Comp, Sat | KEYS VERB |
+| VOX, BV | DeEss, EQ, Comp | VOX FAT, VOX DOUBLE, VOX VERB, VOX DELAY |
+
+Voices have no saturation in the chain: theirs is on VOX FAT. A return an instrument family already has is used; an instrument that is already in
+a folder of its own is left alone.
+
+**Dials** (what goes along is in `macros.rs`):
+
+- Bass: Deep 45 Hz, Weight 95, Mud 250, Growl 800, Pick 2.4 kHz, String 5.5 kHz, Amp (its mic), Drive, Squeeze, Dirt.
+- Gtr and Lead: Tight (low cut), Body, Mud, Honk, Bite, Fizz (spectral, 3 to 6 kHz), Air, Drive, Squeeze, Space, Echo.
+- Ac gtr: Tight, Boom, Box, Wood, Harsh (spectral, 2 to 4 kHz), Pick, Air, Drive, Squeeze, Space, Echo.
+- Keys: Low cut, Body, Mud, Nose, Harsh, Front, Air, Drive, Squeeze, Space.
+- Vox and BV: Low cut, Chest, Box, Harsh, Front, Air, Ess, Squeeze, Fat, Double, Echo, Space.
+
+**What Build cannot hear.** REAPER gives a track's audio before its effects, and a MIDI track has none. A guitar behind an amp plugin, or keys from an
+instrument plugin, is set by a stand-in of a usual level, and the window names it. Its dials and fader want a look.
+
+**A rough balance.** The new buses' faders put each instrument beside a kit of −22 LUFS (a real one measured −22.1): voice −1 dB, bass −3, guitars and
+lead −4, acoustic and BV −7, keys −8. A fader goes up to +6 dB at most; the compressor makes up the rest. These are first guesses, not the user's.
+
+**Rebuild goes by family** (drums, bass, guitars, keys, voices): a hand on one bus keeps that bus and its family's returns, and the others are set anew.
+Faders stay.
+
+Checked on copies of real takes in a private REAPER (drums, bass, guitars, a lead with another effect on, voices; 20 tracks added): 0 samples of delay
+while playing, sends post-fader, master peak −3.4 dBFS, one undo and redo. `cargo run --profile fasttest -p mite_mix --example band -- <folder>`
+prints what Build makes of a folder of takes.
+
 ## Built
 
 - **`crates/mite-session`** (2027-01-01), no host in it: `recognise` (English and Croatian names, microphones,
@@ -182,9 +218,9 @@ faders are still at 0 dB, as the first builds left them, they come down for the 
 
 ## Next
 
-1. Listening to what names leave open. A rough balance of the faders.
-2. (Done: macros for kick, toms and overheads.)
-3. Bass, guitars, vocals, keys, each with its sends.
+1. The user's ear on bass, guitars, keys and voices, and on their balance.
+2. Hearing a track behind an amp or instrument plugin (while the song plays, or by a render).
+3. Listening to what names leave open. Bleed.
 
 ## Kept sounds
 

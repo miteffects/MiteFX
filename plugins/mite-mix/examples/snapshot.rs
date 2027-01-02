@@ -22,7 +22,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => ThemeKind::Dark,
     };
     let host = MemoryParamHost::new();
-    let desk = common::playing(&common::BARE, common::kit()).0;
+    // `MITE_MIX_BAND=1`: a whole band, its other instruments not heard.
+    let desk = if std::env::var_os("MITE_MIX_BAND").is_some() { common::desk(&common::FULL).0 } else { common::playing(&common::BARE, common::kit()).0 };
     let mut view = MixView::new(desk.clone());
     let press = match std::env::var("MITE_MIX_SNAP").as_deref() {
         Ok("built" | "tree") => Some(MixView::build_point()),

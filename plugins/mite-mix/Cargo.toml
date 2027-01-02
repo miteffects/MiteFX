@@ -23,6 +23,8 @@ serde_json.workspace = true
 realfft = "3.5"
 # The engines its settings are tried on.
 mite_comp_core = { path = "../mite-comp/core" }
+mite_delay_core = { path = "../mite-delay/core" }
+mite_double_core = { path = "../mite-double/core" }
 mite_eq_core = { path = "../mite-eq/core" }
 mite_sat_core = { path = "../mite-sat/core" }
 mite_verb_core = { path = "../mite-verb/core" }

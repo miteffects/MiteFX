@@ -1864,6 +1864,8 @@ dependencies = [
  "mite-session",
  "mite-ui",
  "mite_comp_core",
+ "mite_delay_core",
+ "mite_double_core",
  "mite_eq_core",
  "mite_sat_core",
  "mite_verb_core",

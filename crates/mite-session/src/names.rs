@@ -162,6 +162,7 @@ pub fn recognise(name: &str, folders: &[&str]) -> Option<Guess> {
             _ => (Part::Vocal, false),
         },
         (Some((Part::Guitar, true)), _) if own.iter().any(|w| ["lead", "ld", "solo"].contains(&w.as_str())) => (Part::Lead, true),
+        (Some((Part::Guitar, true)), _) if own.iter().any(|w| ["acoustic", "acc", "ac"].contains(&w.as_str())) => (Part::Acoustic, true),
         (Some((p, true)), _) => {
             let backing = p == Part::Vocal && own.iter().any(|w| ["back", "harmony", "harm", "double", "dbl", "gang"].contains(&w.as_str()));
             (if backing { Part::Backing } else { p }, true)
@@ -193,7 +194,7 @@ mod tests {
             ("Tom 1", Tom, None), ("Floor Tom", Tom, None), ("HH", Hat, None), ("Ride", Hat, None),
             ("OH L", Overhead, Some(Left)), ("Overhead_R", Overhead, Some(Right)), ("OH C", Overhead, Some(Centre)),
             ("Bass DI", Bass, Some(Direct)), ("BASS AMP", Bass, Some(Amp)), ("Bas", Bass, None),
-            ("GTR L", Guitar, Some(Left)), ("Gtr2", Guitar, None), ("Lead Gtr", Lead, None), ("Guitar Solo", Lead, None), ("Acoustic Guitar", Acoustic, None),
+            ("GTR L", Guitar, Some(Left)), ("Gtr2", Guitar, None), ("Lead Gtr", Lead, None), ("Guitar Solo", Lead, None), ("Acoustic Guitar", Acoustic, None), ("Acoustic Gtr 2", Acoustic, None), ("GTR acc", Acoustic, None),
             ("Hammond", Keys, None), ("Lead Vox", Vocal, None), ("vox 2", Vocal, None), ("Glas", Vocal, None), ("BGV 3", Backing, None), ("vox double", Backing, None),
         ] {
             is(name, &[], part, mic, true);

@@ -1,4 +1,5 @@
-//! What a session still needs: folders around its drums, and the sends beside them. It only adds.
+//! What a session still needs: folders around its drums, a bus for every other instrument, and the
+//! sends beside them. It only adds.
 //! A track that already sits in a folder stays there, with everything on it.
 
 use crate::names::{Guess, Part};
@@ -42,6 +43,52 @@ pub enum Chain {
     /// Reverbs, all wet: the room around the drums, and the tail behind them.
     Short,
     Long,
+    /// One instrument's tracks together, and the same for voices.
+    Band,
+    Voice,
+    /// What lies beside them: a driven copy of the bass, the guitars' and the keys' rooms and echoes,
+    /// and all that goes with a voice.
+    BassFat,
+    GtrVerb,
+    GtrDelay,
+    KeysVerb,
+    VoxFat,
+    VoxDouble,
+    VoxVerb,
+    VoxDelay,
+}
+
+/// What is mixed as one: who has nothing in common but the master.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Family {
+    Drums,
+    Bass,
+    Guitars,
+    Keys,
+    Vocals,
+}
+
+impl Family {
+    pub fn of(part: Part) -> Self {
+        match part {
+            Part::Kick | Part::Snare | Part::Tom | Part::Hat | Part::Overhead | Part::DrumRoom | Part::Percussion => Family::Drums,
+            Part::Bass => Family::Bass,
+            Part::Guitar | Part::Lead | Part::Acoustic => Family::Guitars,
+            Part::Keys => Family::Keys,
+            Part::Vocal | Part::Backing => Family::Vocals,
+        }
+    }
+
+    /// Words by which a return says whose it is.
+    fn words(self) -> &'static [&'static str] {
+        match self {
+            Family::Drums => &["drums", "drum", "bubnjevi", "kit"],
+            Family::Bass => &["bass", "bas"],
+            Family::Guitars => &["g", "gtr", "gtrs", "git", "guitar", "guitars", "gitara", "gitare"],
+            Family::Keys => &["keys", "piano", "klavir", "klavijature", "organ"],
+            Family::Vocals => &["vox", "voc", "vocal", "vocals", "vokal", "vokali", "glas", "bv", "bgv"],
+        }
+    }
 }
 
 impl Chain {
@@ -50,11 +97,37 @@ impl Chain {
             Chain::Drum => &["Mite Shape", "Mite EQ", "Mite Comp", "Mite Sat"],
             Chain::Drums => &["Mite Comp", "Mite EQ", "Mite Sat"],
             Chain::Overheads => &["Mite Shape", "Mite EQ", "Mite Comp", "Mite Sat"],
-            Chain::Fat => &["Mite EQ", "Mite Comp", "Mite Sat"],
-            Chain::Short | Chain::Long => &["Mite Verb"],
+            Chain::Fat | Chain::BassFat | Chain::Band => &["Mite EQ", "Mite Comp", "Mite Sat"],
+            Chain::Short | Chain::Long | Chain::GtrVerb | Chain::KeysVerb | Chain::VoxVerb => &["Mite Verb"],
+            // (The saturation of a voice is beside it, on VOX FAT.)
+            Chain::Voice => &["Mite DeEss", "Mite EQ", "Mite Comp"],
+            Chain::VoxFat => &["Mite DeEss", "Mite EQ", "Mite Comp", "Mite Sat"],
+            Chain::VoxDouble => &["Mite Double", "Mite EQ"],
+            Chain::GtrDelay | Chain::VoxDelay => &["Mite Delay"],
         }
     }
+
+    /// Whether it holds an instrument, with a page of macros of its own.
+    pub fn is_bus(self) -> bool {
+        matches!(self, Chain::Drum | Chain::Overheads | Chain::Band | Chain::Voice)
+    }
+
+    /// Whether it is a return that others are sent to.
+    pub fn is_beside(self) -> bool {
+        BESIDE.iter().any(|b| b.2 == self)
+    }
 }
+
+/// Every instrument beside the drums: what its bus is called, and its chain.
+pub const BAND: [(Part, &str, Chain); 7] = [
+    (Part::Bass, "BASS", Chain::Band),
+    (Part::Guitar, "GTR", Chain::Band),
+    (Part::Lead, "LEAD GTR", Chain::Band),
+    (Part::Acoustic, "ACOUSTIC", Chain::Band),
+    (Part::Keys, "KEYS", Chain::Band),
+    (Part::Vocal, "VOX", Chain::Voice),
+    (Part::Backing, "BV", Chain::Voice),
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewTrack {
@@ -63,6 +136,23 @@ pub struct NewTrack {
     pub folder: Option<Place>,
     /// Old tracks that move into it, in their order.
     pub holds: Vec<usize>,
+}
+
+impl NewTrack {
+    /// The instrument whose bus it is, by its name.
+    pub fn part(&self) -> Option<Part> {
+        match self.name {
+            "KICK" => Some(Part::Kick),
+            "SNARE" => Some(Part::Snare),
+            "TOMS" => Some(Part::Tom),
+            "OH" => Some(Part::Overhead),
+            name => BAND.iter().find(|b| b.1 == name).map(|b| b.0),
+        }
+    }
+
+    pub fn family(&self) -> Family {
+        BESIDE.iter().find(|b| b.2 == self.chain).map(|b| b.3).or(self.part().map(Family::of)).unwrap_or(Family::Drums)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,56 +182,90 @@ impl Plan {
     }
 }
 
-/// The returns beside the drums: what each is called, what else it may be called, and what it is.
-const BESIDE: [(&str, &[&str], Chain); 3] = [
-    ("DRUM FAT", &["fat", "smash", "crush", "parallel"], Chain::Fat),
-    ("DRUM SHORT", &["short", "room", "ambience"], Chain::Short),
-    ("DRUM LONG", &["long", "hall", "plate", "chamber", "verb", "reverb"], Chain::Long),
+/// The returns: what each is called, what else it may be called, what it is and whose.
+const BESIDE: [(&str, &[&str], Chain, Family); 11] = [
+    ("DRUM FAT", &["fat", "smash", "crush", "parallel"], Chain::Fat, Family::Drums),
+    ("DRUM SHORT", &["short", "room", "ambience"], Chain::Short, Family::Drums),
+    ("DRUM LONG", &["long", "hall", "plate", "chamber", "verb", "reverb"], Chain::Long, Family::Drums),
+    ("BASS FAT", &["fat", "smash", "crush", "parallel", "grit", "dirt", "dist"], Chain::BassFat, Family::Bass),
+    ("GTR VERB", &["verb", "reverb", "hall", "plate", "room", "long"], Chain::GtrVerb, Family::Guitars),
+    ("GTR DELAY", &["delay", "echo"], Chain::GtrDelay, Family::Guitars),
+    ("KEYS VERB", &["verb", "reverb", "hall", "plate", "room", "long"], Chain::KeysVerb, Family::Keys),
+    ("VOX FAT", &["fat", "smash", "crush", "parallel"], Chain::VoxFat, Family::Vocals),
+    ("VOX DOUBLE", &["double", "doubler", "dbl", "wide"], Chain::VoxDouble, Family::Vocals),
+    ("VOX VERB", &["verb", "reverb", "hall", "plate", "room", "long"], Chain::VoxVerb, Family::Vocals),
+    ("VOX DELAY", &["delay", "echo"], Chain::VoxDelay, Family::Vocals),
 ];
 
+fn is_of(t: &Track, family: Family) -> bool {
+    t.name.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| family.words().contains(&w))
+}
+
 fn is_drums(t: &Track) -> bool {
-    t.name.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| ["drums", "drum", "bubnjevi", "kit"].contains(&w))
+    is_of(t, Family::Drums)
 }
 
-/// What goes where: a kick in a long reverb is mud, and so are cymbals.
-fn goes(from: Part, to: Chain) -> bool {
-    to != Chain::Long || !matches!(from, Part::Kick | Part::Overhead)
-}
-
-/// The session's return of this kind for its drums.
+/// The session's return of this kind.
 pub fn beside(tracks: &[Track], chain: Chain) -> Option<usize> {
-    let words = BESIDE.iter().find(|b| b.2 == chain)?.1;
-    tracks.iter().position(|t| t.is_return && is_drums(t) && words.iter().any(|w| t.name.to_lowercase().contains(w)))
+    let (_, words, _, family) = BESIDE.iter().find(|b| b.2 == chain)?;
+    tracks.iter().position(|t| t.is_return && is_of(t, *family) && words.iter().any(|w| t.name.to_lowercase().contains(w)))
 }
 
 /// A send that is there to be turned up, and silent until then, dB.
 pub const CLOSED: i32 = -150;
 
-/// As the user had them on a real kit (2027-01-02), the toms as far under the snare as before.
-fn send_db(from: Part, to: Chain) -> i32 {
-    match (from, to) {
+/// How loud a part goes to a return, dB; `None`: not at all. (A kick in a long reverb is mud, and so
+/// are cymbals. The drums' as the user had them on a real kit, 2027-01-02, the toms as far under the
+/// snare as before.)
+fn send_db(from: Part, to: Chain) -> Option<i32> {
+    if BESIDE.iter().all(|b| b.2 != to || b.3 != Family::of(from)) {
+        return None;
+    }
+    Some(match (from, to) {
+        (Part::Kick | Part::Overhead, Chain::Long) => return None,
         (Part::Overhead, _) => CLOSED,
         (Part::Kick | Part::Snare, Chain::Fat) => 1,
         (Part::Kick, _) => -5,
+        // Rhythm guitars are wide and dry: their echo waits.
+        (Part::Guitar | Part::Acoustic, Chain::GtrDelay) => CLOSED,
+        (Part::Guitar, _) => -12,
+        (Part::Lead, Chain::GtrDelay) => -10,
+        (Part::Lead, _) => -6,
+        (Part::Acoustic, _) => -9,
+        (Part::Bass, _) => 0,
+        (Part::Keys, _) => -8,
+        (Part::Vocal, Chain::VoxFat) => 0,
+        (Part::Vocal, Chain::VoxDouble) => -12,
+        (Part::Vocal, Chain::VoxDelay) => -14,
+        (Part::Vocal, _) => -8,
+        // (Backing vocals are doubled as they are sung.)
+        (Part::Backing, Chain::VoxDouble | Chain::VoxDelay) => CLOSED,
+        (Part::Backing, Chain::VoxFat) => -6,
+        (Part::Backing, _) => -4,
         _ => -2,
-    }
+    })
 }
 
 /// What an earlier build made, as the plan it would be now, and the track each of its new ones is.
 /// A track counts by its name and by having the effects of its chain that were always there, and
-/// only beside a DRUM FAT: a bus somebody made by hand is theirs.
+/// only beside the return its kind always has (DRUM FAT and its like): a bus somebody made by hand is
+/// theirs.
 pub fn built(tracks: &[Track]) -> Option<(Plan, Vec<usize>)> {
-    let chains = [("DRUMS", Chain::Drums), ("KICK", Chain::Drum), ("SNARE", Chain::Drum), ("TOMS", Chain::Drum), ("OH", Chain::Overheads), ("DRUM FAT", Chain::Fat), ("DRUM SHORT", Chain::Short), ("DRUM ROOM", Chain::Short), ("DRUM LONG", Chain::Long)];
+    let drums = [("DRUMS", Chain::Drums), ("KICK", Chain::Drum), ("SNARE", Chain::Drum), ("TOMS", Chain::Drum), ("OH", Chain::Overheads), ("DRUM FAT", Chain::Fat), ("DRUM SHORT", Chain::Short), ("DRUM ROOM", Chain::Short), ("DRUM LONG", Chain::Long)];
+    let band = BAND.iter().map(|b| (b.1, b.2)).chain(BESIDE.iter().filter(|b| b.3 != Family::Drums).map(|b| (b.0, b.2)));
     let mut ours: Vec<(usize, &'static str, Chain)> = Vec::new();
-    for (name, chain) in chains {
+    for (name, chain) in drums.into_iter().chain(band) {
         // (The EQ of the single drums came later, and so did what saturates FAT, and what shapes and
         // saturates the overheads.)
         let has = |t: &Track| chain.effects().iter().filter(|e| !matches!((chain, **e), (Chain::Drum, "Mite EQ") | (Chain::Fat | Chain::Overheads, "Mite Sat") | (Chain::Overheads, "Mite Shape"))).all(|e| t.effects.iter().any(|h| h.contains(e)));
-        if let Some(i) = tracks.iter().position(|t| t.name == name && has(t)).filter(|_| ours.iter().all(|o| o.2 == Chain::Drum || o.2 != chain)) {
+        if let Some(i) = tracks.iter().position(|t| t.name == name && has(t) && (t.is_folder || !matches!(chain, Chain::Band | Chain::Voice))).filter(|_| ours.iter().all(|o| o.2.is_bus() || o.2 != chain)) {
             ours.push((i, name, chain));
         }
     }
-    if ours.iter().all(|o| o.2 != Chain::Fat) {
+    let family = |name: &'static str, chain| NewTrack { name, chain, folder: None, holds: Vec::new() }.family();
+    let sure: Vec<Family> = ours.iter().filter(|o| matches!(o.2, Chain::Fat | Chain::BassFat | Chain::GtrVerb | Chain::KeysVerb | Chain::VoxFat)).map(|o| family(o.1, o.2)).collect();
+    ours.retain(|o| sure.contains(&family(o.1, o.2)));
+    if ours.is_empty() {
         return None;
     }
     let place = |i: usize| ours.iter().position(|o| o.0 == i).map(Place::New);
@@ -152,26 +276,55 @@ pub fn built(tracks: &[Track]) -> Option<(Plan, Vec<usize>)> {
         let holds = (0..tracks.len()).filter(|&j| !tracks[j].is_folder && !tracks[j].is_return && place(j).is_none() && around(j) == Some(Place::New(k))).collect();
         plan.new.push(NewTrack { name, chain, folder: around(i), holds });
     }
-    for (k, o) in ours.iter().enumerate().filter(|o| BESIDE.iter().any(|b| b.2 == o.1 .2)) {
-        for (j, b) in ours.iter().enumerate().filter(|b| matches!(b.1 .2, Chain::Drum | Chain::Overheads)) {
-            let part = match b.1 { "KICK" => Part::Kick, "SNARE" => Part::Snare, "OH" => Part::Overhead, _ => Part::Tom };
-            if goes(part, o.2) {
-                plan.sends.push(Send { from: Place::New(j), to: Place::New(k), db: send_db(part, o.2) });
+    for (k, to) in ours.iter().enumerate().filter(|o| o.1 .2.is_beside()) {
+        for j in 0..ours.len() {
+            if let Some(db) = plan.new[j].part().and_then(|p| send_db(p, to.2)) {
+                plan.sends.push(Send { from: Place::New(j), to: Place::New(k), db });
             }
         }
     }
     Some((plan, ours.iter().map(|o| o.0).collect()))
 }
 
+/// All of a session: its drums, then each other instrument.
+pub fn plan(tracks: &[Track]) -> Plan {
+    let mut plan = drums(tracks);
+    band(tracks, &mut plan);
+    plan
+}
+
+/// Sources of `p` that are in no folder: the others are where somebody wanted them.
+fn loose(tracks: &[Track], p: Part) -> Vec<usize> {
+    (0..tracks.len()).filter(|&i| !tracks[i].is_folder && !tracks[i].is_return && tracks[i].folder.is_none() && tracks[i].is.is_some_and(|g| g.part == p)).collect()
+}
+
+/// A bus for each instrument that has none, and for the new ones the returns of their kind. An
+/// instrument that already has a folder was mixed by hand: nothing is added to it.
+fn band(tracks: &[Track], plan: &mut Plan) {
+    for family in [Family::Bass, Family::Guitars, Family::Keys, Family::Vocals] {
+        let mut feed = Vec::new();
+        for (part, name, chain) in BAND.into_iter().filter(|b| Family::of(b.0) == family) {
+            let there = tracks.iter().any(|t| t.is_folder && !t.is_return && t.is.is_some_and(|g| g.part == part));
+            let holds = loose(tracks, part);
+            if !there && !holds.is_empty() {
+                feed.push((part, plan.add(name, chain, None, holds)));
+            }
+        }
+        for (name, _, chain, _) in BESIDE.iter().filter(|b| b.3 == family && !feed.is_empty()) {
+            let to = beside(tracks, *chain).map_or_else(|| plan.add(name, *chain, None, Vec::new()), Place::Old);
+            plan.sends.extend(feed.iter().filter_map(|&(p, from)| Some(Send { from, to, db: send_db(p, *chain)? })));
+        }
+    }
+}
+
 /// The drums of a session: a bus each for kick, snare and toms in one for the drums, the overheads
 /// beside it (so that what crushes the drums leaves the cymbals alone), and from the three buses
 /// a send to FAT and to the short and the long reverb.
-pub fn plan(tracks: &[Track]) -> Plan {
+fn drums(tracks: &[Track]) -> Plan {
     let mut plan = Plan::default();
     let part = |t: &Track| t.is.map(|g| g.part).filter(|_| !t.is_return);
     let old_bus = |name: &dyn Fn(&Track) -> bool| tracks.iter().position(|t| t.is_folder && !t.is_return && name(t));
-    // Loose sources: those in a folder are where somebody wanted them.
-    let loose = |p: Part| -> Vec<usize> { (0..tracks.len()).filter(|&i| !tracks[i].is_folder && tracks[i].folder.is_none() && part(&tracks[i]) == Some(p)).collect() };
+    let loose = |p| loose(tracks, p);
 
     let buses = [(Part::Kick, "KICK"), (Part::Snare, "SNARE"), (Part::Tom, "TOMS")];
     let wanted: Vec<_> = buses.iter().map(|&(p, name)| (p, name, old_bus(&|t| part(t) == Some(p)), loose(p))).collect();
@@ -206,14 +359,14 @@ pub fn plan(tracks: &[Track]) -> Plan {
         None if !overheads.is_empty() => feed.push((Part::Overhead, plan.add("OH", Chain::Overheads, None, overheads))),
         None => {}
     }
-    for (name, _, chain) in BESIDE {
-        let feed: Vec<_> = feed.iter().filter(|f| goes(f.0, chain)).collect();
+    for (name, _, chain, _) in BESIDE.into_iter().filter(|b| b.3 == Family::Drums) {
+        let feed: Vec<_> = feed.iter().filter_map(|&(p, from)| Some((p, from, send_db(p, chain)?))).collect();
         if feed.iter().all(|f| f.0 == Part::Overhead) {
             continue;
         }
         if beside(tracks, chain).is_none() {
             let to = plan.add(name, chain, None, Vec::new());
-            plan.sends.extend(feed.iter().map(|&&(p, from)| Send { from, to, db: send_db(p, chain) }));
+            plan.sends.extend(feed.iter().map(|&(_, from, db)| Send { from, to, db }));
         }
     }
     plan
@@ -284,7 +437,7 @@ mod tests {
 
     #[test]
     fn a_bare_kit_gets_its_buses_and_sends() {
-        let s = session(&[("Kick In", None), ("OH L", None), ("SN Top", None), ("Kick Sub", None), ("SN Bot", None), ("Tom 1", None), ("Floor Tom", None), ("OH R", None), ("HH", None), ("Bass DI", None), ("Audio 7", None)]);
+        let s = session(&[("Kick In", None), ("OH L", None), ("SN Top", None), ("Kick Sub", None), ("SN Bot", None), ("Tom 1", None), ("Floor Tom", None), ("OH R", None), ("HH", None), ("Talkback", None), ("Audio 7", None)]);
         let p = plan(&s);
         assert_eq!(p.new.iter().map(|t| t.name).collect::<Vec<_>>(), ["DRUMS", "KICK", "SNARE", "TOMS", "OH", "DRUM FAT", "DRUM SHORT", "DRUM LONG"]);
         assert_eq!((named(&p, "KICK").holds, named(&p, "SNARE").holds, named(&p, "TOMS").holds), (vec![0, 3], vec![2, 4], vec![5, 6]));
@@ -312,7 +465,48 @@ mod tests {
 
     #[test]
     fn no_drums_no_plan() {
-        assert_eq!(plan(&session(&[("Bass", None), ("Vox", None)])), Plan::default());
+        assert_eq!(plan(&session(&[("Click", None), ("Audio 7", None)])), Plan::default());
+    }
+
+    #[test]
+    fn every_instrument_gets_its_bus_and_what_goes_beside_it() {
+        let s = session(&[("Bass DI", None), ("Bass Amp", None), ("GTR L", None), ("GTR R", None), ("Lead Gtr", None), ("Hammond", None), ("Lead Vox", None), ("BGV 1", None)]);
+        let p = plan(&s);
+        assert_eq!(p.new.iter().map(|t| t.name).collect::<Vec<_>>(), ["BASS", "BASS FAT", "GTR", "LEAD GTR", "GTR VERB", "GTR DELAY", "KEYS", "KEYS VERB", "VOX", "BV", "VOX FAT", "VOX DOUBLE", "VOX VERB", "VOX DELAY"]);
+        assert_eq!((named(&p, "BASS").holds, named(&p, "GTR").holds, named(&p, "LEAD GTR").holds), (vec![0, 1], vec![2, 3], vec![4]));
+        assert!(p.kit.is_empty() && p.new.iter().all(|t| t.folder.is_none()));
+        for s in &p.sends {
+            let (Place::New(a), Place::New(b)) = (s.from, s.to) else { panic!("old") };
+            assert_eq!(p.new[a].family(), p.new[b].family());
+        }
+        assert_eq!(p.sends.len(), 1 + 4 + 1 + 8);
+        // What a bus is called is what it is taken for the next time.
+        for (part, name, _) in BAND {
+            assert_eq!(recognise(name, &[]).map(|g| g.part), Some(part), "{name}");
+        }
+    }
+
+    #[test]
+    fn an_instrument_mixed_by_hand_is_left_alone() {
+        let s = session(&[("GITARE", None), ("Mark ritam", Some(0)), ("VOKALI", None), ("Mark", Some(2)), ("> G VERB LONG", None), ("Solo Gtr", None)]);
+        let p = plan(&s);
+        assert_eq!(p.new.iter().map(|t| t.name).collect::<Vec<_>>(), ["LEAD GTR", "GTR DELAY"], "the lead is new, the reverb there is used");
+        assert_eq!(p.sends, [Send { from: Place::New(0), to: Place::Old(4), db: -6 }, Send { from: Place::New(0), to: Place::New(1), db: -10 }]);
+    }
+
+    /// Bass and voices come later, when they are recorded: the drums stay as they are.
+    #[test]
+    fn a_built_band_is_known_again() {
+        let mut s = session(&[("BASS", None), ("Bass DI", Some(0)), ("VOX", None), ("Lead Vox", Some(2)), (">BASS FAT", None), (">VOX VERB", None)]);
+        let on = |s: &mut Vec<Track>, i: usize, c: Chain| s[i].effects = c.effects().iter().map(|e| format!("VST3: {e} (MiteFX)")).collect();
+        (s[4].name, s[5].name) = ("BASS FAT".into(), "VOX VERB".into());
+        for (i, c) in [(0, Chain::Band), (2, Chain::Voice), (4, Chain::BassFat), (5, Chain::VoxVerb)] {
+            on(&mut s, i, c);
+        }
+        let (p, at) = built(&s).expect("built");
+        assert_eq!((at, p.new[0].holds.clone(), p.sends.len()), (vec![0, 4], vec![1], 1), "voices without a VOX FAT are somebody else's");
+        s[0].is_folder = false;
+        assert_eq!(built(&s).expect("built").1, [4]);
     }
 
     fn drawn(s: &[Track], p: &Plan) -> Vec<String> {
@@ -324,13 +518,13 @@ mod tests {
     #[test]
     fn the_drums_come_together_where_the_first_of_them_was() {
         let s = session(&[("Click", None), ("Kick In", None), ("OH L", None), ("SN Top", None), ("Bass", None), ("HH", None)]);
-        assert_eq!(drawn(&s, &plan(&s)), ["Click", "DRUMS", "  KICK", "    Kick In", "  SNARE", "    SN Top", "  HH", "OH", "  OH L", "DRUM FAT", "DRUM SHORT", "DRUM LONG", "Bass"]);
+        assert_eq!(drawn(&s, &plan(&s)), ["Click", "DRUMS", "  KICK", "    Kick In", "  SNARE", "    SN Top", "  HH", "OH", "  OH L", "DRUM FAT", "DRUM SHORT", "DRUM LONG", "BASS", "  Bass", "BASS FAT"]);
     }
 
     #[test]
     fn new_ones_join_the_drums_that_are_there() {
-        let s = session(&[("Bass", None), ("DRUMS", None), ("KICK", Some(1)), ("Kick In", Some(2)), ("Vox", None), ("SN Top", None)]);
-        assert_eq!(drawn(&s, &plan(&s)), ["Bass", "DRUMS", "  KICK", "    Kick In", "  SNARE", "    SN Top", "DRUM FAT", "DRUM SHORT", "DRUM LONG", "Vox"]);
+        let s = session(&[("Click", None), ("DRUMS", None), ("KICK", Some(1)), ("Kick In", Some(2)), ("Talk", None), ("SN Top", None)]);
+        assert_eq!(drawn(&s, &plan(&s)), ["Click", "DRUMS", "  KICK", "    Kick In", "  SNARE", "    SN Top", "DRUM FAT", "DRUM SHORT", "DRUM LONG", "Talk"]);
     }
 
     #[test]

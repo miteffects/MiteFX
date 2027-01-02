@@ -16,7 +16,22 @@ fn kit(level: f32) -> Vec<Vec<f32>> {
     parts.into_iter().chain([over]).collect()
 }
 
-fn set_for(level: f32) -> (Plan, Vec<Option<Vec<Effect>>>) {
+type SetFor = (Plan, Vec<Option<Vec<Effect>>>);
+
+/// (Measuring says the same every time: once for each level is enough.)
+fn set_for(level: f32) -> SetFor {
+    static DONE: std::sync::Mutex<Vec<(f32, std::sync::Arc<std::sync::OnceLock<SetFor>>)>> = std::sync::Mutex::new(Vec::new());
+    let once = {
+        let mut done = DONE.lock().unwrap_or_else(|e| e.into_inner());
+        match done.iter().find(|d| d.0 == level) {
+            Some(d) => d.1.clone(),
+            None => { done.push((level, Default::default())); done[done.len() - 1].1.clone() }
+        }
+    };
+    once.get_or_init(|| measured(level)).clone()
+}
+
+fn measured(level: f32) -> SetFor {
     let tracks: Vec<Track> = NAMES.iter().map(|n| Track { name: (*n).into(), folder: None, is_folder: false, has_kit: false, effects: Vec::new(), is_return: false, is: recognise(n, &[]) }).collect();
     let plan = plan(&tracks);
     let sounds: Vec<_> = kit(level).into_iter().map(|x| Some(Sound { rate: FS, sides: [x.clone(), x] })).collect();
@@ -124,7 +139,7 @@ fn every_drum_gets_a_fair_amount_of_eq() {
 /// Mite Kit goes on every microphone first, without latency, and one of them lines up all.
 #[test]
 fn mite_kit_goes_on_the_mics() {
-    let (desk, project) = common::playing(&["Click", "Kick In", "SN Top", "Tom 1", "OH", "Bass"], Vec::new());
+    let (desk, project) = common::playing(&["Click", "Kick In", "SN Top", "Tom 1", "OH", "Talk"], Vec::new());
     desk.build(desk.picture());
     while desk.listening().is_some() {
         std::thread::sleep(std::time::Duration::from_millis(5));

@@ -9,7 +9,10 @@ use std::collections::HashMap;
 
 use mite_plugin::session::{Change, Effect, Handle, Open, SessionTrack, Worn};
 
-pub const BARE: [&str; 16] = ["Click", "Kick In", "Kick Sub", "SN Top", "SN Bot", "Rack", "Floor", "HH", "OH L", "OH R", "Bass DI", "GTR L", "GTR R", "Mark", "Lead Vox", "BGV 1"];
+pub const BARE: [&str; 16] = ["Click", "Kick In", "Kick Sub", "SN Top", "SN Bot", "Rack", "Floor", "HH", "OH L", "OH R", "Talk 1", "Ref L", "Ref R", "Mark", "Talk 2", "Talk 3"];
+
+/// A whole band.
+pub const FULL: [&str; 20] = ["Click", "Kick In", "Kick Sub", "SN Top", "SN Bot", "Rack", "Floor", "HH", "OH L", "OH R", "Bass DI", "Bass Amp", "GTR L", "GTR R", "Lead Gtr", "Acoustic Gtr", "Hammond", "Lead Vox", "BGV 1", "BGV 2"];
 
 pub const FS: f32 = 48_000.0;
 
@@ -33,7 +36,9 @@ pub fn kit() -> Vec<Vec<f32>> {
     let (kick, snare, tom) = (drum(60.0, 0.5, 0.08, 0.8), drum(190.0, 1.0, 0.1, 0.8), drum(90.0, 2.0, 0.25, 0.8));
     let over: Vec<f32> = (0..kick.len()).map(|i| 0.4 * (kick[i] + snare[i] + tom[i])).collect();
     let less = |x: &[f32], g: f32| x.iter().map(|v| v * g).collect::<Vec<_>>();
-    (0..BARE.len()).map(|i| match i { 1 => kick.clone(), 2 => less(&kick, 0.5), 3 => snare.clone(), 4 => less(&snare, 0.5), 5 => tom.clone(), 6 => less(&tom, 0.7), 8 | 9 => less(&over, 0.5 + 0.1 * i as f32), _ => less(&over, 0.01) }).collect()
+    // (A little more than the 12 s that settings are tried on.)
+    let short = |mut x: Vec<f32>| { x.truncate((14.0 * FS) as usize); x };
+    (0..BARE.len()).map(|i| short(match i { 1 => kick.clone(), 2 => less(&kick, 0.5), 3 => snare.clone(), 4 => less(&snare, 0.5), 5 => tom.clone(), 6 => less(&tom, 0.7), 8 | 9 => less(&over, 0.5 + 0.1 * i as f32), _ => less(&over, 0.01) })).collect()
 }
 
 #[derive(Default)]
@@ -69,9 +74,11 @@ impl Project for Fake {
             return Err("The project has changed since");
         }
         let mut all = c.seen.clone();
+        // (As REAPER: no two tracks ever have the same.)
+        let old = all.iter().filter(|t| t.id.starts_with("new")).count();
         c.first.iter().for_each(|(i, _)| all[*i].kit = true);
-        all.extend(c.add.iter().enumerate().map(|(i, a)| SessionTrack { id: format!("new {i}"), name: a.name.clone(), gain: (a.gain, a.gain), effects: named(&a.effects), ..SessionTrack::default() }));
-        c.add.iter().enumerate().for_each(|(i, a)| self.4.put(&format!("new {i}"), &a.effects));
+        all.extend(c.add.iter().enumerate().map(|(i, a)| SessionTrack { id: format!("new {}", old + i), name: a.name.clone(), gain: (a.gain, a.gain), effects: named(&a.effects), ..SessionTrack::default() }));
+        c.add.iter().enumerate().for_each(|(i, a)| self.4.put(&format!("new {}", old + i), &a.effects));
         for a in &c.again {
             self.4.put(&all[a.track].id, &a.effects);
             all[a.track].effects = named(&a.effects);

@@ -170,7 +170,7 @@ impl Kept {
 
     /// Names of what Build adds that this sound has nothing for.
     pub fn lacks(&self, p: &Picture) -> Vec<&'static str> {
-        p.plan.new.iter().filter(|n| matches!(n.chain, Chain::Drum | Chain::Overheads)).map(|n| n.name).filter(|n| self.buses.iter().all(|b| b.name != *n)).collect()
+        p.plan.new.iter().filter(|n| n.chain.is_bus()).map(|n| n.name).filter(|n| self.buses.iter().all(|b| b.name != *n)).collect()
     }
 
     pub fn read(path: &Path) -> Option<Self> {

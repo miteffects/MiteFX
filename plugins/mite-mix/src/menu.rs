@@ -63,7 +63,7 @@ impl SoundMenu {
 
     /// The name suggested is the one loaded: Enter keeps it up to date.
     fn suggestion(&self) -> String {
-        self.current.clone().unwrap_or_else(|| (1..).map(|n| format!("My drums {n}")).find(|n| !self.sounds.contains(n)).unwrap_or_default())
+        self.current.clone().unwrap_or_else(|| (1..).map(|n| format!("My mix {n}")).find(|n| !self.sounds.contains(n)).unwrap_or_default())
     }
 
     fn save(name: &str) -> Asked {
@@ -111,10 +111,10 @@ impl SoundMenu {
     pub fn help(&self, builds: bool) -> &'static str {
         match self.hover.and_then(|i| self.rows.get(i)) {
             Some(Row::Save) if self.naming.is_some() => "Type a name, Enter keeps it — a name that is there already is replaced",
-            Some(Row::Save) => "Keeps all drums as they are now: every effect, fader and send",
+            Some(Row::Save) => "Keeps all that was built as it is now: every effect, fader and send",
             Some(Row::Measured) => "Build listens to your tracks and sets everything by them",
             Some(Row::Sound(_)) if builds => "Build starts from this sound",
-            Some(Row::Sound(_)) => "Sets all drums to this sound, in one undo step",
+            Some(Row::Sound(_)) => "Sets all that was built to this sound, in one undo step",
             None => "Sounds you have kept",
         }
     }

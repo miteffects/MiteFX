@@ -12,8 +12,9 @@ use mite_plugin::reaper::TrackItems;
 use mite_plugin::session::{Add, Again, Change, Effect, Handle, Open, SessionTrack, Worn};
 use crate::macros::{self, Base, Board, Bus, Levels};
 use crate::sounds::{self, Kept};
+use crate::band;
 use crate::measure::{model_at, BESIDE, IN_CHAIN, eq_set, measure, verb_set, Measured, Sound, FAT_TONE, LONG, SHORT};
-use mite_session::{arrange, built, plan, recognise, CLOSED, Chain, Guess, Part, Place, Plan, Track};
+use mite_session::{arrange, built, plan, recognise, CLOSED, Chain, Family, Guess, Part, Place, Plan, Track};
 
 pub type Job = Box<dyn FnOnce() + Send>;
 pub type OnMain = Arc<dyn Fn(Job) + Send + Sync>;
@@ -213,11 +214,13 @@ fn effects(chain: Chain) -> Vec<Effect> {
                 (Chain::Fat, "Mite EQ") => eq_set(&FAT_TONE, 0.0),
                 (Chain::Fat, "Mite Sat") => vec![("Oversampling", 0.0), ("Band 1 Model", model_at(BESIDE)), ("Band 1 Drive", 20.0 / 60.0)],
                 (_, "Mite Sat") => vec![("Oversampling", 0.0), ("Band 1 Model", model_at(IN_CHAIN))],
+                (Chain::BassFat | Chain::VoxFat, "Mite Comp") => vec![("Stage 1 Ratio", log_position(1.0, 100.0, 8.0)), ("Stage 1 Attack", log_position(0.05, 250.0, 0.5))],
+                (_, "Mite DeEss") => vec![(band::ESS_NAMES[2], 0.0)],
                 (Chain::Short, _) => verb_set(&SHORT, 0.0),
                 (Chain::Long, _) => verb_set(&LONG, 0.0),
                 _ => Vec::new(),
             };
-            Effect { name, on: matches!(chain, Chain::Fat | Chain::Short | Chain::Long), set, heard: None }
+            Effect { name, on: !matches!(chain, Chain::Drum | Chain::Drums | Chain::Overheads), set, heard: None }
         })
         .collect()
 }
@@ -250,6 +253,10 @@ fn kit_on(p: &Picture) -> Vec<(usize, Effect)> {
     on.into_iter().map(|i| (i, Effect { name: "Mite Kit", on: true, set: [("Zero Latency", 1.0)].into_iter().chain((last == Some(i)).then_some(("Align", 1.0))).collect(), heard: None })).collect()
 }
 
+fn db(x: f32) -> f64 {
+    10f64.powf(f64::from(x) / 20.0)
+}
+
 /// The plan as REAPER carries it out.
 pub fn change(p: &Picture, measured: &Measured) -> Change {
     let at = |place: Place| match place {
@@ -258,7 +265,7 @@ pub fn change(p: &Picture, measured: &Measured) -> Change {
     };
     Change {
         seen: p.seen.clone(),
-        add: p.plan.new.iter().enumerate().map(|(i, n)| Add { name: n.name.to_owned(), gain: if n.folder.is_none() { 10f64.powf(f64::from(measured.down_db) / 20.0) } else { 1.0 }, effects: measured.effects.get(i).cloned().flatten().unwrap_or_else(|| effects(n.chain)) }).collect(),
+        add: p.plan.new.iter().enumerate().map(|(i, n)| Add { name: n.name.to_owned(), gain: db(if n.family() != Family::Drums { measured.faders.iter().find(|f| f.0 == i).map_or(0.0, |f| f.1) } else if n.folder.is_none() { measured.down_db } else { 0.0 }), effects: measured.effects.get(i).cloned().flatten().unwrap_or_else(|| effects(n.chain)) }).collect(),
         first: kit_on(p),
         again: Vec::new(),
         wear: Vec::new(),
@@ -276,34 +283,31 @@ fn earlier(p: &Picture) -> Option<(Picture, Vec<usize>)> {
 }
 
 /// Said when Rebuild finds nothing it may touch.
-pub const NOTHING: &str = "Every drum is set by hand and stays — Shift and Rebuild sets all anew";
+pub const NOTHING: &str = "All of it is set by hand and stays — Shift and Rebuild sets all anew";
 
 /// The order the tracks are in.
 fn as_they_are(p: &Picture) -> Vec<(usize, usize)> {
     (0..p.tracks.len()).map(|i| (i, std::iter::successors(p.tracks[i].folder, |f| p.tracks[*f].folder).count())).collect()
 }
 
-/// Whether no drum is left to be made anew.
+/// Whether no instrument is left to be made anew.
 fn all_kept(old: &Picture, at: &[usize], kept: &[usize]) -> bool {
-    !kept.is_empty() && at.iter().zip(&old.plan.new).all(|(t, n)| !own(n.chain) || kept.contains(t))
-}
-
-/// What has a page of macros of its own.
-fn own(chain: Chain) -> bool {
-    matches!(chain, Chain::Drum | Chain::Overheads)
+    !kept.is_empty() && at.iter().zip(&old.plan.new).all(|(t, n)| !n.chain.is_bus() || kept.contains(t))
 }
 
 /// New effects for what an earlier build made, and Mite Kit where it is missing. Nothing moves,
 /// faders and sends stay. (The first builds left every fader at 0 dB: then nobody has set them,
 /// and they come down for the headroom.)
-/// `kept`: the drums a hand has set, by their tracks. They stay as they are, and so does all that is
-/// shared, which would change them too.
+/// `kept`: the instruments a hand has set, by their tracks. They stay as they are, and so does all
+/// that is shared with them, which would change them too: the drums' among the drums, the voices'
+/// among the voices.
 fn change_again(p: &Picture, old: &Picture, at: &[usize], measured: &Measured, kept: &[usize]) -> Change {
-    let anew = |k: usize| kept.is_empty() || (own(old.plan.new[k].chain) && !kept.contains(&at[k]));
+    let set = |f: Family| at.iter().zip(&old.plan.new).any(|(t, n)| n.family() == f && kept.contains(t));
+    let anew = |k: usize| !kept.contains(&at[k]) && (old.plan.new[k].chain.is_bus() || !set(old.plan.new[k].family()));
     let track = |place: Place| if let Place::New(k) = place { Some(at[k]) } else { None };
-    let out = |k: usize| old.plan.new[k].folder.is_none();
+    let out = |k: usize| old.plan.new[k].folder.is_none() && old.plan.new[k].family() == Family::Drums;
     let untouched = (0..at.len()).filter(|&k| out(k)).all(|k| p.seen[at[k]].gain == (1.0, 1.0));
-    let down = 10f64.powf(f64::from(measured.down_db) / 20.0);
+    let down = db(measured.down_db);
     Change {
         seen: p.seen.clone(),
         first: kit_on(p),
@@ -325,6 +329,12 @@ fn finish(t: &mut Turning, project: &dyn Project) {
     if std::mem::take(&mut t.open) {
         project.end_step(&format!("Mite Mix: {} {}", macros::KINDS[t.which.0].name, macros::KINDS[t.which.0].dials[t.which.1].name));
     }
+}
+
+/// What to say of instruments that could not be heard.
+fn guessed(p: &Picture, m: &Measured) -> String {
+    let names: Vec<&str> = m.usual.iter().map(|&i| p.plan.new[i].name).collect();
+    if names.is_empty() { String::new() } else { format!("{} could not be heard, set for a usual level", names.join(", ")) }
 }
 
 /// A change worked out, and what to say of it.
@@ -354,9 +364,10 @@ impl Work {
             }
             change.wear = fit.wear;
             let lacks = kept.lacks(&shown);
-            let words = [words, format!("sound: {name}"), if lacks.is_empty() { String::new() } else { format!("{} by your tracks", lacks.join(", ")) }].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" · ");
+            let words = [words, format!("sound: {name}"), guessed(&shown, measured), if lacks.is_empty() { String::new() } else { format!("{} by your tracks", lacks.join(", ")) }].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" · ");
             return Self { change, shown, unset: Vec::new(), words, bases: kept.bases() };
         }
+        let words = [words, guessed(&shown, measured)].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" · ");
         let unset = shown.plan.new.iter().enumerate().filter(|(i, _)| measured.effects.get(*i).is_none_or(Option::is_none)).map(|(_, n)| n.name.to_owned()).collect();
         Self { change: change(&shown, measured), shown, unset, words, bases: Vec::new() }
     }
@@ -671,10 +682,13 @@ impl Desk {
         // (All at the first one's rate: REAPER converts.)
         let Some(&(_, rate, _)) = places.first() else { return Some((out, Vec::new())) };
         let mut prints = vec![None; shown.seen.len()];
-        let (from, to) = places.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p.2 .0), b.max(p.2 .1)));
-        let (from, len) = ((0.5 * (from + to - LISTEN_S)).max(from), (to - from).min(LISTEN_S));
-        let (start, n) = ((from * f64::from(rate)) as i64, (len * f64::from(rate)) as usize);
+        // The drums all at once, as they have to be lined up. Every other instrument where it plays
+        // itself: a solo is over before the middle of the song, or comes after it.
+        let group = |i: usize| shown.plan.new.iter().position(|n| n.chain.is_bus() && n.family() != Family::Drums && n.holds.contains(&i));
         for (k, &(i, ..)) in places.iter().enumerate() {
+            let (from, to) = places.iter().filter(|p| group(p.0) == group(i)).fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p.2 .0), b.max(p.2 .1)));
+            let (from, len) = ((0.5 * (from + to - LISTEN_S)).max(from), (to - from).min(LISTEN_S));
+            let (start, n) = ((from * f64::from(rate)) as i64, (len * f64::from(rate)) as usize);
             let mut x: Vec<f32> = Vec::with_capacity(n);
             while x.len() < n {
                 let d = desk.upgrade()?;
@@ -807,7 +821,7 @@ impl Desk {
             if builds {
                 lock(&self.inner).sound = Some(Chosen { name: name.to_owned(), kept: Some(kept), stood: None });
             }
-            self.says(if builds { format!("Build starts from {name}") } else { "There are no drums for it here".into() });
+            self.says(if builds { format!("Build starts from {name}") } else { "There is nothing here it fits".into() });
             return;
         }
         if !self.has_host() || self.heard.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_err() {
@@ -815,7 +829,7 @@ impl Desk {
         }
         lock(&self.inner).sound = Some(Chosen { name: name.to_owned(), kept: builds.then(|| kept.clone()), stood: None });
         let change = Change { seen: shown.seen.clone(), order: as_they_are(&shown), sends: fit.sends, wear: fit.wear, settings: fit.settings, called: format!("sound {name}"), ..Change::default() };
-        if !self.carry_out(Work { change, shown, unset: Vec::new(), words: format!("{name} is on all drums"), bases: kept.bases() }) {
+        if !self.carry_out(Work { change, shown, unset: Vec::new(), words: format!("{name} is set"), bases: kept.bases() }) {
             self.say_heard(0);
         }
     }
@@ -834,7 +848,7 @@ impl Desk {
             let (s, names) = bus.empty_bands(&board.stands);
             if !s.is_empty() {
                 set.extend(s);
-                words.push(format!("{} has {} now, at 0", macros::KINDS[bus.kind].name.to_uppercase(), names.join(" and ")));
+                words.push(format!("{} has {} now, at 0", macros::KINDS[bus.kind].bus, names.join(" and ")));
             }
         }
         (set, words.join(" · "))
@@ -871,7 +885,8 @@ impl Desk {
                     let change = Change { settings: set.clone(), ..change_again(&shown, &old, &at, &measured, kept) };
                     let unset = at.iter().zip(&measured.effects).filter(|m| m.1.is_none() && !kept.contains(m.0)).map(|(i, _)| shown.seen[*i].name.clone()).collect();
                     let words = if kept.is_empty() { String::new() } else { format!("{} kept as you set {}", kept.iter().map(|i| shown.seen[*i].name.as_str()).collect::<Vec<_>>().join(", "), if kept.len() == 1 { "it" } else { "them" }) };
-                    let words = if more.is_empty() { words } else { format!("{words} · {more}") };
+                    let guessed = { let m = Measured { usual: measured.usual.iter().copied().filter(|&k| !kept.contains(&at[k])).collect(), ..Measured::default() }; guessed(&old, &m) };
+                    let words = [words, more.clone(), guessed].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" · ");
                     return Some(Work { change, shown: shown.clone(), unset, words, bases: Vec::new() });
                 }
                 let (sounds, repeats) = Self::hear(&desk, &shown)?;
@@ -890,7 +905,8 @@ impl Desk {
             let work = match heard {
                 Ok(Some(w)) => Some(w),
                 _ if stopped || rebuilds => None,
-                _ => Some(Work::build(shown, &Measured::default(), String::new(), sound.as_ref())),
+                Ok(None) => Some(Work::build(shown.clone(), &measure(&shown.tracks, &shown.plan, &[]), String::new(), sound.as_ref())),
+                Err(_) => Some(Work::build(shown, &Measured::default(), String::new(), sound.as_ref())),
             };
             if work.is_none() && !stopped {
                 lock(&desk.inner).note = "The tracks could not be heard".into();
@@ -950,7 +966,7 @@ impl Desk {
                 let buses = desk.buses();
                 let mut inner = lock(&desk.inner);
                 for (name, base) in bases {
-                    let Some(bus) = buses.iter().find(|b| macros::KINDS[b.kind].name.eq_ignore_ascii_case(&name)) else { continue };
+                    let Some(bus) = buses.iter().find(|b| macros::KINDS[b.kind].bus == name) else { continue };
                     match base {
                         Some(base) => inner.built.insert(bus.id.clone(), base),
                         None => inner.built.remove(&bus.id),

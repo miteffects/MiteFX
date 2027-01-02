@@ -35,6 +35,8 @@ const SOUND: Rect = Rect::new(WIDTH - 232.0, 9.0, WIDTH - 20.0, 39.0);
 /// A drum's page: the way back and its dials.
 const BACK: Rect = Rect::new(MIDDLE + 12.0, HEADER + 6.0, MIDDLE + 32.0, HEADER + 32.0);
 const DIAL: f64 = 78.0;
+/// So many of [`KINDS`] are drums.
+const DRUMS: usize = 4;
 /// Text is placed by the top of its line: this far above the middle of its row.
 const LINE: f64 = 7.5;
 /// How often the project is asked whether it has changed.
@@ -128,11 +130,14 @@ impl Drop for MixView {
     }
 }
 
+const GUITARS: [&str; 11] = ["TIGHT", "BODY", "MUD", "HONK", "BITE", "FIZZ", "AIR", "DRIVE", "SQUEEZE", "SPACE", "ECHO"];
+const VOICES: [&str; 12] = ["LOW CUT", "CHEST", "BOX", "HARSH", "FRONT", "AIR", "ESS", "SQUEEZE", "FAT", "DOUBLE", "ECHO", "SPACE"];
+
 fn dial(page: usize, i: usize) -> Knob {
     let spec = KINDS[page].dials[i];
-    let at = Point::new(MIDDLE + 74.0 + 104.0 * (i % 4) as f64, TOP + 58.0 + 140.0 * (i / 4) as f64);
+    let at = Point::new(MIDDLE + 74.0 + 104.0 * (i % 4) as f64, TOP + 70.0 + 138.0 * (i / 4) as f64);
     let mut k = Knob::new(spec, spec.name, if spec.min < 0.0 { KnobKind::Bipolar } else { KnobKind::Unipolar }, at, DIAL);
-    let names: [&[&str]; KINDS.len()] = [&["WEIGHT", "THUMP", "BOX", "KNOCK", "CLICK", "EDGE", "SUB"], &["BODY", "BOX", "CRACK", "SNAP", "SIZZLE", "RING", "WIRES"], &["WEIGHT", "BODY", "BOX", "KNOCK", "STICK", "EDGE", "FLOOR"], &["KIT", "BOX", "HARSH", "PING", "AIR", "WASH", "DRIVE", "GLUE", "SMASH", "ROOM"]];
+    let names: [&[&str]; KINDS.len()] = [&["WEIGHT", "THUMP", "BOX", "KNOCK", "CLICK", "EDGE", "SUB"], &["BODY", "BOX", "CRACK", "SNAP", "SIZZLE", "RING", "WIRES"], &["WEIGHT", "BODY", "BOX", "KNOCK", "STICK", "EDGE", "FLOOR"], &["KIT", "BOX", "HARSH", "PING", "AIR", "WASH", "DRIVE", "GLUE", "SMASH", "ROOM"], &["DEEP", "WEIGHT", "MUD", "GROWL", "PICK", "STRING", "AMP", "DRIVE", "SQUEEZE", "DIRT"], &GUITARS, &GUITARS, &["TIGHT", "BOOM", "BOX", "WOOD", "HARSH", "PICK", "AIR", "DRIVE", "SQUEEZE", "SPACE", "ECHO"], &["LOW CUT", "BODY", "MUD", "NOSE", "HARSH", "FRONT", "AIR", "DRIVE", "SQUEEZE", "SPACE"], &VOICES, &VOICES];
     k.label = names[page].get(i).copied().unwrap_or_else(|| ["DRIVE", "PUNCH", "SMASH", "ROOM"][i - 7]);
     k
 }
@@ -238,9 +243,10 @@ impl MixView {
         Self::page_rect(page).center()
     }
 
+    /// The drums in one row, everything else under them.
     fn page_rect(page: usize) -> Rect {
-        let x = MIDDLE + 32.0 + 62.0 * page as f64;
-        Rect::new(x, HEADER + 6.0, x + 60.0, HEADER + 32.0)
+        let (x, y) = if page < DRUMS { (62.0 * page as f64, 6.0) } else { (58.0 * (page - DRUMS) as f64, 30.0) };
+        Rect::new(MIDDLE + 32.0 + x, HEADER + y, MIDDLE + 90.0 + x, HEADER + y + 24.0)
     }
 
     fn board(&self) -> Option<&Board> {
@@ -318,8 +324,8 @@ impl MixView {
                 _ => "Yours, with everything on it".into(),
             },
             Some(Over::Open(_)) => "Its macros".into(),
-            Some(Over::Sound) if !self.desk.can_rebuild() && self.desk.sounds().is_empty() => "Once the drums are built, all you set can be kept here for another project".into(),
-            Some(Over::Sound) => "Keep all drums as they are now, or load a sound you kept".into(),
+            Some(Over::Sound) if !self.desk.can_rebuild() && self.desk.sounds().is_empty() => "Once something is built, all you set can be kept here for another project".into(),
+            Some(Over::Sound) => "Keep all that was built as it is now, or load a sound you kept".into(),
             Some(Over::Back) => "All tracks".into(),
             Some(Over::Dial(i)) if self.board().is_none_or(|b| b.stands[i].is_none()) => format!("{}: {} — {}", KINDS[self.page].dials[i].name, KINDS[self.page].says[i], if MICS.contains(&KINDS[self.page].dials[i].id) { "there is none" } else if self.board().is_some_and(|b| self.desk.by_hand().contains(&b.track)) { "not on these tracks yet, Rebuild puts it there at 0 and leaves the rest as you set it" } else { "not on these tracks yet, Rebuild puts it there" }),
             Some(Over::Dial(i)) => format!("{}: {} — at {} nothing is done, double click takes it there", KINDS[self.page].dials[i].name, KINDS[self.page].says[i], if KINDS[self.page].dials[i].unit == "Hz" { "20 Hz" } else { "0" }),
@@ -420,7 +426,7 @@ impl MixView {
         cx.scene.stroke(&Stroke::new(1.8).with_caps(mite_ui::kurbo::Cap::Round).with_join(mite_ui::kurbo::Join::Round), Affine::IDENTITY, ink, None, &back);
         for b in self.boards.iter() {
             let ink = if b.kind == self.page { theme.text_hi } else if self.over == Some(Over::Open(b.kind)) { theme.text_mid } else { theme.text_lo };
-            cx.text.draw(cx.scene, &KINDS[b.kind].name.to_uppercase(), Self::page_rect(b.kind).x0 + 6.0, HEADER + 12.0, TextStyle::LABEL, ink, Align::Left);
+            cx.text.draw(cx.scene, &KINDS[b.kind].name.to_uppercase(), Self::page_rect(b.kind).x0 + 6.0, Self::page_rect(b.kind).y0 + 6.0, TextStyle::LABEL, ink, Align::Left);
         }
 
         let macros = Macros(&self.desk, self.page);
@@ -653,5 +659,15 @@ mod tests {
     fn the_menu_lists_every_part_in_order() {
         let names: Vec<&str> = mite_session::Part::ALL.iter().map(|p| p.name()).collect();
         assert_eq!(names, super::PARTS[..names.len()]);
+    }
+
+    /// Each dial is called what it does.
+    #[test]
+    fn every_dial_has_its_own_name() {
+        for (p, k) in super::KINDS.iter().enumerate() {
+            for (i, d) in k.dials.iter().enumerate() {
+                assert_eq!(super::dial(p, i).label, d.name.to_uppercase(), "{}", k.name);
+            }
+        }
     }
 }

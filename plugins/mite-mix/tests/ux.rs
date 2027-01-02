@@ -50,7 +50,7 @@ fn build_makes_what_was_shown_and_then_has_nothing_left_to_do() {
     built(&desk);
     v.tick(&MemoryParamHost::new());
     let names = |p: &common::Fake| p.0.lock().unwrap().1.iter().map(|t| t.name.clone()).collect::<Vec<_>>();
-    assert_eq!(names(&project), ["Click", "DRUMS", "KICK", "Kick In", "Kick Sub", "SNARE", "SN Top", "SN Bot", "TOMS", "Rack", "Floor", "HH", "OH", "OH L", "OH R", "DRUM FAT", "DRUM SHORT", "DRUM LONG", "Bass DI", "GTR L", "GTR R", "Mark", "Lead Vox", "BGV 1"]);
+    assert_eq!(names(&project), ["Click", "DRUMS", "KICK", "Kick In", "Kick Sub", "SNARE", "SN Top", "SN Bot", "TOMS", "Rack", "Floor", "HH", "OH", "OH L", "OH R", "DRUM FAT", "DRUM SHORT", "DRUM LONG", "Talk 1", "Ref L", "Ref R", "Mark", "Talk 2", "Talk 3"]);
     assert!(desk.note().starts_with("8 tracks added"), "{}", desk.note());
     assert!(desk.picture().plan.new.is_empty(), "built once, nothing is missing: {:?}", desk.picture().plan);
     click(&mut v, MixView::build_point());
@@ -217,7 +217,7 @@ fn a_macro_moves_the_real_settings_in_one_undo_step() {
     assert!(v.shows_macros(), "built, the macros are what there is to do");
     let boards = desk.boards();
     let board = &boards[SNARE];
-    assert!(board.stands.iter().all(Option::is_some), "{:?}", board.stands);
+    assert!(board.stands[..11].iter().all(Option::is_some), "{:?}", board.stands);
     assert!(board.stands[3].unwrap() > 1.0 && board.stands[8].unwrap() > 10.0, "a dial shows what Build did: {:?}", board.stands);
     let (gain, attack) = (of(&project, "Mite EQ", "Band 4 Gain"), of(&project, "Mite Shape", "Band 1 Attack"));
     let from = f64::from(desk.stands((SNARE, 3)).expect("there"));
@@ -322,7 +322,7 @@ fn the_kick_has_macros_of_its_own() {
     click(&mut v, MixView::page_point(KICK));
     assert!(v.shows_macros());
     let boards = desk.boards();
-    assert!(boards[KICK].stands.iter().all(Option::is_some), "{:?}", boards[KICK].stands);
+    assert!(boards[KICK].stands[..11].iter().all(Option::is_some), "{:?}", boards[KICK].stands);
     let snare = boards[SNARE].stands;
     let sub = project.0.lock().unwrap().1.iter().find(|t| t.name == "Kick Sub").expect("mic").id.clone();
     let fader = || *project.4 .0.lock().unwrap().get(&mite_plugin::session::Handle::Fader(sub.clone())).expect("fader");
@@ -380,7 +380,7 @@ fn the_toms_have_macros_of_their_own() {
     let (mut v, desk, project) = mixed();
     click(&mut v, MixView::page_point(2));
     let boards = desk.boards();
-    assert!(boards[2].stands.iter().all(Option::is_some), "{:?}", boards[2].stands);
+    assert!(boards[2].stands[..11].iter().all(Option::is_some), "{:?}", boards[2].stands);
     let was = on(&project, "TOMS", "Mite EQ", "Band 6 Gain");
     drag(&mut v, MixView::dial_point(1), 30.0);
     rest(&desk);

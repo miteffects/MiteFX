@@ -10,6 +10,7 @@ use mite_plugin::main_loop;
 use mite_plugin::reaper::TrackItems;
 use nih_plug::prelude::*;
 
+pub mod band;
 pub mod desk;
 pub mod editor;
 pub mod macros;
